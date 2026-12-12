@@ -1,23 +1,37 @@
 # Device pairing security
 
-The security package provides cryptographic primitives only. Persistence and lifecycle enforcement belong in the API service.
+The security package contains cryptographic primitives and a persistence-agnostic pairing lifecycle service. The service generates one-time credentials and delegates all state transitions to a store contract. It does not provide a database adapter or an HTTP endpoint.
 
 ## Pairing code format
 - 12 characters from the unambiguous 32-character alphabet (60 bits of entropy).
 - Generate with the Node.js cryptographic random number generator.
 - Display the raw code only once to the authenticated device owner.
-- Persist only the HMAC-SHA256 digest from hashPairingCode().
+- Persist only the HMAC-SHA256 digest from `hashPairingCode()`.
 - Keep the pepper in a secret manager/environment variable; it must be at least 32 bytes and must never be stored in the database.
-- Verify candidates with verifyPairingCode(), which uses constant-time digest comparison.
 
-## Required API lifecycle controls
-The API must enforce all of these transactionally; the primitive functions do not create or consume sessions:
-1. Short expiry (recommended 5 minutes).
-2. One-time consumption with a conditional UPDATE/transaction so concurrent claims cannot both succeed.
-3. Per-session and per-IP/device attempt limits; apply progressive backoff and revoke after repeated failures.
-4. Bind a pairing session to the authenticated organization and initiating user.
-5. Do not log raw codes, request bodies containing codes, or credential material.
-6. On successful enrollment, issue a unique device credential, store only its digest, and invalidate the pairing session.
-7. Revoke credentials by incrementing device credential version and closing active relay sessions.
+## Lifecycle service
 
-No pairing endpoint or agent enrollment flow is enabled yet. Do not interpret these primitives as a complete enrollment implementation.
+`src/pairing-lifecycle.ts` provides:
+- `createPairingSession()`: creates a code, hashes it, and asks the store to persist the digest with an expiry no longer than five minutes.
+- `consumePairingSession()`: validates the submitted code format, generates a 256-bit device credential, passes only its HMAC digest to the store, and returns the raw credential only after successful enrollment.
+- A maximum of five failed attempts is passed to the store for enforcement.
+
+The `PairingStore.consumeAndEnroll()` implementation is a security-critical transaction boundary. A production adapter MUST, in one database transaction:
+1. Match the code digest within the requested organization.
+2. Reject consumed, expired, or locked sessions.
+3. Increment failed attempts on a failed claim and enforce the maximum.
+4. Atomically mark a valid session consumed so concurrent requests cannot both win.
+5. Create the device, its default read-only policy, the credential digest, and a redacted audit event.
+6. Roll back every write if any step fails.
+
+The store must also ensure organization/user membership authorization before session creation, rate-limit by IP and session, and never log raw pairing codes or credentials. The credential pepper must be at least 32 bytes and remain outside the database.
+
+## Remaining integration work
+
+- Implement the PostgreSQL/Drizzle `PairingStore` adapter with transactional conditional updates.
+- Add authenticated API endpoints and organization membership checks.
+- Add per-IP throttling and progressive backoff.
+- Add device credential rotation/revocation and close active relay sessions.
+- Add integration tests against PostgreSQL, including concurrent consume attempts and rollback behavior.
+
+No pairing endpoint or agent enrollment flow is enabled. The lifecycle service is not production-ready until the database adapter, API authorization, rate limiting, and integration tests are complete.
