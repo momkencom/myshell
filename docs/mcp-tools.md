@@ -21,3 +21,9 @@ Schemas must be closed, bounded, documented and validated. Responses are size-li
 
 ## Current limitations
 OAuth authentication, tenant authorization, device relay and persistent sessions are not implemented yet. The handler must remain behind an authenticated API gateway before any network exposure. Do not connect real devices or deploy this endpoint to production.
+
+
+## OAuth protection
+The MCP package now includes a fetch-handler wrapper using the SDK bearer-auth gate. It validates configured issuer/JWKS/audience JWTs and requires the myshell:access scope. Missing/invalid tokens receive 401; insufficient scope receives 403. The protected-resource metadata URL is included in the challenge.
+
+The OAuth authorization server itself is intentionally external and not yet implemented. Do not expose the unprotected createMyShellMcpHandler() directly. Before network hosting, construct the JWT verifier from trusted environment configuration and mount protectMcpHandler() behind HTTPS.
