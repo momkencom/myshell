@@ -1243,6 +1243,7 @@ export class MyShellPostgresRepository {
       const row = rows[0];
       if (!row) return undefined;
       return {
+        code: row.code,
         clientId: row.clientId,
         userUid: row.userUid,
         redirectUri: row.redirectUri,
