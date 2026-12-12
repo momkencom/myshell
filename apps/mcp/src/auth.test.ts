@@ -16,7 +16,7 @@ afterEach(async () => {
 
 describe("MCP bearer authentication", () => {
   it("returns an OAuth resource challenge when the bearer token is missing", async () => {
-    const handler = protectedHandler({ verifyAccessToken: async () => { throw new OAuthError(OAuthErrorCode.InvalidToken); } });
+    const handler = protectedHandler({ verifyAccessToken: async () => { throw new OAuthError(OAuthErrorCode.InvalidToken, "invalid token"); } });
     const response = await handler.fetch(new Request(resource, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }));
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toContain("resource_metadata=");
