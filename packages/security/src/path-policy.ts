@@ -1,8 +1,8 @@
 interface ParsedPath { root: string; segments: string[]; caseSensitive: boolean; }
 
 function parseAbsolutePath(value: string): ParsedPath | undefined {
-  if (value.includes("\\0") || value.trim() === "") return undefined;
-  const normalized = value.replace(/\\\\/g, "/");
+  if (value.includes("\0") || value.trim() === "") return undefined;
+  const normalized = value.replace(/\\/g, "/");
   let root: string;
   let remainder: string;
   let caseSensitive: boolean;
