@@ -16,6 +16,7 @@ export interface CreatePairingSessionRecord {
 
 export type ConsumeAndEnrollInput = {
   organizationId: string;
+  sessionId: string;
   codeHash: string;
   now: Date;
   maxAttempts: number;
@@ -74,6 +75,7 @@ export async function createPairingSession(
 }
 
 export interface ConsumePairingSessionInput {
+  sessionId: string;
   code: string;
   pepper: string;
   credentialPepper: string;
@@ -111,6 +113,7 @@ export async function consumePairingSession(
   const credential = randomBytes(32).toString("hex");
   const result = await store.consumeAndEnroll({
     organizationId: input.organizationId,
+    sessionId: input.sessionId,
     codeHash,
     now: input.now ?? new Date(),
     maxAttempts: MAX_FAILED_ATTEMPTS,
