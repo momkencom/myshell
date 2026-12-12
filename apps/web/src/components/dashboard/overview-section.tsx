@@ -203,7 +203,7 @@ export function OverviewSection({
                     >
                       <div className="min-w-0">
                         <div dir="ltr" className="font-mono text-xs font-semibold tabular-nums">
-                          {pair.code}
+                          {pair.code ?? '••••-••••-••••'}
                         </div>
                         <div className="text-xs text-muted-foreground truncate">
                           {pair.label} · {t.filters[pair.targetPlatform]}
