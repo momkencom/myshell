@@ -129,7 +129,7 @@ integration("PostgreSQL pairing store integration", () => {
       organizationId, createdByUserId: ownerId, codeHash: pepperedHash,
       expiresAt: new Date(Date.now() + 60_000),
     });
-    await pool.query(`CREATE OR REPLACE FUNCTION fail_myshell_audit_insert() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'forced audit failure'; END $`);
+    await pool.query(`CREATE OR REPLACE FUNCTION fail_myshell_audit_insert() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''forced audit failure''; END'`);
     await pool.query(`CREATE TRIGGER fail_myshell_audit_insert BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fail_myshell_audit_insert()`);
     try {
       await expect(store.consumeAndEnroll({
