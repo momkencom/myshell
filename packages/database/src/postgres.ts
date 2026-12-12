@@ -44,8 +44,8 @@ function minutesFromNow(mins: number): string {
 }
 
 function generateSeedPairingCode(): string {
-  const entropy = crypto.randomBytes(6).toString("hex").toUpperCase();
-  return `MSH-${entropy.slice(0, 4)}-${entropy.slice(4, 8)}-${entropy.slice(8)}`;
+  const entropy = crypto.randomBytes(10).toString("hex").toUpperCase();
+  return `MSH-${entropy.slice(0, 4)}-${entropy.slice(4, 8)}-${entropy.slice(8, 12)}-${entropy.slice(12, 16)}-${entropy.slice(16)}`;
 }
 
 function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
