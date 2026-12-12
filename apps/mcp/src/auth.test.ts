@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { OAuthError, OAuthErrorCode, type OAuthTokenVerifier } from "@modelcontextprotocol/server";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createMyShellMcpHandler } from "./server.js";
-import { protectMcpHandler } from "./auth.js";
+import { createJwtTokenVerifier, protectMcpHandler } from "./auth.js";
 
 const resource = new URL("https://api.myshell.test/mcp");
 const handlers: Array<ReturnType<typeof protectMcpHandler>> = [];
@@ -52,5 +53,33 @@ describe("MCP bearer authentication", () => {
     const dataLine = raw.split("\n").find((line) => line.startsWith("data:"));
     const body = JSON.parse(dataLine ? dataLine.slice(5).trim() : raw) as { result?: { tools?: Array<{ name: string }> } };
     expect(body.result?.tools?.map((tool) => tool.name)).toContain("myshell_status");
+  });
+
+  it("verifies JWT signature, issuer, expiry, audience and scope from a JWKS", async () => {
+    const issuer = "https://auth.myshell.test";
+    const { privateKey, publicKey } = await generateKeyPair("RS256");
+    const publicJwk = await exportJWK(publicKey);
+    publicJwk.kid = "myshell-test-key";
+    publicJwk.alg = "RS256";
+    publicJwk.use = "sig";
+    const localJwks = createLocalJWKSet({ keys: [publicJwk] });
+    const verifier = createJwtTokenVerifier({
+      issuer,
+      jwksUrl: issuer + "/.well-known/jwks.json",
+      audience: resource.href,
+    }, localJwks);
+    const token = await new SignJWT({ scope: "myshell:access", client_id: "test-client" })
+      .setProtectedHeader({ alg: "RS256", kid: "myshell-test-key" })
+      .setIssuer(issuer)
+      .setAudience(resource.href)
+      .setSubject("test-user")
+      .setExpirationTime("2m")
+      .sign(privateKey);
+
+    const verified = await verifier.verifyAccessToken(token);
+    expect(verified.clientId).toBe("test-client");
+    expect(verified.scopes).toContain("myshell:access");
+    expect(verified.resource?.href).toBe(resource.href);
+    expect(verified.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000));
   });
 });
