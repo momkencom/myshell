@@ -14,6 +14,8 @@ export interface JwtVerifierConfig {
   audience: string;
 }
 
+type JwtKeyResolver = Parameters<typeof jwtVerify>[1];
+
 function assertSafeAuthUrl(value: string, label: string): URL {
   const url = new URL(value);
   const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
@@ -25,7 +27,7 @@ function assertSafeAuthUrl(value: string, label: string): URL {
 
 export function createJwtTokenVerifier(
   config: JwtVerifierConfig,
-  jwks?: ReturnType<typeof createRemoteJWKSet>,
+  jwks?: JwtKeyResolver,
 ): OAuthTokenVerifier {
   const issuer = assertSafeAuthUrl(config.issuer, "OAuth issuer");
   const jwksUrl = assertSafeAuthUrl(config.jwksUrl, "JWKS URL");
