@@ -37,7 +37,7 @@ describe("MyShell MCP foundation", () => {
     }));
     expect(response.status).toBe(200);
     const raw = await response.text();
-    const dataLine = raw.split(/\\r?\\n/).find((line) => line.startsWith("data:"));
+    const dataLine = raw.split("\n").find((line) => line.startsWith("data:"));
     const json = dataLine ? dataLine.slice("data:".length).trim() : raw;
     const body = JSON.parse(json) as { result?: { serverInfo?: { name?: string }; capabilities?: { tools?: unknown } } };
     expect(body.result?.serverInfo?.name).toBe("myshell");
