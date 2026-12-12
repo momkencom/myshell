@@ -37,7 +37,7 @@ export function createJwtTokenVerifier(
     async verifyAccessToken(token) {
       try {
         const { payload } = await jwtVerify(token, keySet, {
-          issuer: issuer.href.replace(/\/$/, ""),
+          issuer: config.issuer,
           audience: audience.href,
           algorithms: ["RS256", "ES256", "EdDSA"],
         });
