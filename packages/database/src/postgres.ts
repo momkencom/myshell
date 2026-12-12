@@ -43,6 +43,11 @@ function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
+function generateSeedPairingCode(): string {
+  const entropy = crypto.randomBytes(6).toString("hex").toUpperCase();
+  return `MSH-${entropy.slice(0, 4)}-${entropy.slice(4, 8)}-${entropy.slice(8)}`;
+}
+
 function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
   return {
     id: row.id,
@@ -273,7 +278,7 @@ export class MyShellPostgresRepository {
         const initialPairing: PairingSessionRecord[] = [
           {
             id: `pair-${tag}-901`,
-            code: `MSH-${tag.slice(0, 4).toUpperCase()}-K7Q2`,
+            code: generateSeedPairingCode(),
             label: "jeddah-k8s-bastion",
             targetPlatform: "linux",
             defaultMode: "read-only",
@@ -284,7 +289,7 @@ export class MyShellPostgresRepository {
           },
           {
             id: `pair-${tag}-894`,
-            code: `MSH-${tag.slice(2, 6).toUpperCase()}-P3X8`,
+            code: generateSeedPairingCode(),
             label: "design-mac-mini",
             targetPlatform: "darwin",
             defaultMode: "read-only",
