@@ -38,7 +38,8 @@ export type PairingStatus = "pending" | "consumed" | "expired";
 
 export interface PairingSessionRecord {
   id: string;
-  code: string;
+  /** Returned only in the create response; omitted from list and overview responses. */
+  code?: string;
   label: string;
   targetPlatform: Platform;
   defaultMode: "read-only";
