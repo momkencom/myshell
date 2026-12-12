@@ -154,16 +154,20 @@ export class MyShellStore {
     userUid: string,
     input: { label: string; targetPlatform: Platform },
   ): Promise<PairingSessionRecord> {
-    const seg1 = Math.floor(1000 + Math.random() * 9000);
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let seg2 = "";
-    for (let i = 0; i < 4; i++) {
-      seg2 += chars[Math.floor(Math.random() * chars.length)] ?? "X";
+    const supportedPlatforms: readonly Platform[] = ["linux", "windows", "darwin"];
+    if (!supportedPlatforms.includes(input.targetPlatform)) {
+      throw new Error("Unsupported target platform.");
     }
+    const normalizedLabel = input.label.trim();
+    if (normalizedLabel.length > 160) {
+      throw new Error("Device label must be 160 characters or fewer.");
+    }
+    // 48 bits from the OS CSPRNG; the code is short-lived and single-use.
+    const codeEntropy = crypto.randomBytes(6).toString("hex").toUpperCase();
     const session: PairingSessionRecord = {
-      id: `pair-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
-      code: `MSH-${seg1}-${seg2}`,
-      label: input.label.trim() || "new-managed-device",
+      id: `pair-${crypto.randomUUID()}`,
+      code: `MSH-${codeEntropy.slice(0, 4)}-${codeEntropy.slice(4, 8)}-${codeEntropy.slice(8)}`,
+      label: normalizedLabel || "new-managed-device",
       targetPlatform: input.targetPlatform,
       defaultMode: "read-only",
       shellEnabled: false,
@@ -188,24 +192,29 @@ export class MyShellStore {
     expectedUserUid?: string,
   ): Promise<{ device?: DeviceRecord; agentToken?: string; error?: string }> {
     const normalized = input.code.trim().toUpperCase();
-    const match = await this.repo.getPairingByCode(normalized);
-    if (!match) {
+    const candidate = await this.repo.getPairingByCode(normalized);
+    if (!candidate || (expectedUserUid && candidate.userUid !== expectedUserUid)) {
       return { error: "invalid-pairing-code" };
     }
-    if (expectedUserUid && match.userUid !== expectedUserUid) {
-      return { error: "invalid-pairing-code" };
-    }
-    const { session, userUid } = match;
-    if (session.status !== "pending") {
+    if (candidate.session.status !== "pending") {
       return { error: "pairing-code-already-used" };
     }
-    if (Date.parse(session.expiresAt) < Date.now()) {
-      await this.repo.updatePairingStatus(userUid, session.id, "expired");
+    if (Date.parse(candidate.session.expiresAt) <= Date.now()) {
+      await this.repo.updatePairingStatus(candidate.userUid, candidate.session.id, "expired");
       return { error: "pairing-code-expired" };
     }
+    if (input.platform !== undefined && input.platform !== candidate.session.targetPlatform) {
+      return { error: "pairing-platform-mismatch" };
+    }
 
-    await this.repo.updatePairingStatus(userUid, session.id, "consumed");
-    const platform = input.platform ?? session.targetPlatform;
+    // The conditional UPDATE is the single-use gate. Concurrent redemption
+    // attempts cannot both transition the same session from pending to consumed.
+    const match = await this.repo.consumePairingByCode(normalized, new Date().toISOString());
+    if (!match) {
+      return { error: "pairing-code-already-used" };
+    }
+    const { session, userUid } = match;
+    const platform = session.targetPlatform;
     const defaultPaths =
       platform === "windows"
         ? ["C:/Users/Public/myshell-ro"]
