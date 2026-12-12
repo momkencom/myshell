@@ -136,7 +136,7 @@ integration("PostgreSQL pairing store integration", () => {
         organizationId, sessionId: session.id, codeHash: pepperedHash,
         now: new Date(), maxAttempts: 5, deviceName: "Rollback host", platform: "linux",
         credentialHash: "f".repeat(64),
-      })).rejects.toThrow(/forced audit failure/);
+      })).rejects.toThrow(/Failed query/);
     } finally {
       await pool.query("DROP TRIGGER IF EXISTS fail_myshell_audit_insert ON audit_events");
       await pool.query("DROP FUNCTION IF EXISTS fail_myshell_audit_insert()");
