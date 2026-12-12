@@ -1,7 +1,20 @@
 # MyShell API and Protocol Contracts
 
-**Status:** Design contract; endpoints remain planned until implemented and tested.  
+**Status:** Design contract; the initial health endpoints and API runtime bootstrap are implemented. Management endpoints remain planned until implemented and tested.  
 **Version prefix:** /v1
+
+## 0. Implemented service endpoints
+
+- GET /health/live — returns process liveness without depending on downstream services.
+- GET /health/ready — returns readiness status and registered dependency checks. The foundation build currently registers only the application process; database readiness is added with persistence integration.
+
+The API runtime uses NestJS with the Fastify adapter. Runtime configuration is validated at startup:
+- NODE_ENV: development, test or production (default: development).
+- HOST: bind address (default: 127.0.0.1).
+- PORT: integer from 1 through 65535 (default: 3000).
+- LOG_LEVEL: trace, debug, info, warn, error or fatal (default: info).
+
+Logs are structured JSON through Pino. Authorization headers and token-like fields are redacted. Production deployment must explicitly set HOST to the appropriate container/network bind address.
 
 ## 1. API conventions
 - JSON REST management API under /v1; OpenAPI is generated from runtime DTO/schema definitions.

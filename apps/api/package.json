@@ -1,1 +1,20 @@
-{"name":"@myshell/api","version":"0.1.0","private":true,"scripts":{"typecheck":"tsc --noEmit -p tsconfig.json"}}
+{
+  "name": "@myshell/api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.9",
+    "@nestjs/core": "^11.1.9",
+    "@nestjs/platform-fastify": "^11.1.9",
+    "fastify": "^5.6.2",
+    "pino": "^10.1.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  }
+}
