@@ -1,0 +1,622 @@
+"use client";
+
+import * as React from "react";
+import type { DeviceRecord, PlatformOverviewResponse } from "@myshell/contracts";
+import {
+  AppWindow,
+  ArrowRight,
+  Blocks,
+  FileCheck2,
+  Globe,
+  KeyRound,
+  Laptop,
+  LayoutDashboard,
+  Lock,
+  LogIn,
+  LogOut,
+  Moon,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  Sun,
+  Terminal,
+  Wifi,
+} from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useTheme } from "next-themes";
+import Image from "next/image";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+import { useAuth, useLocale } from "@/components/providers";
+import { authFetch } from "@/lib/firebase";
+import { AuditSection } from "./audit-section";
+import { DeviceInspectorSheet } from "./device-inspector-sheet";
+import { DevicesSection } from "./devices-section";
+import { McpSection } from "./mcp-section";
+import { OverviewSection } from "./overview-section";
+import { PairingDialog } from "./pairing-dialog";
+
+type NavTab = "overview" | "devices" | "audit" | "mcp";
+
+export function MyShellDashboard() {
+  const { t, locale, toggleLocale } = useLocale();
+  const { user, authLoading, signingIn, signIn, signOutUser } = useAuth();
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = React.useState(false);
+
+  const [activeTab, setActiveTab] = React.useState<NavTab>("overview");
+  const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [error, setError] = React.useState(false);
+
+  const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = React.useState(false);
+  const [pairingOpen, setPairingOpen] = React.useState(false);
+  const [avatarFailed, setAvatarFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const fetchOverview = React.useCallback(async () => {
+    if (!user) {
+      setOverview(null);
+      setLoading(false);
+      return;
+    }
+    setRefreshing(true);
+    try {
+      setError(false);
+      const res = await authFetch("/v1/overview", { cache: "no-store" });
+      if (!res.ok) throw new Error("Failed");
+      const data = (await res.json()) as PlatformOverviewResponse;
+      setOverview(data);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [user]);
+
+  React.useEffect(() => {
+    if (!authLoading) {
+      void fetchOverview();
+    }
+  }, [authLoading, fetchOverview]);
+
+  const handleSignIn = async () => {
+    try {
+      await signIn();
+    } catch {
+      toast.error(t.auth.signInError);
+    }
+  };
+
+  const selectedDevice = React.useMemo<DeviceRecord | null>(() => {
+    if (!overview || !selectedDeviceId) return null;
+    return overview.devices.find((d) => d.id === selectedDeviceId) ?? null;
+  }, [overview, selectedDeviceId]);
+
+  const handleSelectDevice = (device: DeviceRecord) => {
+    setSelectedDeviceId(device.id);
+    setInspectorOpen(true);
+  };
+
+  const navItems: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
+    { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
+    { id: "devices", label: t.nav.devices, icon: Laptop },
+    { id: "audit", label: t.nav.audit, icon: FileCheck2 },
+    { id: "mcp", label: t.nav.mcp, icon: Blocks },
+  ];
+
+  const isDark = mounted && resolvedTheme === "dark";
+
+  const activeSectionMeta = {
+    overview: { title: t.nav.overview, desc: t.subtitle },
+    devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
+    audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
+    mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
+  }[activeTab];
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
+        <div className="w-full max-w-sm space-y-3">
+          <div className="h-10 rounded-xl border bg-muted/40 animate-pulse" />
+          <div className="h-36 rounded-xl border bg-muted/40 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    const features = [
+      {
+        icon: Wifi,
+        title: t.auth.featureTunnelTitle,
+        desc: t.auth.featureTunnelDesc,
+      },
+      {
+        icon: Lock,
+        title: t.auth.featurePolicyTitle,
+        desc: t.auth.featurePolicyDesc,
+      },
+      {
+        icon: AppWindow,
+        title: t.auth.featureBrowserTitle,
+        desc: t.auth.featureBrowserDesc,
+      },
+      {
+        icon: KeyRound,
+        title: t.auth.featureOauthTitle,
+        desc: t.auth.featureOauthDesc,
+      },
+    ];
+
+    return (
+      <div className="min-h-screen bg-background text-foreground flex flex-col">
+        <header className="flex h-14 items-center justify-between border-b bg-card/60 px-4 lg:px-10">
+          <div className="flex items-center gap-2.5">
+            <Shield className="size-5 text-primary" aria-hidden="true" />
+            <span className="text-base font-bold tracking-tight whitespace-nowrap">{t.brand}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={toggleLocale}
+              className="min-h-[40px] gap-1.5 whitespace-nowrap"
+            >
+              <Globe className="size-3.5" aria-hidden="true" />
+              <span>{t.actions.switchLanguage}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+              className="size-10 shrink-0"
+            >
+              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-10 lg:px-10 lg:py-16 flex items-center">
+          <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center">
+            <div className="lg:col-span-6 space-y-6">
+              <div className="space-y-3">
+                <div className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                  <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
+                  <span>{t.subtitle}</span>
+                </div>
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight [text-wrap:balance] leading-[1.15]">
+                  {t.auth.signInTitle}
+                </h1>
+                <p className="text-sm sm:text-base text-muted-foreground leading-relaxed max-w-xl">
+                  {t.auth.signInDesc}
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <Button
+                  type="button"
+                  size="lg"
+                  disabled={signingIn}
+                  onClick={() => void handleSignIn()}
+                  className="min-h-[48px] px-6 text-sm font-semibold whitespace-nowrap"
+                >
+                  <LogIn className="size-4" aria-hidden="true" />
+                  <span>{signingIn ? t.auth.signingIn : t.auth.signInButton}</span>
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                {features.map((feat) => {
+                  const Icon = feat.icon;
+                  return (
+                    <div
+                      key={feat.title}
+                      className="rounded-lg border bg-card p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+                        <span>{feat.title}</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-relaxed">{feat.desc}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="lg:col-span-6">
+              <div className="rounded-xl border bg-card p-5 sm:p-6 space-y-5">
+                <div className="flex items-center justify-between border-b pb-3.5">
+                  <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
+                  <span className="font-mono text-xs text-muted-foreground">MCP · OAuth 2.1</span>
+                </div>
+
+                <div className="space-y-3" dir="ltr">
+                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <Blocks className="size-4 text-primary shrink-0" aria-hidden="true" />
+                      <div>
+                        <div className="text-xs font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
+                        <div className="text-[11px] font-mono text-muted-foreground">
+                          PKCE + /.well-known/oauth-protected-resource
+                        </div>
+                      </div>
+                    </div>
+                    <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <Shield className="size-4 text-primary shrink-0" aria-hidden="true" />
+                      <div>
+                        <div className="text-xs font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
+                        <div className="text-[11px] font-mono text-muted-foreground">
+                          19 MCP tools · SHA-256 token &amp; scope validation
+                        </div>
+                      </div>
+                    </div>
+                    <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
+                      <div>
+                        <div className="text-xs font-semibold">Device Agent (/ws/agent) &amp; Playwright</div>
+                        <div className="text-[11px] font-mono text-muted-foreground">
+                          Local fail-closed policy · Read-only default · Chromium SSRF guard
+                        </div>
+                      </div>
+                    </div>
+                    <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background text-foreground flex flex-col lg:flex-row">
+      {/* Desktop Sidebar (256px logical-start) */}
+      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
+        <div className="flex h-14 items-center gap-2.5 px-5 border-b">
+          <Shield className="size-5 shrink-0 text-primary" aria-hidden="true" />
+          <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
+            {t.brand}
+          </span>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3" aria-label="Main navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            const badgeCount =
+              item.id === "audit" && overview && overview.pendingApprovals > 0
+                ? overview.pendingApprovals
+                : 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap ${
+                  active
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {badgeCount > 0 && (
+                  <span
+                    className={`font-mono text-xs tabular-nums px-1.5 py-0.5 rounded ${
+                      active
+                        ? "bg-primary-foreground/20 text-primary-foreground"
+                        : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                    }`}
+                  >
+                    {badgeCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 space-y-3 border-t">
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={toggleLocale}
+              className="flex-1 min-h-[40px] justify-center gap-1.5 whitespace-nowrap"
+            >
+              <Globe className="size-3.5" aria-hidden="true" />
+              <span>{t.actions.switchLanguage}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+              className="size-10 shrink-0"
+            >
+              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </Button>
+          </div>
+
+          <Separator />
+
+          <div className="flex items-center justify-between gap-2 px-1 py-1">
+            <div className="flex items-center gap-3 min-w-0">
+              {!avatarFailed ? (
+                <Image
+                  src="/images/avatar_owner.jpg"
+                  alt={user.displayName ?? t.owner.name}
+                  width={36}
+                  height={36}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="size-9 rounded-full object-cover border shrink-0"
+                />
+              ) : (
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-full border bg-muted text-xs font-semibold">
+                  {locale === "ar" ? "دب" : "DA"}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">
+                  {user.displayName ?? t.owner.name}
+                </div>
+                <div className="text-[11px] text-muted-foreground truncate">
+                  {user.email ?? t.owner.role}
+                </div>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => void signOutUser()}
+              aria-label={t.auth.signOut}
+              className="size-9 shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <LogOut className="size-4" />
+            </Button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Mobile Top App Bar (56px sticky) */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b bg-background/90 px-4 backdrop-blur-md lg:hidden">
+          <div className="flex items-center gap-2 min-w-0">
+            <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleLocale}
+              className="min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center text-xs font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
+            >
+              {t.actions.switchLanguage}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+            >
+              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              aria-label={t.auth.signOut}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+            >
+              <LogOut className="size-4" />
+            </button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setPairingOpen(true)}
+              className="min-h-[40px] px-3 whitespace-nowrap shrink-0"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              <span>{t.actions.pairDevice}</span>
+            </Button>
+          </div>
+        </header>
+
+        {/* Desktop Top Header */}
+        <header className="hidden lg:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
+            <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
+            <span aria-hidden="true">/</span>
+            <span className="truncate">{activeSectionMeta.title}</span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => void fetchOverview()}
+              className="min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>{t.actions.refresh}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setPairingOpen(true)}
+              className="min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              <span>{t.actions.pairDevice}</span>
+            </Button>
+          </div>
+        </header>
+
+        {/* Main Viewport */}
+        <main className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-7 max-w-7xl w-full mx-auto space-y-6">
+          <div className="space-y-1">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
+              {activeSectionMeta.title}
+            </h1>
+            <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl">
+              {activeSectionMeta.desc}
+            </p>
+          </div>
+
+          {loading ? (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-24 rounded-xl border bg-muted/40 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : error || !overview ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card p-10 text-center">
+              <p className="text-sm text-muted-foreground">{t.empty.error}</p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void fetchOverview()}
+                className="min-h-[44px]"
+              >
+                {t.actions.retry}
+              </Button>
+            </div>
+          ) : (
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              >
+                {activeTab === "overview" && (
+                  <OverviewSection
+                    overview={overview}
+                    onSelectDevice={handleSelectDevice}
+                    onNavigate={setActiveTab}
+                    onOpenPairing={() => setPairingOpen(true)}
+                  />
+                )}
+                {activeTab === "devices" && (
+                  <DevicesSection
+                    devices={overview.devices}
+                    onSelectDevice={handleSelectDevice}
+                    onOpenPairing={() => setPairingOpen(true)}
+                  />
+                )}
+                {activeTab === "audit" && (
+                  <AuditSection
+                    events={overview.recentAuditEvents}
+                    approvals={overview.approvalRequests}
+                    jobs={overview.jobs}
+                    devices={overview.devices}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+                {activeTab === "mcp" && (
+                  <McpSection
+                    toolGroups={overview.mcpToolGroups}
+                    tokens={overview.mcpTokens}
+                    devices={overview.devices}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Thumb-Zone Tab Bar (64px) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
+      >
+        <div className="grid h-full grid-cols-4 items-center">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            const badgeCount =
+              item.id === "audit" && overview && overview.pendingApprovals > 0
+                ? overview.pendingApprovals
+                : 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
+                  active ? "text-primary font-semibold" : "text-muted-foreground"
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="size-5 shrink-0" aria-hidden="true" />
+                  {badgeCount > 0 && (
+                    <span className="absolute -top-1 -end-2.5 flex min-w-4 h-4 items-center justify-center rounded-full bg-amber-600 px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
+                      {badgeCount}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[11px] leading-none truncate max-w-full whitespace-nowrap">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Modals & Sheets */}
+      <DeviceInspectorSheet
+        device={selectedDevice}
+        open={inspectorOpen}
+        onOpenChange={setInspectorOpen}
+        onUpdated={fetchOverview}
+      />
+      <PairingDialog
+        open={pairingOpen}
+        onOpenChange={setPairingOpen}
+        onUpdated={fetchOverview}
+      />
+    </div>
+  );
+}

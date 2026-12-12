@@ -1,0 +1,445 @@
+"use client";
+
+import * as React from "react";
+import type {
+  ApprovalRequestRecord,
+  AuditDecision,
+  AuditEventRecord,
+  DeviceRecord,
+  JobRecord,
+  OperationRisk,
+} from "@myshell/contracts";
+import { Activity, Check, FileCheck2, Play, Search, ShieldAlert, X } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { useLocale } from "@/components/providers";
+import { authFetch } from "@/lib/firebase";
+import { SemanticStatus } from "./status-label";
+
+interface AuditSectionProps {
+  events: AuditEventRecord[];
+  approvals: ApprovalRequestRecord[];
+  jobs: JobRecord[];
+  devices: DeviceRecord[];
+  onUpdated: () => Promise<void>;
+}
+
+function formatClock(iso: string, locale: "ar" | "en"): string {
+  return new Date(iso).toLocaleTimeString(locale === "ar" ? "ar-SA" : "en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function AuditSection({ events, approvals, jobs, devices, onUpdated }: AuditSectionProps) {
+  const { t, locale } = useLocale();
+  const [search, setSearch] = React.useState("");
+  const [decisionFilter, setDecisionFilter] = React.useState<"all" | AuditDecision>("all");
+  const [riskFilter, setRiskFilter] = React.useState<"all" | OperationRisk>("all");
+  const [expandedJobId, setExpandedJobId] = React.useState<string | null>(null);
+  const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [runningDiag, setRunningDiag] = React.useState(false);
+
+  const filtered = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return events.filter((ev) => {
+      if (decisionFilter !== "all" && ev.decision !== decisionFilter) return false;
+      if (riskFilter !== "all" && ev.risk !== riskFilter) return false;
+      if (q) {
+        const hay = `${ev.deviceName} ${ev.action} ${ev.actor} ${ev.path ?? ""} ${ev.command ?? ""} ${ev.reason}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [events, search, decisionFilter, riskFilter]);
+
+  const reasonText = (reason: string) => {
+    const dict = t.reasons as Record<string, string>;
+    return dict[reason] ?? reason;
+  };
+
+  const handleResolve = async (id: string, action: "approve" | "reject") => {
+    setBusyId(id);
+    try {
+      const res = await authFetch(`/v1/approvals/${encodeURIComponent(id)}/${action}`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(action === "approve" ? t.statusLabels.approved : t.statusLabels.rejected);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunDiagnosticJob = async () => {
+    const target = devices.find((d) => d.status === "online") ?? devices[0];
+    if (!target) return;
+    setRunningDiag(true);
+    try {
+      const res = await authFetch("/v1/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceId: target.id,
+          toolName: "processes.snapshot",
+          risk: "read",
+          summary: `Diagnostic snapshot on ${target.name}`,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(t.actions.runDiagnosticJob);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setRunningDiag(false);
+    }
+  };
+
+  const handleCancelJob = async (id: string) => {
+    setBusyId(id);
+    try {
+      const res = await authFetch(`/v1/jobs/${encodeURIComponent(id)}/cancel`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(t.actions.cancelJob);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Owner Approval Queue */}
+        <Card className="lg:col-span-6 gap-3 py-5 shadow-none">
+          <CardHeader className="px-5 pb-2">
+            <CardTitle className="flex items-center gap-2 text-base font-semibold">
+              <ShieldAlert className="size-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>{t.approvals.title}</span>
+            </CardTitle>
+            <p className="text-xs text-muted-foreground">{t.approvals.desc}</p>
+          </CardHeader>
+          <CardContent className="px-0">
+            {approvals.length === 0 ? (
+              <div className="px-5 py-4 text-xs text-muted-foreground border-t">
+                {t.approvals.empty}
+              </div>
+            ) : (
+              <div className="divide-y border-t">
+                {approvals.map((apr) => (
+                  <div
+                    key={apr.id}
+                    className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-semibold">{apr.toolName}</span>
+                        <span className="text-xs text-muted-foreground">·</span>
+                        <span className="text-xs font-medium">{apr.deviceName}</span>
+                        <span className="text-xs text-muted-foreground">·</span>
+                        <span className="text-xs text-muted-foreground">{t.risks[apr.risk]}</span>
+                      </div>
+                      {(apr.command || apr.path) && (
+                        <div dir="ltr" className="font-mono text-xs text-muted-foreground truncate">
+                          {apr.command ?? apr.path}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
+                        {t.approvals.requestedBy}: {apr.requestedBy} · {formatClock(apr.createdAt, locale)}
+                      </div>
+                    </div>
+
+                    {apr.status === "pending" ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busyId === apr.id}
+                          onClick={() => void handleResolve(apr.id, "approve")}
+                          className="min-h-[42px] px-3.5 whitespace-nowrap"
+                        >
+                          <Check className="size-3.5" aria-hidden="true" />
+                          <span>{t.actions.approve}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busyId === apr.id}
+                          onClick={() => void handleResolve(apr.id, "reject")}
+                          className="min-h-[42px] px-3.5 text-destructive hover:text-destructive whitespace-nowrap"
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                          <span>{t.actions.reject}</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <SemanticStatus
+                        tone={apr.status === "approved" ? "success" : "danger"}
+                        icon={apr.status === "approved" ? "check" : "denied"}
+                        label={t.statusLabels[apr.status]}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Background Jobs */}
+        <Card className="lg:col-span-6 gap-3 py-5 shadow-none">
+          <CardHeader className="px-5 pb-2">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <Activity className="size-4 text-primary" aria-hidden="true" />
+                  <span>{t.jobs.title}</span>
+                </CardTitle>
+                <p className="text-xs text-muted-foreground mt-1">{t.jobs.desc}</p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={runningDiag || devices.length === 0}
+                onClick={() => void handleRunDiagnosticJob()}
+                className="min-h-[38px] whitespace-nowrap shrink-0"
+              >
+                <Play className="size-3.5" aria-hidden="true" />
+                <span>{t.actions.runDiagnosticJob}</span>
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="px-0">
+            {jobs.length === 0 ? (
+              <div className="px-5 py-4 text-xs text-muted-foreground border-t">
+                {t.jobs.empty}
+              </div>
+            ) : (
+              <div className="divide-y border-t">
+                {jobs.slice(0, 5).map((job) => {
+                  const expanded = expandedJobId === job.id;
+                  return (
+                    <div key={job.id} className="px-5 py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-3 min-h-[34px]">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedJobId(expanded ? null : job.id)}
+                          className="min-w-0 flex-1 text-start space-y-0.5"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-semibold">{job.toolName}</span>
+                            <span className="text-xs text-muted-foreground">·</span>
+                            <span className="text-xs text-muted-foreground truncate">
+                              {job.deviceName}
+                            </span>
+                          </div>
+                          <div className="text-xs text-muted-foreground truncate tabular-nums">
+                            {job.id} · {job.summary}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <SemanticStatus
+                            tone={
+                              job.status === "completed"
+                                ? "success"
+                                : job.status === "running" || job.status === "queued"
+                                  ? "warning"
+                                  : "danger"
+                            }
+                            icon={
+                              job.status === "completed"
+                                ? "check"
+                                : job.status === "running" || job.status === "queued"
+                                  ? "clock"
+                                  : "denied"
+                            }
+                            label={t.statusLabels[job.status]}
+                          />
+                          {(job.status === "running" || job.status === "queued") && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busyId === job.id}
+                              onClick={() => void handleCancelJob(job.id)}
+                              className="min-h-[32px] text-destructive"
+                            >
+                              {t.actions.cancelJob}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      {expanded && job.output && (
+                        <pre
+                          dir="ltr"
+                          className="max-h-36 overflow-auto rounded-md border bg-muted/40 p-2.5 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words"
+                        >
+                          {job.output}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="relative flex-1 max-w-md">
+          <Search
+            className="pointer-events-none absolute top-1/2 start-3 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t.filters.auditSearchPlaceholder}
+            className="min-h-[42px] ps-9"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+            {(["all", "permitted", "denied"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDecisionFilter(d)}
+                className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  decisionFilter === d
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {d === "all" ? t.filters.all : t.filters[d]}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+            {(["all", "read", "write", "destructive", "privileged"] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRiskFilter(r)}
+                className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  riskFilter === r
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {r === "all" ? t.filters.all : t.risks[r]}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-xl border bg-card px-6 py-12 text-center">
+          <FileCheck2 className="size-8 text-muted-foreground/60" aria-hidden="true" />
+          <p className="text-sm text-muted-foreground">{t.empty.audit}</p>
+        </div>
+      ) : (
+        <>
+          <div className="divide-y rounded-xl border bg-card md:hidden">
+            {filtered.map((ev) => (
+              <div key={ev.id} className="px-4 py-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold truncate">{ev.action}</span>
+                  <SemanticStatus
+                    tone={ev.decision === "permitted" ? "success" : "danger"}
+                    icon={ev.decision === "permitted" ? "check" : "denied"}
+                    label={t.statusLabels[ev.decision]}
+                  />
+                </div>
+                <div className="text-xs text-muted-foreground tabular-nums">
+                  {ev.deviceName} · {t.risks[ev.risk]} · {formatClock(ev.timestamp, locale)}
+                </div>
+                {(ev.command || ev.path) && (
+                  <div dir="ltr" className="font-mono text-[11px] text-muted-foreground truncate">
+                    {ev.command ?? ev.path}
+                  </div>
+                )}
+                <div className="text-xs text-foreground/80">{reasonText(ev.reason)}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block rounded-xl border bg-card overflow-hidden">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/35 hover:bg-muted/35">
+                  <TableHead className="text-start">{t.table.time}</TableHead>
+                  <TableHead className="text-start">{t.table.device}</TableHead>
+                  <TableHead className="text-start">{t.table.operation}</TableHead>
+                  <TableHead className="text-start">{t.table.risk}</TableHead>
+                  <TableHead className="text-start">{t.table.decision}</TableHead>
+                  <TableHead className="text-start">{t.table.reason}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map((ev) => (
+                  <TableRow key={ev.id} className="h-12">
+                    <TableCell className="font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                      {formatClock(ev.timestamp, locale)}
+                    </TableCell>
+                    <TableCell>
+                      <div className="text-xs font-medium">{ev.deviceName}</div>
+                      <div className="text-[11px] text-muted-foreground font-mono">{ev.actor}</div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="font-mono text-xs font-medium">{ev.action}</div>
+                      {(ev.command || ev.path) && (
+                        <div
+                          dir="ltr"
+                          className="max-w-[260px] truncate font-mono text-[11px] text-muted-foreground"
+                        >
+                          {ev.command ?? ev.path}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs font-medium">{t.risks[ev.risk]}</TableCell>
+                    <TableCell>
+                      <SemanticStatus
+                        tone={ev.decision === "permitted" ? "success" : "danger"}
+                        icon={ev.decision === "permitted" ? "check" : "denied"}
+                        label={t.statusLabels[ev.decision]}
+                      />
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {reasonText(ev.reason)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
