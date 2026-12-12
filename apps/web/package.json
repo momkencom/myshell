@@ -1,1 +1,9 @@
-{"name":"@myshell/web","version":"0.1.0","private":true,"scripts":{"typecheck":"tsc --noEmit -p tsconfig.json"}}
+{
+  "name": "@myshell/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  }
+}
