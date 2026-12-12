@@ -16,7 +16,7 @@ The security package contains cryptographic primitives and a persistence-agnosti
 - `consumePairingSession()`: validates the submitted code format, generates a 256-bit device credential, passes only its HMAC digest to the store, and returns the raw credential only after successful enrollment.
 - A maximum of five failed attempts is passed to the store for enforcement.
 
-The `PairingStore.consumeAndEnroll()` implementation is a security-critical transaction boundary. A production adapter MUST, in one database transaction:
+Enrollment submits both the opaque session ID and the code. This is required to count wrong-code attempts without persisting or logging the submitted secret.\n\nThe `PairingStore.consumeAndEnroll()` implementation is a security-critical transaction boundary. A production adapter MUST, in one database transaction:
 1. Match the code digest within the requested organization.
 2. Reject consumed, expired, or locked sessions.
 3. Increment failed attempts on a failed claim and enforce the maximum.
@@ -28,10 +28,10 @@ The store must also ensure organization/user membership authorization before ses
 
 ## Remaining integration work
 
-- Implement the PostgreSQL/Drizzle `PairingStore` adapter with transactional conditional updates.
+- Complete PostgreSQL/Drizzle adapter verification with real database integration tests for concurrent claims and rollback.
 - Add authenticated API endpoints and organization membership checks.
 - Add per-IP throttling and progressive backoff.
 - Add device credential rotation/revocation and close active relay sessions.
 - Add integration tests against PostgreSQL, including concurrent consume attempts and rollback behavior.
 
-No pairing endpoint or agent enrollment flow is enabled. The lifecycle service is not production-ready until the database adapter, API authorization, rate limiting, and integration tests are complete.
+No pairing endpoint or agent enrollment flow is enabled. A PostgreSQL/Drizzle adapter now exists, including owner/admin checks, row-locked claims, failed-attempt accounting and atomic enrollment writes. It is not production-ready until real PostgreSQL integration tests, API authorization, IP rate limiting and migration/deployment verification are complete.
