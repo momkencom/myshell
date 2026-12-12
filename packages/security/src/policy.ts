@@ -26,8 +26,12 @@ export function evaluateDevicePolicy(policy: DevicePolicy, request: PolicyReques
   if (policy.mode === "read-only" && request.risk !== "read") return { allowed: false, reason: "read-only" };
   if (request.command !== undefined) {
     if (!policy.shellEnabled) return { allowed: false, reason: "shell-disabled" };
-    const normalized = request.command.trim().toLowerCase();
-    if (policy.blockedCommands.some((blocked) => normalized === blocked.toLowerCase() || normalized.startsWith(blocked.toLowerCase() + " "))) return { allowed: false, reason: "blocked-command" };
+    const normalized = request.command.trim();
+    // This policy accepts one executable plus arguments, never shell composition.
+    // A future runner must pass argv directly to spawn/execFile with shell:false.
+    if (!normalized || /[;&|<>`$()\r\n\0]/.test(normalized)) return { allowed: false, reason: "blocked-command" };
+    const executable = normalized.split(/\s+/, 1)[0]!.split(/[\\/]/).pop()!.replace(/\.exe$/i, "").toLowerCase();
+    if (policy.blockedCommands.some((blocked) => executable === blocked.toLowerCase())) return { allowed: false, reason: "blocked-command" };
   }
   if (request.path !== undefined && !isPathAllowed(request.path, policy.allowedPaths)) return { allowed: false, reason: "path-outside-allowlist" };
   if (policy.requireApprovalFor.includes(request.risk) && request.approvalGranted !== true) return { allowed: false, reason: "approval-required" };
