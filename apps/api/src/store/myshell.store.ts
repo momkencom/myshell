@@ -162,11 +162,11 @@ export class MyShellStore {
     if (normalizedLabel.length > 160) {
       throw new Error("Device label must be 160 characters or fewer.");
     }
-    // 48 bits from the OS CSPRNG; the code is short-lived and single-use.
-    const codeEntropy = crypto.randomBytes(6).toString("hex").toUpperCase();
+    // 80 bits from the OS CSPRNG; the code is short-lived and single-use.
+    const codeEntropy = crypto.randomBytes(10).toString("hex").toUpperCase();
     const session: PairingSessionRecord = {
       id: `pair-${crypto.randomUUID()}`,
-      code: `MSH-${codeEntropy.slice(0, 4)}-${codeEntropy.slice(4, 8)}-${codeEntropy.slice(8)}`,
+      code: `MSH-${codeEntropy.slice(0, 4)}-${codeEntropy.slice(4, 8)}-${codeEntropy.slice(8, 12)}-${codeEntropy.slice(12, 16)}-${codeEntropy.slice(16)}`,
       label: normalizedLabel || "new-managed-device",
       targetPlatform: input.targetPlatform,
       defaultMode: "read-only",
