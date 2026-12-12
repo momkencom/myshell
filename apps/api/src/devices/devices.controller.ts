@@ -87,8 +87,17 @@ export class DevicesController {
       platform?: Platform;
     },
   ) {
-    if (!body?.code) {
-      throw new BadRequestException({ error: "pairing-code-required" });
+    if (typeof body?.code !== "string" || body.code.trim().length < 8 || body.code.length > 64) {
+      throw new BadRequestException({ error: "invalid-pairing-code-format" });
+    }
+    if (body.name !== undefined && (typeof body.name !== "string" || body.name.length > 160)) {
+      throw new BadRequestException({ error: "invalid-device-name" });
+    }
+    if (body.hostname !== undefined && (typeof body.hostname !== "string" || body.hostname.length > 253)) {
+      throw new BadRequestException({ error: "invalid-device-hostname" });
+    }
+    if (body.platform !== undefined && !["linux", "windows", "darwin"].includes(body.platform)) {
+      throw new BadRequestException({ error: "invalid-device-platform" });
     }
 
     let expectedUid: string | undefined;
