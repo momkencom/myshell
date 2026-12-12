@@ -7,6 +7,22 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: myshell
+          POSTGRES_PASSWORD: myshell
+          POSTGRES_DB: myshell_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U myshell -d myshell_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://myshell:myshell@127.0.0.1:5432/myshell_test
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -17,5 +33,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile=false
+      - run: pnpm --filter @myshell/database exec drizzle-kit push --force
       - run: pnpm typecheck
       - run: pnpm test
