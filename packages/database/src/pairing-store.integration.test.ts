@@ -123,4 +123,30 @@ integration("PostgreSQL pairing store integration", () => {
     expect(await db.select().from(devices)).toHaveLength(1);
     expect(await db.select().from(deviceCredentials)).toHaveLength(1);
   });
+
+  it("rolls back device, policy, credential and session consumption when audit insertion fails", async () => {
+    const session = await store.createSession({
+      organizationId, createdByUserId: ownerId, codeHash: pepperedHash,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await pool.query(`CREATE OR REPLACE FUNCTION fail_myshell_audit_insert() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'forced audit failure'; END $`);
+    await pool.query(`CREATE TRIGGER fail_myshell_audit_insert BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION fail_myshell_audit_insert()`);
+    try {
+      await expect(store.consumeAndEnroll({
+        organizationId, sessionId: session.id, codeHash: pepperedHash,
+        now: new Date(), maxAttempts: 5, deviceName: "Rollback host", platform: "linux",
+        credentialHash: "f".repeat(64),
+      })).rejects.toThrow(/forced audit failure/);
+    } finally {
+      await pool.query("DROP TRIGGER IF EXISTS fail_myshell_audit_insert ON audit_events");
+      await pool.query("DROP FUNCTION IF EXISTS fail_myshell_audit_insert()");
+    }
+    const [sessionRow] = await db.select().from(pairingSessions);
+    expect(sessionRow?.consumedAt).toBeNull();
+    expect(await db.select().from(devices)).toHaveLength(0);
+    expect(await db.select().from(devicePolicies)).toHaveLength(0);
+    expect(await db.select().from(deviceCredentials)).toHaveLength(0);
+    expect(await db.select().from(auditEvents)).toHaveLength(0);
+  });
+
 });
