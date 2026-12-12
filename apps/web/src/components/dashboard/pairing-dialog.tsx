@@ -24,6 +24,8 @@ import {
 import { useLocale } from "@/components/providers";
 import { authFetch } from "@/lib/firebase";
 
+type CreatedPairingSession = PairingSessionRecord & { code: string };
+
 interface PairingDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -38,7 +40,7 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
   const [enrolling, setEnrolling] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const [copiedCli, setCopiedCli] = React.useState(false);
-  const [session, setSession] = React.useState<PairingSessionRecord | null>(null);
+  const [session, setSession] = React.useState<CreatedPairingSession | null>(null);
 
   React.useEffect(() => {
     if (!open) {
@@ -62,7 +64,7 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
         }),
       });
       if (!res.ok) throw new Error("Failed");
-      const data = (await res.json()) as { pairingSession: PairingSessionRecord };
+      const data = (await res.json()) as { pairingSession: CreatedPairingSession };
       setSession(data.pairingSession);
       await onUpdated();
     } catch {

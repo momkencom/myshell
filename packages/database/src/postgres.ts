@@ -43,6 +43,11 @@ function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
+function generateSeedPairingCode(): string {
+  const entropy = crypto.randomBytes(10).toString("hex").toUpperCase();
+  return `MSH-${entropy.slice(0, 4)}-${entropy.slice(4, 8)}-${entropy.slice(8, 12)}-${entropy.slice(12, 16)}-${entropy.slice(16)}`;
+}
+
 function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
   return {
     id: row.id,
@@ -68,7 +73,6 @@ function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
 function mapPairingRow(row: typeof pairingSessions.$inferSelect): PairingSessionRecord {
   return {
     id: row.id,
-    code: row.code,
     label: row.label,
     targetPlatform: row.targetPlatform as Platform,
     defaultMode: "read-only",
@@ -160,6 +164,10 @@ function mapToolGroupRow(row: typeof mcpToolGroups.$inferSelect): McpToolGroupRe
 
 export function hashMcpToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
+}
+
+function hashPairingCode(rawCode: string): string {
+  return crypto.createHash("sha256").update(rawCode.trim().toUpperCase()).digest("hex");
 }
 
 function throwDbError(label: string, error: unknown): never {
@@ -270,7 +278,7 @@ export class MyShellPostgresRepository {
         const initialPairing: PairingSessionRecord[] = [
           {
             id: `pair-${tag}-901`,
-            code: `MSH-${tag.slice(0, 4).toUpperCase()}-K7Q2`,
+            code: generateSeedPairingCode(),
             label: "jeddah-k8s-bastion",
             targetPlatform: "linux",
             defaultMode: "read-only",
@@ -281,7 +289,7 @@ export class MyShellPostgresRepository {
           },
           {
             id: `pair-${tag}-894`,
-            code: `MSH-${tag.slice(2, 6).toUpperCase()}-P3X8`,
+            code: generateSeedPairingCode(),
             label: "design-mac-mini",
             targetPlatform: "darwin",
             defaultMode: "read-only",
@@ -662,7 +670,7 @@ export class MyShellPostgresRepository {
       const rows = await db
         .select()
         .from(pairingSessions)
-        .where(sql`UPPER(${pairingSessions.code}) = UPPER(${code})`)
+        .where(eq(pairingSessions.codeHash, hashPairingCode(code)))
         .limit(1);
       const row = rows[0];
       return row ? { session: mapPairingRow(row), userUid: row.userUid } : undefined;
@@ -671,12 +679,36 @@ export class MyShellPostgresRepository {
     }
   }
 
+  async consumePairingByCode(
+    code: string,
+    consumedAt: string,
+  ): Promise<{ session: PairingSessionRecord; userUid: string } | undefined> {
+    try {
+      const rows = await db
+        .update(pairingSessions)
+        .set({ status: "consumed" })
+        .where(
+          and(
+            eq(pairingSessions.codeHash, hashPairingCode(code)),
+            eq(pairingSessions.status, "pending"),
+            sql`${pairingSessions.expiresAt} > ${consumedAt}`,
+          ),
+        )
+        .returning();
+      const row = rows[0];
+      return row ? { session: mapPairingRow(row), userUid: row.userUid } : undefined;
+    } catch (error) {
+      throwDbError("consumePairingByCode failed", error);
+    }
+  }
+
   async insertPairingSession(userUid: string, session: PairingSessionRecord): Promise<void> {
     try {
+      if (!session.code) throw new Error("Pairing code is required when creating a session.");
       await db.insert(pairingSessions).values({
         id: session.id,
         userUid,
-        code: session.code,
+        codeHash: hashPairingCode(session.code),
         label: session.label,
         targetPlatform: session.targetPlatform,
         defaultMode: session.defaultMode,

@@ -44,7 +44,7 @@ export const pairingSessions = pgTable("pairing_sessions", {
   userUid: text("user_uid")
     .notNull()
     .references(() => users.uid, { onDelete: "cascade" }),
-  code: text("code").notNull().unique(),
+  codeHash: text("code_hash").notNull().unique(),
   label: text("label").notNull(),
   targetPlatform: text("target_platform").notNull(),
   defaultMode: text("default_mode").notNull(),

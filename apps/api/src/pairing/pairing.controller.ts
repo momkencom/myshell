@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -32,9 +33,17 @@ export class PairingController {
       targetPlatform?: Platform;
     },
   ) {
+    const label = body?.label ?? "new-managed-device";
+    const targetPlatform = body?.targetPlatform ?? "linux";
+    if (typeof label !== "string" || label.length > 160) {
+      throw new BadRequestException({ error: "invalid-device-label" });
+    }
+    if (!["linux", "windows", "darwin"].includes(targetPlatform)) {
+      throw new BadRequestException({ error: "invalid-target-platform" });
+    }
     const session = await this.store.createPairingSession(uid, {
-      label: body?.label ?? "new-managed-device",
-      targetPlatform: body?.targetPlatform ?? "linux",
+      label,
+      targetPlatform,
     });
     return { pairingSession: session };
   }
