@@ -18,6 +18,17 @@ Cloud-hosted MCP platform connecting AI clients to user-owned Linux, Windows and
 - packages/platform-adapters — OS adapters
 - docs — architecture and security decisions
 
+## Engineering documentation
+- [Product requirements](docs/product-requirements.md)
+- [System architecture](docs/architecture.md)
+- [Domain model and persistence](docs/domain-model.md)
+- [API contracts](docs/api.md)
+- [MCP integration](docs/mcp-integration.md)
+- [Agent runtime](docs/agent-architecture.md)
+- [Threat model](docs/threat-model.md)
+- [Architecture decision record 0001](docs/adr/0001-platform-architecture.md)
+- [Implementation roadmap](docs/implementation-roadmap.md)
+
 ## Development
 Requirements: Node.js 24+, pnpm 10+, PostgreSQL and Redis for full local integration.
 Run: corepack enable; pnpm install; pnpm typecheck; pnpm test.
