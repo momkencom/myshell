@@ -671,6 +671,29 @@ export class MyShellPostgresRepository {
     }
   }
 
+  async consumePairingByCode(
+    code: string,
+    consumedAt: string,
+  ): Promise<{ session: PairingSessionRecord; userUid: string } | undefined> {
+    try {
+      const rows = await db
+        .update(pairingSessions)
+        .set({ status: "consumed" })
+        .where(
+          and(
+            sql`UPPER(${pairingSessions.code}) = UPPER(${code})`,
+            eq(pairingSessions.status, "pending"),
+            sql`${pairingSessions.expiresAt} > ${consumedAt}`,
+          ),
+        )
+        .returning();
+      const row = rows[0];
+      return row ? { session: mapPairingRow(row), userUid: row.userUid } : undefined;
+    } catch (error) {
+      throwDbError("consumePairingByCode failed", error);
+    }
+  }
+
   async insertPairingSession(userUid: string, session: PairingSessionRecord): Promise<void> {
     try {
       await db.insert(pairingSessions).values({
