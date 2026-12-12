@@ -28,6 +28,7 @@ Secrets belong in environment variables and must never be committed. New devices
 ## Implemented foundation
 - Streamable HTTP MCP handler built on the official TypeScript SDK v2.
 - Read-only MCP tools: myshell_status and security_policy_preview.
+- OAuth 2.1 resource-server bearer gate with RFC 9728 challenges, required scope checks, exact audience validation, and JOSE JWT verification against remote JWKS.
 - Fail-closed device policy defaults; shell disabled.
 - Cross-platform lexical path allowlist checks for POSIX and Windows paths.
 - PostgreSQL/Drizzle schema for users, organizations, memberships, devices, pairing sessions, hashed device credentials, policies, MCP clients, jobs and audit events.
