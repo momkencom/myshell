@@ -53,4 +53,20 @@ describe("MyShell MCP foundation", () => {
     }));
     expect(response.status).toBeGreaterThanOrEqual(400);
   });
+
+  it("publishes only the two read-only foundation tools", async () => {
+    const handler = createHandler();
+    const response = await handler.fetch(new Request("https://myshell.invalid/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
+    }));
+    expect(response.status).toBe(200);
+    const raw = await response.text();
+    const dataLine = raw.split("\n").find((line) => line.startsWith("data:"));
+    const body = JSON.parse(dataLine ? dataLine.slice(5).trim() : raw) as { result?: { tools?: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> } };
+    const tools = body.result?.tools ?? [];
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["myshell_status", "security_policy_preview"]);
+    expect(tools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
+  });
 });
