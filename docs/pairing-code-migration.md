@@ -22,7 +22,7 @@ If your deployment does not use `DATABASE_URL`, connect with the host, database,
 
 After the migration, confirm that `pairing_sessions.code_hash` exists, is non-null and unique, and that the old `code` column no longer exists. Do not export or log pairing-code hashes.
 
-The application returns the raw code only from the create-session endpoint. List and overview responses omit it. Existing pending codes remain valid because the migration hashes their normalized values before dropping the plaintext column.
+New pairing codes contain 80 bits of cryptographic randomness. The application returns the raw code only from the create-session endpoint. List and overview responses omit it. Existing pending codes remain valid because the migration hashes their normalized values before dropping the plaintext column.
 
 ## Rollback
 
