@@ -699,10 +699,11 @@ export class MyShellPostgresRepository {
 
   async insertPairingSession(userUid: string, session: PairingSessionRecord): Promise<void> {
     try {
+      if (!session.code) throw new Error("Pairing code is required when creating a session.");
       await db.insert(pairingSessions).values({
         id: session.id,
         userUid,
-        codeHash: hashPairingCode(session.code ?? ""),
+        codeHash: hashPairingCode(session.code),
         label: session.label,
         targetPlatform: session.targetPlatform,
         defaultMode: session.defaultMode,
