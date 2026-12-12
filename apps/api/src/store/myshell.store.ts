@@ -47,7 +47,7 @@ export class MyShellStore {
   async getOverview(userUid: string): Promise<PlatformOverviewResponse> {
     const [
       devices,
-      pairingSessions: pairingSessions.map(({ code: _code, ...session }) => session),
+      pairingSessions,
       recentAuditEvents,
       allDenied,
       approvalRequests,
@@ -77,7 +77,7 @@ export class MyShellStore {
       pendingApprovals: approvalRequests.filter((a) => a.status === "pending").length,
       runningJobs: jobs.filter((j) => j.status === "running" || j.status === "queued").length,
       devices: devices.map((d) => this.withLiveFlag(d)),
-      pairingSessions,
+      pairingSessions: pairingSessions.map(({ code: _code, ...session }) => session),
       recentAuditEvents,
       mcpToolGroups,
       approvalRequests,
