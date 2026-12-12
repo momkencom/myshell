@@ -68,7 +68,6 @@ function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
 function mapPairingRow(row: typeof pairingSessions.$inferSelect): PairingSessionRecord {
   return {
     id: row.id,
-    code: row.code,
     label: row.label,
     targetPlatform: row.targetPlatform as Platform,
     defaultMode: "read-only",
@@ -160,6 +159,10 @@ function mapToolGroupRow(row: typeof mcpToolGroups.$inferSelect): McpToolGroupRe
 
 export function hashMcpToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
+}
+
+function hashPairingCode(rawCode: string): string {
+  return crypto.createHash("sha256").update(rawCode.trim().toUpperCase()).digest("hex");
 }
 
 function throwDbError(label: string, error: unknown): never {
@@ -662,7 +665,7 @@ export class MyShellPostgresRepository {
       const rows = await db
         .select()
         .from(pairingSessions)
-        .where(sql`UPPER(${pairingSessions.code}) = UPPER(${code})`)
+        .where(eq(pairingSessions.codeHash, hashPairingCode(code)))
         .limit(1);
       const row = rows[0];
       return row ? { session: mapPairingRow(row), userUid: row.userUid } : undefined;
@@ -681,7 +684,7 @@ export class MyShellPostgresRepository {
         .set({ status: "consumed" })
         .where(
           and(
-            sql`UPPER(${pairingSessions.code}) = UPPER(${code})`,
+            eq(pairingSessions.codeHash, hashPairingCode(code)),
             eq(pairingSessions.status, "pending"),
             sql`${pairingSessions.expiresAt} > ${consumedAt}`,
           ),
@@ -699,7 +702,7 @@ export class MyShellPostgresRepository {
       await db.insert(pairingSessions).values({
         id: session.id,
         userUid,
-        code: session.code,
+        codeHash: hashPairingCode(session.code ?? ""),
         label: session.label,
         targetPlatform: session.targetPlatform,
         defaultMode: session.defaultMode,
@@ -1234,7 +1237,6 @@ export class MyShellPostgresRepository {
       const row = rows[0];
       if (!row) return undefined;
       return {
-        code: row.code,
         clientId: row.clientId,
         userUid: row.userUid,
         redirectUri: row.redirectUri,
