@@ -8,9 +8,10 @@ import {
   memberships,
   pairingSessions,
 } from "./schema.js";
-import type { PairingStore } from "@myshell/security";
+import type { PairingStore } from "../../security/src/pairing-lifecycle.js";
+import * as schema from "./schema.js";
 
-type Schema = typeof import("./schema.js");
+type Schema = typeof schema;
 
 export function createPostgresPairingStore(db: NodePgDatabase<Schema>): PairingStore {
   return {
