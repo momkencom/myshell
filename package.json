@@ -1,0 +1,1 @@
+{"name":"myshell","version":"0.1.0","private":true,"packageManager":"pnpm@10.0.0","engines":{"node":">=24"},"scripts":{"typecheck":"pnpm -r --if-present typecheck","test":"pnpm -r --if-present test"},"devDependencies":{"typescript":"^5.8.3","vitest":"^3.2.4"}}
