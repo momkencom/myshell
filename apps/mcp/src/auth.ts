@@ -23,12 +23,13 @@ function assertSafeAuthUrl(value: string, label: string): URL {
   return url;
 }
 
-export function createJwtTokenVerifier(config: JwtVerifierConfig): OAuthTokenVerifier {
+export function createJwtTokenVerifier(
+  config: JwtVerifierConfig,
+  jwks: ReturnType<typeof createRemoteJWKSet> = createRemoteJWKSet(new URL(config.jwksUrl)),
+): OAuthTokenVerifier {
   const issuer = assertSafeAuthUrl(config.issuer, "OAuth issuer");
   const jwksUrl = assertSafeAuthUrl(config.jwksUrl, "JWKS URL");
   const audience = assertSafeAuthUrl(config.audience, "MCP audience");
-  const jwks = createRemoteJWKSet(jwksUrl);
-
   return {
     async verifyAccessToken(token) {
       try {
