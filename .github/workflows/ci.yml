@@ -33,6 +33,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile=false
-      - run: pnpm --filter @myshell/database exec drizzle-kit push --force
+      - run: pnpm --filter @myshell/database exec drizzle-kit migrate
       - run: pnpm typecheck
       - run: pnpm test
