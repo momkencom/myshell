@@ -47,7 +47,7 @@ export class MyShellStore {
   async getOverview(userUid: string): Promise<PlatformOverviewResponse> {
     const [
       devices,
-      pairingSessions,
+      pairingSessions: pairingSessions.map(({ code: _code, ...session }) => session),
       recentAuditEvents,
       allDenied,
       approvalRequests,
@@ -180,7 +180,8 @@ export class MyShellStore {
   }
 
   async listPairingSessions(userUid: string): Promise<PairingSessionRecord[]> {
-    return this.repo.listPairingSessions(userUid);
+    const sessions = await this.repo.listPairingSessions(userUid);
+    return sessions.map(({ code: _code, ...session }) => session);
   }
 
   async deletePairingSession(userUid: string, id: string): Promise<boolean> {
