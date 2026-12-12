@@ -38,7 +38,7 @@ describe("pairing lifecycle", () => {
       now: new Date("2026-12-12T12:00:00Z"),
     });
     const result = await consumePairingSession(store, {
-      code: created.code, pepper, credentialPepper, organizationId: "org-1",
+      sessionId: created.sessionId, code: created.code, pepper, credentialPepper, organizationId: "org-1",
       deviceName: "Build host", platform: "linux",
       now: new Date("2026-12-12T12:01:00Z"),
     });
@@ -49,7 +49,7 @@ describe("pairing lifecycle", () => {
     }
     expect(store.consumeAndEnroll).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: "org-1", deviceName: "Build host", platform: "linux",
-      maxAttempts: 5, codeHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      maxAttempts: 5, sessionId: "session-1", codeHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       credentialHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     }));
   });
@@ -57,7 +57,7 @@ describe("pairing lifecycle", () => {
   it("does not issue credentials when the store rejects or expires the code", async () => {
     vi.mocked(store.consumeAndEnroll).mockResolvedValue({ status: "invalid" });
     const result = await consumePairingSession(store, {
-      code: "23456789ABCD", pepper, credentialPepper, organizationId: "org-1",
+      sessionId: "session-1", code: "23456789ABCD", pepper, credentialPepper, organizationId: "org-1",
       deviceName: "Host", platform: "windows",
     });
     expect(result).toEqual({ status: "invalid" });
@@ -65,7 +65,7 @@ describe("pairing lifecycle", () => {
 
   it("rejects malformed codes before touching persistence", async () => {
     const result = await consumePairingSession(store, {
-      code: "bad", pepper, credentialPepper, organizationId: "org-1",
+      sessionId: "session-1", code: "bad", pepper, credentialPepper, organizationId: "org-1",
       deviceName: "Host", platform: "darwin",
     });
     expect(result).toEqual({ status: "invalid" });
