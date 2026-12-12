@@ -32,14 +32,16 @@ Secrets belong in environment variables and must never be committed. New devices
 - Secure pairing-code primitives: 60-bit cryptographic codes, peppered HMAC-SHA256 digests and constant-time verification.
 - Fail-closed device policy defaults; shell disabled.
 - Cross-platform lexical path allowlist checks for POSIX and Windows paths.
-- PostgreSQL/Drizzle schema for users, organizations, memberships, devices, pairing sessions, hashed device credentials, policies, MCP clients, jobs and audit events.\n- Session-bound pairing lifecycle service and PostgreSQL store adapter with owner/admin session creation, row-locked one-time claims, failed-attempt accounting, atomic device/policy/credential/audit writes, and constant-time digest comparison.
+- PostgreSQL/Drizzle schema for users, organizations, memberships, devices, pairing sessions, hashed device credentials, policies, MCP clients, jobs and audit events.
+- Session-bound pairing lifecycle service and PostgreSQL store adapter with owner/admin session creation, row-locked one-time claims, failed-attempt accounting, atomic device/policy/credential/audit writes, and constant-time digest comparison.
 - Vitest coverage for MCP initialization, tool discovery, schema defaults and policy edge cases.
 
 ## Current release gates
 - [x] OAuth 2.1 resource-server validation wrapper and JWT/JWKS verification.
 - [ ] OAuth authorization-server integration, tenant authorization and end-to-end client interoperability.
 - [ ] API persistence/repositories and migration review.
-- [ ] PostgreSQL migration generation/review and real-database integration tests for concurrent pairing claims and rollback.\n- [ ] Authenticated pairing API, IP rate limiting, credential rotation/revocation and secure outbound relay.
+- [ ] PostgreSQL migration generation/review and real-database integration tests for concurrent pairing claims and rollback.
+- [ ] Authenticated pairing API, IP rate limiting, credential rotation/revocation and secure outbound relay.
 - [ ] Linux, Windows and macOS agent integration tests.
 - [ ] Browser/desktop adapters and dashboard.
 - [ ] Threat-model review, dependency/secret scanning and penetration testing.
