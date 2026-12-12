@@ -29,14 +29,17 @@ describe("MyShell MCP foundation", () => {
         id: 1,
         method: "initialize",
         params: {
-          protocolVersion: "2025-11-25",
+          protocolVersion: "2026-07-28",
           capabilities: {},
           clientInfo: { name: "myshell-test", version: "1.0.0" }
         }
       })
     }));
     expect(response.status).toBe(200);
-    const body = await response.json() as { result?: { serverInfo?: { name?: string }; capabilities?: { tools?: unknown } } };
+    const raw = await response.text();
+    const dataLine = raw.split(/\\r?\\n/).find((line) => line.startsWith("data:"));
+    const json = dataLine ? dataLine.slice("data:".length).trim() : raw;
+    const body = JSON.parse(json) as { result?: { serverInfo?: { name?: string }; capabilities?: { tools?: unknown } } };
     expect(body.result?.serverInfo?.name).toBe("myshell");
     expect(body.result?.capabilities?.tools).toBeDefined();
   });
