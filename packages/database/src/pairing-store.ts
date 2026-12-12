@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
@@ -12,6 +13,12 @@ import type { PairingStore } from "../../security/src/pairing-lifecycle.js";
 import * as schema from "./schema.js";
 
 type Schema = typeof schema;
+
+/** Compare fixed-length hexadecimal digests without data-dependent early exit. */
+export function constantTimeDigestEqual(expected: string, candidate: string): boolean {
+  if (!/^[a-f0-9]{64}$/.test(expected) || !/^[a-f0-9]{64}$/.test(candidate)) return false;
+  return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(candidate, "hex"));
+}
 
 export function createPostgresPairingStore(db: NodePgDatabase<Schema>): PairingStore {
   return {
@@ -59,7 +66,7 @@ export function createPostgresPairingStore(db: NodePgDatabase<Schema>): PairingS
         if (session.expiresAt.getTime() <= input.now.getTime()) return { status: "expired" as const };
         if (session.failedAttempts >= input.maxAttempts) return { status: "locked" as const };
 
-        if (session.codeHash !== input.codeHash) {
+        if (!constantTimeDigestEqual(session.codeHash, input.codeHash)) {
           const nextAttempts = session.failedAttempts + 1;
           await tx
             .update(pairingSessions)
