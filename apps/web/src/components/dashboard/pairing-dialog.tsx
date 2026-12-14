@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useLocale } from "@/components/providers";
-import { authFetch } from "@/lib/firebase";
+import { authFetch } from "@/components/providers";
 
 interface PairingDialogProps {
   open: boolean;
