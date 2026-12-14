@@ -42,7 +42,7 @@ type NavTab = "overview" | "devices" | "audit" | "mcp";
 
 export function MyShellDashboard() {
   const { t, locale, toggleLocale } = useLocale();
-  const { user, authLoading, signingIn, signIn, signOutUser } = useAuth();
+  const { user, authLoading, signingIn, signIn, register, signOutUser } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
 
@@ -56,6 +56,10 @@ export function MyShellDashboard() {
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [pairingOpen, setPairingOpen] = React.useState(false);
   const [avatarFailed, setAvatarFailed] = React.useState(false);
+  const [authEmail, setAuthEmail] = React.useState("");
+  const [authPassword, setAuthPassword] = React.useState("");
+  const [authDisplayName, setAuthDisplayName] = React.useState("");
+  const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
 
   React.useEffect(() => {
     setMounted(true);
@@ -90,7 +94,8 @@ export function MyShellDashboard() {
 
   const handleSignIn = async () => {
     try {
-      await signIn();
+      if (authMode === "register") await register(authEmail, authPassword, authDisplayName);
+      else await signIn(authEmail, authPassword);
     } catch {
       toast.error(t.auth.signInError);
     }
@@ -204,18 +209,23 @@ export function MyShellDashboard() {
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <Button
-                  type="button"
-                  size="lg"
-                  disabled={signingIn}
-                  onClick={() => void handleSignIn()}
-                  className="min-h-[48px] px-6 text-sm font-semibold whitespace-nowrap"
-                >
+              <form
+                className="max-w-md space-y-3 rounded-xl border bg-card p-4"
+                onSubmit={(event) => { event.preventDefault(); void handleSignIn(); }}
+              >
+                {authMode === "register" && (
+                  <input value={authDisplayName} onChange={(event) => setAuthDisplayName(event.target.value)} placeholder="Display name (optional)" maxLength={100} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                )}
+                <input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="Email address" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                <input type="password" autoComplete={authMode === "register" ? "new-password" : "current-password"} required minLength={authMode === "register" ? 12 : 1} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder={authMode === "register" ? "Password (at least 12 characters)" : "Password"} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                <Button type="submit" size="lg" disabled={signingIn} className="min-h-[48px] w-full px-6 text-sm font-semibold">
                   <LogIn className="size-4" aria-hidden="true" />
-                  <span>{signingIn ? t.auth.signingIn : t.auth.signInButton}</span>
+                  <span>{signingIn ? t.auth.signingIn : authMode === "register" ? "Create account" : t.auth.signInButton}</span>
                 </Button>
-              </div>
+                <button type="button" className="w-full text-sm text-primary underline-offset-4 hover:underline" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
+                  {authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
+                </button>
+              </form>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 {features.map((feat) => {
