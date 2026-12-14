@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
+import { assertSameOrigin } from "./origin.js";
 import {
   loginLocalUser,
   registerLocalUser,
@@ -87,6 +88,7 @@ export class LocalAuthController {
     @Body() body: { email?: string; password?: string; displayName?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
+    assertSameOrigin(req);
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
@@ -120,6 +122,7 @@ export class LocalAuthController {
     @Body() body: { email?: string; password?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
+    assertSameOrigin(req);
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
@@ -136,6 +139,7 @@ export class LocalAuthController {
 
   @Post("logout")
   logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    assertSameOrigin(req);
     const token = tokenFrom(req);
     if (token) revokeLocalSession(token);
     res.clearCookie(COOKIE, {
