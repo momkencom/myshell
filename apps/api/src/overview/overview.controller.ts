@@ -23,7 +23,7 @@ export class OverviewController {
       status: "ok",
       service: "@myshell/api",
       framework: "nestjs",
-      database: "postgresql",
+      database: "sqlite",
       orm: "drizzle-orm",
       version: API_VERSION,
       phase: API_STATUS,
