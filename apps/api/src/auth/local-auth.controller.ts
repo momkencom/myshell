@@ -23,7 +23,9 @@ export class LocalAuthController {
   async register(@Body() body: { email?: string; password?: string; displayName?: string }, @Res({ passthrough: true }) res: Response) {
     if (typeof body?.email !== "string" || typeof body.password !== "string") throw new BadRequestException({ error: "email-and-password-required" });
     try {
-      const result = await registerLocalUser({ email: body.email, password: body.password, displayName: body.displayName });
+      const input: { email: string; password: string; displayName?: string } = { email: body.email, password: body.password };
+      if (typeof body.displayName === "string") input.displayName = body.displayName;
+      const result = await registerLocalUser(input);
       res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
       return { user: result.user };
     } catch (error) {
