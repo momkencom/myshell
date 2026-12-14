@@ -2,7 +2,6 @@ import {
   integer,
   sqliteTable,
   text,
-  text,
 } from "drizzle-orm/sqlite-core";
 
 export type DbRisk = "read" | "write" | "destructive" | "privileged";
