@@ -2,6 +2,7 @@ import {
   integer,
   sqliteTable,
   text,
+  text,
 } from "drizzle-orm/sqlite-core";
 
 export type DbRisk = "read" | "write" | "destructive" | "privileged";
@@ -12,7 +13,7 @@ export const users = sqliteTable("users", {
   email: text("email").notNull().unique(),
   displayName: text("display_name"),
   passwordHash: text("password_hash"),
-  createdAt: text("created_at").notNull().default("CURRENT_TIMESTAMP"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
 });
 
 export const authSessions = sqliteTable("auth_sessions", {
