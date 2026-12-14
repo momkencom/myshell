@@ -48,7 +48,7 @@ function enforceRateLimit(req: Request, action: "login" | "register", email: str
       throw new HttpException({
         error: "too-many-attempts",
         retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
-      });
+      }, HttpStatus.TOO_MANY_REQUESTS);
     }
   }
 
