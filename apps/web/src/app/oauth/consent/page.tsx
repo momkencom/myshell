@@ -39,6 +39,8 @@ function ConsentContent() {
   const [clientName, setClientName] = React.useState<string>("MCP Client");
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [loginEmail, setLoginEmail] = React.useState("");
+  const [loginPassword, setLoginPassword] = React.useState("");
 
   React.useEffect(() => {
     if (!clientId) return;
@@ -156,15 +158,14 @@ function ConsentContent() {
                 {authLoading ? (
                   <div className="text-xs text-muted-foreground">{t.empty.loading}</div>
                 ) : !user ? (
-                  <Button
-                    type="button"
-                    onClick={() => void signIn()}
-                    disabled={signingIn}
-                    className="w-full min-h-[44px]"
-                  >
-                    <KeyRound className="size-4" aria-hidden="true" />
-                    <span>{signingIn ? t.auth.signingIn : t.auth.signInButton}</span>
-                  </Button>
+                  <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void signIn(loginEmail, loginPassword).catch(() => setError("Invalid email or password")); }}>
+                    <input type="email" required autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="Email address" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                    <input type="password" required autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Password" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                    <Button type="submit" disabled={signingIn} className="w-full min-h-[44px]">
+                      <KeyRound className="size-4" aria-hidden="true" />
+                      <span>{signingIn ? t.auth.signingIn : t.auth.signInButton}</span>
+                    </Button>
+                  </form>
                 ) : (
                   <div className="space-y-2.5 pt-1">
                     <div className="text-xs text-muted-foreground">
