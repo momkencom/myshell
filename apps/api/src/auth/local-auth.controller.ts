@@ -6,7 +6,8 @@ import {
   Post,
   Req,
   Res,
-  HttpException,\n  HttpStatus,
+  HttpException,
+  HttpStatus,
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
