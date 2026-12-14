@@ -1,12 +1,13 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   Post,
   Req,
   Res,
-  UnauthorizedException,\n  Body,
   TooManyRequestsException,
+  UnauthorizedException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import {
@@ -44,7 +45,10 @@ function enforceRateLimit(req: Request, action: "login" | "register", email: str
   for (const limit of limits) {
     const current = attempts.get(limit.key);
     if (current && current.resetAt > now && current.count >= limit.max) {
-      throw new TooManyRequestsException({ error: "too-many-attempts", retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000) });
+      throw new TooManyRequestsException({
+        error: "too-many-attempts",
+        retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
+      });
     }
   }
 
@@ -86,6 +90,7 @@ export class LocalAuthController {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
     enforceRateLimit(req, "register", body.email.trim().toLowerCase());
+
     try {
       const input: { email: string; password: string; displayName?: string } = {
         email: body.email,
@@ -97,10 +102,11 @@ export class LocalAuthController {
       return { user: result.user };
     } catch (error) {
       const code = error instanceof Error ? error.message : "registration-failed";
-      if (code === "invalid-email" || code === "weak-password") {
-        throw new BadRequestException({ error: code });
-      }
-      if (code === "email-already-registered") {
+      if (
+        code === "invalid-email" ||
+        code === "weak-password" ||
+        code === "email-already-registered"
+      ) {
         throw new BadRequestException({ error: code });
       }
       throw error;
@@ -117,6 +123,7 @@ export class LocalAuthController {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
     enforceRateLimit(req, "login", body.email.trim().toLowerCase());
+
     try {
       const result = await loginLocalUser(body.email, body.password);
       res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
