@@ -9,7 +9,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { McpGroupStatus } from "@myshell/contracts";
-import { CurrentUid, FirebaseAuthGuard } from "../auth/firebase-auth.guard.js";
+import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { API_STATUS, API_VERSION } from "../index.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -30,19 +30,19 @@ export class OverviewController {
     };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Get("overview")
   async overview(@CurrentUid() uid: string) {
     return this.store.getOverview(uid);
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Get("mcp/tools")
   async mcpTools(@CurrentUid() uid: string) {
     return { toolGroups: await this.store.listMcpToolGroups(uid) };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Patch("mcp/tools/:id")
   async updateMcpToolGroup(
     @CurrentUid() uid: string,
