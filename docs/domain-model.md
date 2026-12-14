@@ -67,4 +67,4 @@
 - File staging uses expiring object storage or bounded streaming; database stores metadata and digest, not file bytes.
 
 ## Persistence implementation
-Drizzle schema modules are split by domain. SQLite and PostgreSQL use explicit dialect adapters where type/locking semantics differ. PostgreSQL integration tests are mandatory for concurrent enrollment claims, transactional outbox leases, RLS and migrations. SQLite does not substitute for PostgreSQL correctness.
+The current single-instance Development implementation uses SQLite through Drizzle and better-sqlite3. SQLite is appropriate for this deployment boundary but is single-writer and does not provide PostgreSQL RLS. If the product moves to multi-instance operation, design and test a separate PostgreSQL migration path before scaling out; do not treat SQLite as equivalent for distributed locking or RLS.
