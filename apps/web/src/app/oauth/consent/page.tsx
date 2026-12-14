@@ -6,7 +6,7 @@ import { Check, KeyRound, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth, useLocale } from "@/components/providers";
-import { authFetch } from "@/lib/firebase";
+import { authFetch } from "@/components/providers";
 
 function isSafeRedirectUrl(urlString: string): boolean {
   try {
