@@ -8,9 +8,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@myshell/contracts": "*",
-    "@myshell/platform-adapters": "*",
-    "@myshell/security": "*"
+    "@myshell/contracts": "workspace:*",
+    "@myshell/platform-adapters": "workspace:*",
+    "@myshell/security": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
