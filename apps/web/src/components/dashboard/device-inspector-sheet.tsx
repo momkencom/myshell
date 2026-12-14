@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/components/providers";
-import { authFetch } from "@/lib/firebase";
+import { authFetch } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
 
 interface DeviceInspectorSheetProps {
