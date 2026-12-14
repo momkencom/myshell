@@ -9,11 +9,11 @@
     "./server": "./src/server.ts"
   },
   "dependencies": {
-    "@myshell/agent": "*",
-    "@myshell/contracts": "*",
-    "@myshell/database": "*",
-    "@myshell/relay": "*",
-    "@myshell/security": "*"
+    "@myshell/agent": "workspace:*",
+    "@myshell/contracts": "workspace:*",
+    "@myshell/database": "workspace:*",
+    "@myshell/relay": "workspace:*",
+    "@myshell/security": "workspace:*"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"
