@@ -2,7 +2,47 @@ services:
   web:
     build:
       context: .
-      dockerfile: Dockerfile.web
+      dockerfile: Dockerfile.server
+    environment:
+      NODE_ENV: production
+      SQL_HOST: db
+      SQL_USER: myshell
+      SQL_PASSWORD: "${SQL_PASSWORD:?Set SQL_PASSWORD in Coolify}"
+      SQL_DB_NAME: myshell
+      SQL_ADMIN_USER: myshell
+      SQL_ADMIN_PASSWORD: "${SQL_PASSWORD:?Set SQL_PASSWORD in Coolify}"
     expose:
-      - "8080"
+      - "3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
     restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: myshell
+      POSTGRES_USER: myshell
+      POSTGRES_PASSWORD: "${SQL_PASSWORD:?Set SQL_PASSWORD in Coolify}"
+    volumes:
+      - myshell_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U myshell -d myshell"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  myshell_pgdata:
