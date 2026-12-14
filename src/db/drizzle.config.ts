@@ -9,6 +9,5 @@ export default defineConfig({
   dbCredentials: {
     url: process.env["SQLITE_PATH"] ?? "./data/myshell.sqlite",
   },
-  verbose: true,
-  strict: true,
+  verbose: false,
 });
