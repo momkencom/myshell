@@ -1,6 +1,6 @@
 name: CI
 permissions:
-  contents: write
+  contents: read
 on:
   push:
     branches: [main]
@@ -12,8 +12,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10.32.0
@@ -21,17 +19,7 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --no-frozen-lockfile
-      - name: Commit regenerated pnpm lockfile
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/sqlite-local-auth'
-        run: |
-          if ! git diff --quiet -- pnpm-lock.yaml; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add pnpm-lock.yaml
-            git commit -m "chore(deps): remove unused PostgreSQL peer packages"
-            git push origin "HEAD:${GITHUB_HEAD_REF}"
-          fi
+      - run: pnpm install --frozen-lockfile
       - name: Validate SQLite schema
         run: pnpm exec drizzle-kit push --config=src/db/drizzle.config.ts
         env:
