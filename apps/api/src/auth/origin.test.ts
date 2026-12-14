@@ -26,7 +26,7 @@ describe("same-origin protection", () => {
     expect(() => assertSameOrigin(request({
       origin: "null",
       host: "shell.dev.momken.com",
-    }))).toThrow("cross-origin-request");
+    }))).toThrow("invalid-origin");
   });
 
   it("rejects cross-site fetches when Origin is omitted", () => {
