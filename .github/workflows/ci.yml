@@ -65,11 +65,14 @@ jobs:
           node -e 'const h=require("/tmp/myshell-health.json"); if(h.status!=="ok" || h.database!=="sqlite") process.exit(1)'
 
           echo "smoke: register"
-          curl --connect-timeout 2 --max-time 5 -fsS -D /tmp/myshell-register.headers -o /tmp/myshell-register.json \
+          register_status="$(curl --connect-timeout 2 --max-time 5 -sS -w '%{http_code}' -D /tmp/myshell-register.headers -o /tmp/myshell-register.json \
             -X POST http://127.0.0.1:3300/v1/auth/register \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
-            --data '{"email":"ci-smoke@example.test","password":"correct-horse-battery-staple","displayName":"CI Smoke"}'
+            --data '{"email":"ci-smoke@example.test","password":"correct-horse-battery-staple","displayName":"CI Smoke"}')"
+          echo "smoke: registration HTTP $register_status"
+          cat /tmp/myshell-register.json
+          test "$register_status" = "201"
           SESSION_COOKIE="$(awk -F'[=;]' '/^[Ss]et-[Cc]ookie: myshell_session=/{print $2; exit}' /tmp/myshell-register.headers)"
           test -n "$SESSION_COOKIE"
           grep -qi 'HttpOnly' /tmp/myshell-register.headers
