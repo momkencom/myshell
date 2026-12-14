@@ -9,10 +9,9 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10.0.0
@@ -50,8 +49,8 @@ jobs:
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
           healthy=0
-          for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3300/v1/health >/tmp/myshell-health.json; then
+          for _ in $(seq 1 30); do
+            if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/health >/tmp/myshell-health.json; then
               healthy=1
               break
             fi
@@ -82,7 +81,7 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-overview.json
           node -e 'const d=require("/tmp/myshell-overview.json"); if(d.totalDevices!==0 || d.devices.length!==0) process.exit(1)'
 
-          docker restart myshell-ci >/dev/null
+          docker restart --time 5 myshell-ci >/dev/null
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:3300/v1/health >/dev/null; then break; fi
             sleep 2
@@ -99,7 +98,7 @@ jobs:
           node -e 'const d=require("/tmp/myshell-logged-out.json"); if(d.user!==null) process.exit(1)'
 
           for _ in $(seq 1 5); do
-            code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
               -X POST http://127.0.0.1:3300/v1/auth/login \
               -H 'Content-Type: application/json' \
               -H 'Origin: http://127.0.0.1:3300' \
