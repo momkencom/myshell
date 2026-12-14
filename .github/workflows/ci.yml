@@ -62,7 +62,7 @@ jobs:
           fi
           node -e 'const h=require("/tmp/myshell-health.json"); if(h.status!=="ok" || h.database!=="sqlite") process.exit(1)'
 
-          curl -fsS -D /tmp/myshell-register.headers -o /tmp/myshell-register.json \
+          curl --connect-timeout 2 --max-time 5 -fsS -D /tmp/myshell-register.headers -o /tmp/myshell-register.json \
             -X POST http://127.0.0.1:3300/v1/auth/register \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
@@ -73,27 +73,29 @@ jobs:
           grep -qi 'Secure' /tmp/myshell-register.headers
           grep -qi 'SameSite=Lax' /tmp/myshell-register.headers
 
-          curl -fsS http://127.0.0.1:3300/v1/auth/me \
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-me.json
           node -e 'const d=require("/tmp/myshell-me.json"); if(d.user?.email!=="ci-smoke@example.test") process.exit(1)'
 
-          curl -fsS http://127.0.0.1:3300/v1/overview \
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/overview \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-overview.json
           node -e 'const d=require("/tmp/myshell-overview.json"); if(d.totalDevices!==0 || d.devices.length!==0) process.exit(1)'
 
           docker restart --time 5 myshell-ci >/dev/null
+          restarted=0
           for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3300/v1/health >/dev/null; then break; fi
+            if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/health >/dev/null; then restarted=1; break; fi
             sleep 2
           done
-          curl -fsS http://127.0.0.1:3300/v1/auth/me \
+          if [ "$restarted" -ne 1 ]; then docker logs myshell-ci; exit 1; fi
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-persisted-session.json
           node -e 'const d=require("/tmp/myshell-persisted-session.json"); if(d.user?.email!=="ci-smoke@example.test") process.exit(1)'
 
-          curl -fsS -X POST http://127.0.0.1:3300/v1/auth/logout \
+          curl --connect-timeout 2 --max-time 5 -fsS -X POST http://127.0.0.1:3300/v1/auth/logout \
             -H 'Origin: http://127.0.0.1:3300' \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/dev/null
-          curl -fsS http://127.0.0.1:3300/v1/auth/me \
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-logged-out.json
           node -e 'const d=require("/tmp/myshell-logged-out.json"); if(d.user!==null) process.exit(1)'
 
@@ -105,7 +107,7 @@ jobs:
               --data '{"email":"ci-smoke@example.test","password":"wrong-password"}')"
             test "$code" = "401"
           done
-          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+          code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
             -X POST http://127.0.0.1:3300/v1/auth/login \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
