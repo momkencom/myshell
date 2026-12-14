@@ -7,6 +7,7 @@ import {
 } from "@nestjs/common";
 import type { Request } from "express";
 import { resolveLocalSession } from "../../../../src/auth/local-auth.js";
+import { assertSameOrigin } from "./origin.js";
 
 export interface AuthenticatedExpressRequest extends Request {
   user?: { uid: string; email: string; name?: string | null };
@@ -32,6 +33,7 @@ export class LocalSessionGuard implements CanActivate {
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
     const token = bearer || readCookie(req.headers.cookie, process.env["SESSION_COOKIE_NAME"] ?? "myshell_session");
     if (!token) throw new UnauthorizedException({ error: "unauthorized-missing-token" });
+    if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(req.method)) assertSameOrigin(req);
     const user = await resolveLocalSession(token);
     if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
     req.user = { uid: user.uid, email: user.email, name: user.displayName };
