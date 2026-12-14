@@ -6,7 +6,6 @@ export default defineConfig({
   schema: "./src/db/schema.ts",
   out: "./src/db/migrations",
   dialect: "sqlite",
-  driver: "better-sqlite",
   dbCredentials: {
     url: process.env["SQLITE_PATH"] ?? "./data/myshell.sqlite",
   },
