@@ -8,11 +8,11 @@ export function assertSameOrigin(req: Request): void {
     try {
       parsed = new URL(origin);
     } catch {
-      throw new ForbiddenException({ error: "invalid-origin" });
+      throw new ForbiddenException("invalid-origin");
     }
     const expected = `${req.protocol}://${req.get("host")}`;
     if (parsed.origin !== expected) {
-      throw new ForbiddenException({ error: "cross-origin-request" });
+      throw new ForbiddenException("cross-origin-request");
     }
     return;
   }
