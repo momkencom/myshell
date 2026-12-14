@@ -6,7 +6,7 @@
 Inspect repository/environment; freeze domain boundaries, threat model, agent protocol and API contracts; record ADRs and platform capability targets. Acceptance: architecture reviewed and open questions/release gates visible.
 
 ## Phase 1 — Reproducible foundation
-Repair workspace boundaries/scripts; establish lint, format, typecheck, unit, integration and build commands; CI with least privilege, PostgreSQL service, migration validation and dependency/secret scanning; environment validation, health/readiness and structured logs. Acceptance: clean checkout passes CI with no committed secrets.
+Repair workspace boundaries/scripts; establish lint, format, typecheck, unit, integration and build commands; CI with least privilege, SQLite schema validation and dependency/secret scanning; environment validation, health/readiness and structured logs. Acceptance: clean checkout passes CI with no committed secrets.
 
 ## Phase 2 — Identity, tenancy and authorization
 OIDC integration and principal mapping; organizations, invitations, memberships, RBAC and fine-grained resource grants; session revocation and OAuth client registry; tenant-scoped repositories and PostgreSQL RLS. Acceptance: tenant-isolation and authz negative tests pass.
