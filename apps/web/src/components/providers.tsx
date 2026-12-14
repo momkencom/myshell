@@ -1,137 +1,81 @@
 "use client";
 
 import * as React from "react";
-import { onAuthStateChanged, type User } from "firebase/auth";
 import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
-import { auth, logOut, signInWithGoogle } from "@/lib/firebase";
 import { dictionaries, type Dictionary, type Locale } from "@/lib/i18n";
 
 interface LocaleContextValue {
-  locale: Locale;
-  dir: "rtl" | "ltr";
-  t: Dictionary;
-  setLocale: (next: Locale) => void;
-  toggleLocale: () => void;
+  locale: Locale; dir: "rtl" | "ltr"; t: Dictionary;
+  setLocale: (next: Locale) => void; toggleLocale: () => void;
 }
-
+export interface LocalUser { uid: string; email: string; displayName: string | null }
 interface AuthContextValue {
-  user: User | null;
-  authLoading: boolean;
-  signingIn: boolean;
-  signIn: () => Promise<void>;
+  user: LocalUser | null; authLoading: boolean; signingIn: boolean;
+  signIn: (email?: string, password?: string) => Promise<void>;
+  register: (email: string, password: string, displayName?: string) => Promise<void>;
   signOutUser: () => Promise<void>;
 }
-
 const LocaleContext = React.createContext<LocaleContextValue | null>(null);
 const AuthContext = React.createContext<AuthContextValue | null>(null);
 
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (typeof init.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  return fetch(input, { ...init, headers, credentials: "same-origin" });
+}
+
 export function AppProviders({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = React.useState<Locale>("ar");
-  const [user, setUser] = React.useState<User | null>(null);
+  const [user, setUser] = React.useState<LocalUser | null>(null);
   const [authLoading, setAuthLoading] = React.useState(true);
   const [signingIn, setSigningIn] = React.useState(false);
 
   React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem("myshell-locale");
-      if (saved === "en" || saved === "ar") {
-        setLocaleState(saved);
-      }
-    } catch {
-      // Ignore storage access errors
-    }
+    try { const saved = window.localStorage.getItem("myshell-locale"); if (saved === "en" || saved === "ar") setLocaleState(saved); } catch {}
   }, []);
-
   React.useEffect(() => {
-    const dir = locale === "ar" ? "rtl" : "ltr";
     document.documentElement.lang = locale;
-    document.documentElement.dir = dir;
-    try {
-      window.localStorage.setItem("myshell-locale", locale);
-    } catch {
-      // Ignore storage access errors
-    }
+    document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
+    try { window.localStorage.setItem("myshell-locale", locale); } catch {}
   }, [locale]);
-
-  React.useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthLoading(false);
-    });
-    return () => unsub();
+  const refreshUser = React.useCallback(async () => {
+    try {
+      const response = await authFetch("/v1/auth/me", { cache: "no-store" });
+      const data = await response.json() as { user: LocalUser | null };
+      setUser(data.user);
+    } catch { setUser(null); }
+    finally { setAuthLoading(false); }
   }, []);
+  React.useEffect(() => { void refreshUser(); }, [refreshUser]);
 
-  const setLocale = React.useCallback((next: Locale) => {
-    setLocaleState(next);
-  }, []);
-
-  const toggleLocale = React.useCallback(() => {
-    setLocaleState((prev) => (prev === "ar" ? "en" : "ar"));
-  }, []);
-
-  const signIn = React.useCallback(async () => {
+  const authenticate = React.useCallback(async (path: string, payload: Record<string, string>) => {
     setSigningIn(true);
     try {
-      await signInWithGoogle();
-    } finally {
-      setSigningIn(false);
-    }
+      const response = await authFetch(path, { method: "POST", body: JSON.stringify(payload) });
+      const data = await response.json() as { user?: LocalUser; error?: string; message?: string };
+      if (!response.ok || !data.user) throw new Error(data.error ?? data.message ?? "Authentication failed");
+      setUser(data.user);
+    } finally { setSigningIn(false); }
   }, []);
-
+  const signIn = React.useCallback(async (email?: string, password?: string) => {
+    if (!email || !password) throw new Error("Email and password are required");
+    await authenticate("/v1/auth/login", { email, password });
+  }, [authenticate]);
+  const register = React.useCallback(async (email: string, password: string, displayName = "") => {
+    await authenticate("/v1/auth/register", { email, password, displayName });
+  }, [authenticate]);
   const signOutUser = React.useCallback(async () => {
-    await logOut();
+    await authFetch("/v1/auth/logout", { method: "POST" });
+    setUser(null);
   }, []);
+  const setLocale = React.useCallback((next: Locale) => setLocaleState(next), []);
+  const toggleLocale = React.useCallback(() => setLocaleState(prev => prev === "ar" ? "en" : "ar"), []);
+  const localeValue = React.useMemo(() => ({ locale, dir: locale === "ar" ? "rtl" as const : "ltr" as const, t: dictionaries[locale], setLocale, toggleLocale }), [locale, setLocale, toggleLocale]);
+  const authValue = React.useMemo(() => ({ user, authLoading, signingIn, signIn, register, signOutUser }), [user, authLoading, signingIn, signIn, register, signOutUser]);
 
-  const value = React.useMemo<LocaleContextValue>(
-    () => ({
-      locale,
-      dir: locale === "ar" ? "rtl" : "ltr",
-      t: dictionaries[locale],
-      setLocale,
-      toggleLocale,
-    }),
-    [locale, setLocale, toggleLocale],
-  );
-
-  const authValue = React.useMemo<AuthContextValue>(
-    () => ({
-      user,
-      authLoading,
-      signingIn,
-      signIn,
-      signOutUser,
-    }),
-    [user, authLoading, signingIn, signIn, signOutUser],
-  );
-
-  return (
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
-      <LocaleContext.Provider value={value}>
-        <AuthContext.Provider value={authValue}>
-          <TooltipProvider delayDuration={150}>
-            {children}
-            <Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} />
-          </TooltipProvider>
-        </AuthContext.Provider>
-      </LocaleContext.Provider>
-    </ThemeProvider>
-  );
+  return <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}><LocaleContext.Provider value={localeValue}><AuthContext.Provider value={authValue}><TooltipProvider delayDuration={150}>{children}<Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} /></TooltipProvider></AuthContext.Provider></LocaleContext.Provider></ThemeProvider>;
 }
-
-export function useLocale() {
-  const ctx = React.useContext(LocaleContext);
-  if (!ctx) {
-    throw new Error("useLocale must be used inside AppProviders");
-  }
-  return ctx;
-}
-
-export function useAuth() {
-  const ctx = React.useContext(AuthContext);
-  if (!ctx) {
-    throw new Error("useAuth must be used inside AppProviders");
-  }
-  return ctx;
-}
+export function useLocale() { const ctx = React.useContext(LocaleContext); if (!ctx) throw new Error("useLocale must be used inside AppProviders"); return ctx; }
+export function useAuth() { const ctx = React.useContext(AuthContext); if (!ctx) throw new Error("useAuth must be used inside AppProviders"); return ctx; }
