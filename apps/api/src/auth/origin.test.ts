@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Request } from "express";
+import { ForbiddenException } from "@nestjs/common";
 import { assertSameOrigin } from "./origin.js";
 
 function request(headers: Record<string, string>, protocol = "https"): Request {
@@ -21,12 +22,12 @@ describe("same-origin protection", () => {
     expect(() => assertSameOrigin(request({
       origin: "https://attacker.example",
       host: "shell.dev.momken.com",
-    }))).toThrow("cross-origin-request");
+    }))).toThrow(ForbiddenException);
 
     expect(() => assertSameOrigin(request({
       origin: "null",
       host: "shell.dev.momken.com",
-    }))).toThrow("invalid-origin");
+    }))).toThrow(ForbiddenException);
   });
 
   it("rejects cross-site fetches when Origin is omitted", () => {
