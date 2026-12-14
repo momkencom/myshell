@@ -24,6 +24,11 @@ jobs:
         run: pnpm exec drizzle-kit push --config=src/db/drizzle.config.ts
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
+      - name: Verify SQLite tables were created
+        run: |
+          node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } console.log("Verified SQLite tables:", names.length);'
+        env:
+          SQLITE_PATH: /tmp/myshell-ci.sqlite
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
