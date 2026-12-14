@@ -2,6 +2,8 @@ packages:
   - "apps/*"
   - "packages/*"
 
+autoInstallPeers: false
+
 onlyBuiltDependencies:
   - better-sqlite3
   - esbuild
