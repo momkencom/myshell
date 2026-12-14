@@ -1,4 +1,4 @@
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from "node:crypto";
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { and, eq, gt, lte } from "drizzle-orm";
 import { db } from "../db/index.js";
@@ -20,10 +20,12 @@ async function hashPassword(password: string): Promise<string> {
 
 async function verifyPassword(password: string, encoded: string): Promise<boolean> {
   const [algorithm, salt, expectedHex] = encoded.split(":");
-  if (algorithm !== "scrypt" || !salt || !expectedHex) return false;
+  if (algorithm !== "scrypt" || !salt || !expectedHex || !/^[a-f0-9]{128}$/i.test(expectedHex)) {
+    return false;
+  }
   const expected = Buffer.from(expectedHex, "hex");
-  const actual = (await scrypt(password, salt, expected.length)) as Buffer;
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+  const actual = (await scrypt(password, salt, KEY_LENGTH)) as Buffer;
+  return timingSafeEqual(actual, expected);
 }
 
 export interface LocalAuthUser {
@@ -38,54 +40,85 @@ export async function registerLocalUser(input: {
   displayName?: string;
 }): Promise<{ user: LocalAuthUser; sessionToken: string }> {
   const email = input.email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("invalid-email");
-  if (input.password.length < 12 || input.password.length > 256) throw new Error("weak-password");
+  if (email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    throw new Error("invalid-email");
+  }
+  if (input.password.length < 12 || input.password.length > 256) {
+    throw new Error("weak-password");
+  }
 
   const existing = await db.select({ uid: users.uid }).from(users).where(eq(users.email, email)).limit(1);
   if (existing.length) throw new Error("email-already-registered");
 
   const uid = randomBytes(18).toString("base64url");
   const now = new Date();
+  const nowIso = now.toISOString();
   const sessionToken = randomBytes(32).toString("base64url");
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
   const passwordHash = await hashPassword(input.password);
+  const displayName = input.displayName?.trim().slice(0, 100) || null;
 
-  db.delete(authSessions).where(lte(authSessions.expiresAt, now.toISOString())).run();\n\n  try {\n    db.transaction((tx) => {
-    tx.insert(users).values({
-      uid,
-      email,
-      displayName: input.displayName?.trim().slice(0, 100) || null,
-      passwordHash,
-      createdAt: now.toISOString(),
-    }).run();
-    tx.insert(authSessions).values({
-      id: randomBytes(16).toString("hex"),
-      userUid: uid,
-      tokenHash: hashToken(sessionToken),
-      expiresAt,
-      createdAt: now.toISOString(),
-    }).run();
-  });
+  db.delete(authSessions).where(lte(authSessions.expiresAt, nowIso)).run();
 
-  return { user: { uid, email, displayName: input.displayName?.trim() || null }, sessionToken };
+  try {
+    db.transaction((tx) => {
+      tx.insert(users).values({
+        uid,
+        email,
+        displayName,
+        passwordHash,
+        createdAt: nowIso,
+      }).run();
+      tx.insert(authSessions).values({
+        id: randomBytes(16).toString("hex"),
+        userUid: uid,
+        tokenHash: hashToken(sessionToken),
+        expiresAt,
+        createdAt: nowIso,
+      }).run();
+    });
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "SQLITE_CONSTRAINT_UNIQUE"
+    ) {
+      throw new Error("email-already-registered");
+    }
+    throw error;
+  }
+
+  return { user: { uid, email, displayName }, sessionToken };
 }
 
-export async function loginLocalUser(emailInput: string, password: string) {
+export async function loginLocalUser(emailInput: string, password: string): Promise<{
+  user: LocalAuthUser;
+  sessionToken: string;
+}> {
+  if (password.length > 256) throw new Error("invalid-credentials");
   const email = emailInput.trim().toLowerCase();
   const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
   const user = rows[0];
-  if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+
+  if (!user?.passwordHash) {
+    await scrypt(password, "myshell-invalid-user-salt", KEY_LENGTH);
+    throw new Error("invalid-credentials");
+  }
+  if (!(await verifyPassword(password, user.passwordHash))) {
     throw new Error("invalid-credentials");
   }
 
   const now = new Date();
+  const nowIso = now.toISOString();
   const sessionToken = randomBytes(32).toString("base64url");
+  db.delete(authSessions).where(lte(authSessions.expiresAt, nowIso)).run();
   db.insert(authSessions).values({
     id: randomBytes(16).toString("hex"),
     userUid: user.uid,
     tokenHash: hashToken(sessionToken),
     expiresAt: new Date(now.getTime() + SESSION_TTL_MS).toISOString(),
-    createdAt: now.toISOString(),
+    createdAt: nowIso,
   }).run();
 
   return {
