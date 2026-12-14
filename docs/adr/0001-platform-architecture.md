@@ -1,35 +1,33 @@
 # ADR 0001: Initial MyShell Platform Architecture
 
-- **Status:** Proposed
+- **Status:** Accepted for the current Development foundation
 - **Date:** 2026-12-13
 - **Decision owners:** MyShell product and engineering
 
 ## Context
-MyShell needs a secure multi-tenant cloud control plane, independently connected customer agents, an external MCP gateway, and a responsive dashboard. The system must remain operable without requiring inbound ports on customer machines. Initial development capacity and operational simplicity favor a modular monolith, but MCP and agent execution need separate trust boundaries.
+MyShell needs a secure cloud control plane, independently connected customer agents, an external MCP gateway, and a responsive dashboard. The system must remain operable without requiring inbound ports on customer machines. Initial development capacity and operational simplicity favor a modular monolith, while MCP and agent execution need separate trust boundaries.
 
 ## Decision
 - Use a NestJS/TypeScript modular monolith for the control plane.
-- Deploy the MCP gateway as an independently scalable TypeScript process using the official MCP SDK and Streamable HTTP.
-- Implement the cross-platform agent in Rust/Tokio with outbound authenticated WebSocket connectivity.
-- Use React/Vite/TypeScript and shadcn/ui for the web console.
-- Use Drizzle with SQLite for local development where semantics permit and PostgreSQL for production and mandatory concurrency/RLS integration tests.
-- Use PostgreSQL transactional outbox and leased workers for durable dispatch; do not add Redis until measured need exists.
+- Host the MCP gateway and web dashboard alongside the API for the Development foundation; split services only when operationally justified.
+- Use Drizzle ORM with SQLite for the current single-instance Development deployment.
+- Persist SQLite at `SQLITE_PATH` on a durable named volume, with WAL and foreign-key enforcement.
 - Keep cloud authorization and device-local policy independent; both must allow an operation.
-- Integrate an OIDC/OAuth 2.1 authorization provider rather than implementing bespoke token cryptography in the gateway.
+- Keep remote command execution disabled until agent authorization, policy enforcement, approvals and security tests are complete.
+- Do not add Redis or PostgreSQL to the current deployment.
 
 ## Alternatives considered
+- **PostgreSQL + Redis:** deferred because the current deployment is a single-instance foundation and SQLite avoids additional stateful services.
 - **Microservices from day one:** rejected due to operational complexity without demonstrated scale.
-- **TypeScript agent:** rejected for the long-lived cross-platform privileged boundary; Rust offers memory safety and a focused native runtime.
 - **Cloud-only MCP subprocess execution:** rejected because local tools and private network services must remain on customer machines.
-- **Redis as required queue:** rejected because PostgreSQL outbox/leases provide durable initial delivery with fewer dependencies.
-- **Custom OAuth authorization server:** rejected until a standards-compliant provider can be integrated and security-reviewed.
+- **Custom command execution before local policy enforcement:** rejected because it would cross the device trust boundary prematurely.
 
 ## Consequences
-Positive: explicit trust boundaries, simpler operations, reusable contracts, secure outbound model and incremental scaling. Negative: multiple language toolchains; SQLite/PostgreSQL dialect differences; relay and authorization-provider integration require careful interoperability tests.
+Positive: fewer services to operate, simple durable persistence, explicit trust boundaries and a smaller Development footprint. Negative: SQLite is a single-writer database and is not a substitute for a multi-instance PostgreSQL architecture; backups and restore tests are mandatory.
 
 ## Follow-up
-- Verify SDK and OAuth provider versions against official documentation during implementation.
+- Test SQLite persistence, WAL recovery and backup/restore.
+- Add authentication rate limiting, CSRF/origin tests and session cleanup.
+- Verify OAuth token exchange end-to-end before exposing MCP to external clients.
 - Define wire-protocol schemas and compatibility policy before agent dispatch.
-- Implement PostgreSQL RLS and negative tenant tests.
-- Validate local MCP SSRF and process-isolation controls.
-- Revisit service separation only after load and reliability measurements.
+- Revisit PostgreSQL only when multi-instance concurrency or operational requirements justify it.
