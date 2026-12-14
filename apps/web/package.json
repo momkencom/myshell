@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@myshell/contracts": "*",
-    "@myshell/security": "*",
+    "@myshell/contracts": "workspace:*",
+    "@myshell/security": "workspace:*",
     "next-themes": "^0.4.6",
     "radix-ui": "^1.8.4",
     "sonner": "^2.0.8"
