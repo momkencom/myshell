@@ -10,7 +10,7 @@ RUN corepack enable \
     && corepack prepare pnpm@10.0.0 --activate \
     && pnpm install --no-frozen-lockfile --prod=false \
     && pnpm --filter @myshell/web build \
-    && chown -R node:node /app
+    && mkdir -p /app/data && chown -R node:node /app
 
 USER node
 
