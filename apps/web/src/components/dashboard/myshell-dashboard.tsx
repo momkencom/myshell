@@ -30,7 +30,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { useAuth, useLocale } from "@/components/providers";
-import { authFetch } from "@/lib/firebase";
+import { authFetch } from "@/components/providers";
 import { AuditSection } from "./audit-section";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { DevicesSection } from "./devices-section";
