@@ -14,6 +14,12 @@ The Development preview is a unified Next.js + NestJS application backed by SQLi
 
 Do not replace the existing Coolify resource configuration until the candidate commit has passed CI and a separate Development smoke test has been approved. Keep the SQLite volume across redeployments.
 
+## Data cutover warning
+
+The SQLite database is a new store; no PostgreSQL-to-SQLite data import is included. Existing PostgreSQL records are not copied automatically. Keep the old PostgreSQL volume untouched until data retention is confirmed. The Development rollout must not prune old volumes.
+
+The current startup schema push is intended for this single-instance Development preview. Production needs reviewed versioned migrations and a tested backup/restore process.
+
 ## Smoke-test checklist
 
 - [ ] `GET /v1/health` returns 200 and reports SQLite.
