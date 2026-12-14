@@ -18,6 +18,6 @@ export function assertSameOrigin(req: Request): void {
   }
 
   if (req.get("sec-fetch-site") === "cross-site") {
-    throw new ForbiddenException({ error: "cross-origin-request" });
+    throw new ForbiddenException("cross-origin-request");
   }
 }
