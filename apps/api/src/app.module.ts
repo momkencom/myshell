@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { Module } from "@nestjs/common";
-import { FirebaseAuthGuard } from "./auth/firebase-auth.guard.js";
+import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
@@ -26,7 +26,7 @@ import { OAuthController } from "./oauth/oauth.controller.js";
     OAuthController,
     LocalAuthController,
   ],
-  providers: [MyShellStore, FirebaseAuthGuard],
-  exports: [MyShellStore, FirebaseAuthGuard],
+  providers: [MyShellStore, LocalSessionGuard],
+  exports: [MyShellStore, LocalSessionGuard],
 })
 export class AppModule {}
