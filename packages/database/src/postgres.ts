@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, count, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, like, or, sql } from "drizzle-orm";
 import type {
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -167,7 +167,7 @@ function throwDbError(label: string, error: unknown): never {
   throw new Error("Database query failed. Please try again later.", { cause: error });
 }
 
-export class MyShellPostgresRepository {
+export class MyShellSqliteRepository {
   async ensureUserWorkspace(uid: string, email: string, displayName?: string | null): Promise<void> {
     await getOrCreateUser(uid, email, displayName);
     await this.seedUserWorkspaceIfEmpty(uid);
@@ -491,10 +491,10 @@ export class MyShellPostgresRepository {
       if (filters?.q && filters.q.trim().length > 0) {
         const pattern = `%${filters.q.trim()}%`;
         const searchCond = or(
-          ilike(devices.name, pattern),
-          ilike(devices.hostname, pattern),
-          ilike(devices.id, pattern),
-          ilike(devices.region, pattern),
+          like(devices.name, pattern),
+          like(devices.hostname, pattern),
+          like(devices.id, pattern),
+          like(devices.region, pattern),
         );
         if (searchCond) conditions.push(searchCond);
       }
