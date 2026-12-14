@@ -13,7 +13,7 @@ export async function mountNestApi(expressApp: Express): Promise<INestApplicatio
   const nestApp = await NestFactory.create(AppModule, new ExpressAdapter(expressApp), {
     logger: ["error", "warn"],
   });
-  nestApp.useGlobalFilters(new ApiExceptionFilter());
+  nestApp.getHttpAdapter().getInstance().set("trust proxy", 1);\n  nestApp.useGlobalFilters(new ApiExceptionFilter());
   await nestApp.init();
   return nestApp;
 }
