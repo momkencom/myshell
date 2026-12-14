@@ -11,3 +11,11 @@ node_modules
 !.env.example
 *.log
 .DS_Store
+
+# Never bake local databases or runtime state into the image.
+data
+**/data
+*.sqlite
+*.sqlite-*
+**/*.sqlite
+**/*.sqlite-*
