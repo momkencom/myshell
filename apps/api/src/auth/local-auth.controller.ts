@@ -6,7 +6,7 @@ import {
   Post,
   Req,
   Res,
-  TooManyRequestsException,
+  HttpException,\n  HttpStatus,
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
@@ -45,7 +45,7 @@ function enforceRateLimit(req: Request, action: "login" | "register", email: str
   for (const limit of limits) {
     const current = attempts.get(limit.key);
     if (current && current.resetAt > now && current.count >= limit.max) {
-      throw new TooManyRequestsException({
+      throw new HttpException({
         error: "too-many-attempts",
         retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
       });
