@@ -1,29 +1,27 @@
-import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
+import Database from "better-sqlite3";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { drizzle } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema.js";
 
 declare global {
-  var _postgresPool: Pool | undefined;
+  // eslint-disable-next-line no-var
+  var _myShellSqlite: Database.Database | undefined;
 }
 
-export const createPool = (): Pool => {
-  if (!globalThis._postgresPool) {
-    globalThis._postgresPool = new Pool({
-      host: process.env["SQL_HOST"],
-      user: process.env["SQL_USER"],
-      password: process.env["SQL_PASSWORD"],
-      database: process.env["SQL_DB_NAME"],
-      max: 10,
-      connectionTimeoutMillis: 15000,
-    });
-
-    globalThis._postgresPool.on("error", (err) => {
-      console.error("Unexpected error on idle SQL pool client:", err);
-    });
+function openDatabase(): Database.Database {
+  if (!globalThis._myShellSqlite) {
+    const filename = resolve(process.env["SQLITE_PATH"] ?? "./data/myshell.sqlite");
+    mkdirSync(dirname(filename), { recursive: true });
+    const sqlite = new Database(filename);
+    sqlite.pragma("journal_mode = WAL");
+    sqlite.pragma("foreign_keys = ON");
+    sqlite.pragma("busy_timeout = 5000");
+    globalThis._myShellSqlite = sqlite;
   }
-  return globalThis._postgresPool;
-};
+  return globalThis._myShellSqlite;
+}
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+export const sqlite = openDatabase();
+export const db = drizzle(sqlite, { schema });
 export type MyShellDb = typeof db;
