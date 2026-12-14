@@ -16,7 +16,7 @@ import type {
   Platform,
   PlatformOverviewResponse,
 } from "@myshell/contracts";
-import { hashMcpToken, MyShellPostgresRepository } from "@myshell/database";
+import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import { evaluateDevicePolicy, type PolicyDecision } from "@myshell/security";
 
@@ -26,7 +26,7 @@ function minutesFromNow(mins: number): string {
 
 @Injectable()
 export class MyShellStore {
-  private readonly repo = new MyShellPostgresRepository();
+  private readonly repo = new MyShellSqliteRepository();
   public readonly relay = new RelayCoordinator();
 
   private withLiveFlag(device: DeviceRecord): DeviceRecord {
