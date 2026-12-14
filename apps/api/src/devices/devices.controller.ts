@@ -14,7 +14,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { Platform } from "@myshell/contracts";
-import { adminAuth } from "../../../../src/lib/firebase-admin.js";
+import { resolveLocalSession } from "../../../../src/auth/local-auth.js";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -95,8 +95,9 @@ export class DevicesController {
     if (authHeader && authHeader.startsWith("Bearer ")) {
       const token = authHeader.slice("Bearer ".length).trim();
       try {
-        const decoded = await adminAuth.verifyIdToken(token);
-        expectedUid = decoded.uid;
+        const user = await resolveLocalSession(token);
+        if (!user) throw new Error("invalid-session");
+        expectedUid = user.uid;
       } catch {
         throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
       }
