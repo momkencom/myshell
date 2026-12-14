@@ -12,6 +12,12 @@ The current target is a single-instance Development deployment using Docker Comp
 - Runtime user: unprivileged `node`
 - `NODE_ENV=production` enables Secure session cookies; terminate TLS at the trusted proxy.
 
+## Data cutover
+
+This change does **not** migrate existing PostgreSQL records into SQLite. A new SQLite volume starts with an empty database. Keep the legacy PostgreSQL volume and any existing container backup until the owner confirms whether its data must be retained or exported. Do not prune or delete the old volume as part of this rollout.
+
+The current image applies the Drizzle schema at startup for the single-instance Development preview. Before Production use, replace startup schema-push with reviewed, versioned migrations and a tested backup/restore procedure.
+
 ## Release sequence
 1. CI typecheck, web build, API/database/security tests and dependency checks pass.
 2. Build and smoke-test the exact commit in Development.
