@@ -39,6 +39,7 @@ jobs:
           IMAGE="myshell-ci:${GITHUB_SHA}"
           docker volume create myshell-ci-data >/dev/null
           cleanup() {
+            docker logs myshell-ci >&2 2>/dev/null || true
             docker rm -f myshell-ci >/dev/null 2>&1 || true
             docker volume rm myshell-ci-data >/dev/null 2>&1 || true
           }
@@ -48,6 +49,7 @@ jobs:
             -e SQLITE_PATH=/app/data/myshell.sqlite \
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
+          echo "smoke: waiting for health"
           healthy=0
           for _ in $(seq 1 30); do
             if curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/health >/tmp/myshell-health.json; then
@@ -62,6 +64,7 @@ jobs:
           fi
           node -e 'const h=require("/tmp/myshell-health.json"); if(h.status!=="ok" || h.database!=="sqlite") process.exit(1)'
 
+          echo "smoke: register"
           curl --connect-timeout 2 --max-time 5 -fsS -D /tmp/myshell-register.headers -o /tmp/myshell-register.json \
             -X POST http://127.0.0.1:3300/v1/auth/register \
             -H 'Content-Type: application/json' \
@@ -73,14 +76,17 @@ jobs:
           grep -qi 'Secure' /tmp/myshell-register.headers
           grep -qi 'SameSite=Lax' /tmp/myshell-register.headers
 
+          echo "smoke: session lookup"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-me.json
           node -e 'const d=require("/tmp/myshell-me.json"); if(d.user?.email!=="ci-smoke@example.test") process.exit(1)'
 
+          echo "smoke: overview empty workspace"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/overview \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-overview.json
           node -e 'const d=require("/tmp/myshell-overview.json"); if(d.totalDevices!==0 || d.devices.length!==0) process.exit(1)'
 
+          echo "smoke: restart container"
           docker restart --time 5 myshell-ci >/dev/null
           restarted=0
           for _ in $(seq 1 30); do
@@ -88,10 +94,12 @@ jobs:
             sleep 2
           done
           if [ "$restarted" -ne 1 ]; then docker logs myshell-ci; exit 1; fi
+          echo "smoke: session survives restart"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-persisted-session.json
           node -e 'const d=require("/tmp/myshell-persisted-session.json"); if(d.user?.email!=="ci-smoke@example.test") process.exit(1)'
 
+          echo "smoke: logout revokes session"
           curl --connect-timeout 2 --max-time 5 -fsS -X POST http://127.0.0.1:3300/v1/auth/logout \
             -H 'Origin: http://127.0.0.1:3300' \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/dev/null
@@ -99,6 +107,7 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-logged-out.json
           node -e 'const d=require("/tmp/myshell-logged-out.json"); if(d.user!==null) process.exit(1)'
 
+          echo "smoke: rate limit failed logins"
           for _ in $(seq 1 5); do
             code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
               -X POST http://127.0.0.1:3300/v1/auth/login \
