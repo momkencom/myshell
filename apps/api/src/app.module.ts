@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { Module } from "@nestjs/common";
 import { FirebaseAuthGuard } from "./auth/firebase-auth.guard.js";
+import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
 import { PoliciesController } from "./policies/policies.controller.js";
@@ -23,6 +24,7 @@ import { OAuthController } from "./oauth/oauth.controller.js";
     TokensController,
     JobsController,
     OAuthController,
+    LocalAuthController,
   ],
   providers: [MyShellStore, FirebaseAuthGuard],
   exports: [MyShellStore, FirebaseAuthGuard],
