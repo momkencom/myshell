@@ -80,7 +80,7 @@ Persist workflow definitions and execution state. Support manual, scheduled and 
 - Reliability: durable task acceptance; idempotent transitions; bounded retry; explicit unknown outcome.
 - Tenant isolation: organization ID comes from authenticated context, not request body alone.
 - Performance: initial p95 target under 300 ms for management reads; streaming measured separately.
-- Scalability: stateless API/gateway instances; scalable agents/workers; PostgreSQL source of truth.
+- Scalability: single-instance SQLite for the current Development foundation; PostgreSQL becomes a separately reviewed requirement only if multi-instance scale is introduced.
 - Operability: structured logs, correlation IDs, metrics, readiness/liveness and backup/restore drills.
 - Accessibility: WCAG 2.2 AA target for primary journeys.
 - Portability: OS adapters isolate platform behavior; unsupported capabilities are explicit.
