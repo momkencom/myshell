@@ -18,4 +18,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile=false
       - run: pnpm typecheck
+      - run: pnpm --filter @myshell/web build
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test
