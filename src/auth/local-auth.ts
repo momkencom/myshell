@@ -1,6 +1,6 @@
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual, createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, lte } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { authSessions, users } from "../db/schema.js";
 
@@ -50,7 +50,7 @@ export async function registerLocalUser(input: {
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
   const passwordHash = await hashPassword(input.password);
 
-  db.transaction((tx) => {
+  db.delete(authSessions).where(lte(authSessions.expiresAt, now.toISOString())).run();\n\n  try {\n    db.transaction((tx) => {
     tx.insert(users).values({
       uid,
       email,
