@@ -1,28 +1,31 @@
 import {
-  boolean,
   integer,
-  jsonb,
-  pgTable,
-  serial,
+  sqliteTable,
   text,
-  timestamp,
-} from "drizzle-orm/pg-core";
+} from "drizzle-orm/sqlite-core";
 
 export type DbRisk = "read" | "write" | "destructive" | "privileged";
 
-export const users = pgTable("users", {
-  id: serial("id").primaryKey(),
+export const users = sqliteTable("users", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
   uid: text("uid").notNull().unique(),
-  email: text("email").notNull(),
+  email: text("email").notNull().unique(),
   displayName: text("display_name"),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  passwordHash: text("password_hash"),
+  createdAt: text("created_at").notNull().default("CURRENT_TIMESTAMP"),
 });
 
-export const devices = pgTable("devices", {
+export const authSessions = sqliteTable("auth_sessions", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+export const devices = sqliteTable("devices", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   name: text("name").notNull(),
   hostname: text("hostname").notNull(),
   platform: text("platform").notNull(),
@@ -33,32 +36,28 @@ export const devices = pgTable("devices", {
   enrolledAt: text("enrolled_at").notNull(),
   activeSessionsCount: integer("active_sessions_count").notNull().default(0),
   policyMode: text("policy_mode").notNull(),
-  shellEnabled: boolean("shell_enabled").notNull().default(false),
-  allowedPaths: jsonb("allowed_paths").$type<string[]>().notNull(),
-  blockedCommands: jsonb("blocked_commands").$type<string[]>().notNull(),
-  requireApprovalFor: jsonb("require_approval_for").$type<DbRisk[]>().notNull(),
+  shellEnabled: integer("shell_enabled", { mode: "boolean" }).notNull().default(false),
+  allowedPaths: text("allowed_paths", { mode: "json" }).$type<string[]>().notNull(),
+  blockedCommands: text("blocked_commands", { mode: "json" }).$type<string[]>().notNull(),
+  requireApprovalFor: text("require_approval_for", { mode: "json" }).$type<DbRisk[]>().notNull(),
 });
 
-export const pairingSessions = pgTable("pairing_sessions", {
+export const pairingSessions = sqliteTable("pairing_sessions", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   code: text("code").notNull().unique(),
   label: text("label").notNull(),
   targetPlatform: text("target_platform").notNull(),
   defaultMode: text("default_mode").notNull(),
-  shellEnabled: boolean("shell_enabled").notNull().default(false),
+  shellEnabled: integer("shell_enabled", { mode: "boolean" }).notNull().default(false),
   status: text("status").notNull(),
   createdAt: text("created_at").notNull(),
   expiresAt: text("expires_at").notNull(),
 });
 
-export const auditEvents = pgTable("audit_events", {
+export const auditEvents = sqliteTable("audit_events", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   timestamp: text("timestamp").notNull(),
   deviceId: text("device_id").notNull(),
   deviceName: text("device_name").notNull(),
@@ -73,11 +72,9 @@ export const auditEvents = pgTable("audit_events", {
   lifecycleState: text("lifecycle_state").notNull(),
 });
 
-export const approvalRequests = pgTable("approval_requests", {
+export const approvalRequests = sqliteTable("approval_requests", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   createdAt: text("created_at").notNull(),
   resolvedAt: text("resolved_at"),
   deviceId: text("device_id").notNull(),
@@ -91,26 +88,22 @@ export const approvalRequests = pgTable("approval_requests", {
   reason: text("reason").notNull(),
 });
 
-export const mcpTokens = pgTable("mcp_tokens", {
+export const mcpTokens = sqliteTable("mcp_tokens", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   name: text("name").notNull(),
   prefix: text("prefix").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
-  scopes: jsonb("scopes").$type<string[]>().notNull(),
+  scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
   createdAt: text("created_at").notNull(),
   lastUsedAt: text("last_used_at"),
   revokedAt: text("revoked_at"),
   status: text("status").notNull(),
 });
 
-export const jobs = pgTable("jobs", {
+export const jobs = sqliteTable("jobs", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
   deviceId: text("device_id").notNull(),
@@ -123,49 +116,38 @@ export const jobs = pgTable("jobs", {
   output: text("output"),
 });
 
-export const mcpToolGroups = pgTable("mcp_tool_groups", {
+export const mcpToolGroups = sqliteTable("mcp_tool_groups", {
   id: text("id").primaryKey(),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   groupId: text("group_id").notNull(),
   name: text("name").notNull(),
   status: text("status").notNull(),
   risk: text("risk").notNull(),
   toolsCount: integer("tools_count").notNull(),
-  requiresApproval: boolean("requires_approval").notNull().default(false),
+  requiresApproval: integer("requires_approval", { mode: "boolean" }).notNull().default(false),
 });
 
-export const deviceCredentials = pgTable("device_credentials", {
-  deviceId: text("device_id")
-    .primaryKey()
-    .references(() => devices.id, { onDelete: "cascade" }),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+export const deviceCredentials = sqliteTable("device_credentials", {
+  deviceId: text("device_id").primaryKey().references(() => devices.id, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   tokenHash: text("token_hash").notNull().unique(),
   createdAt: text("created_at").notNull(),
 });
 
-export const oauthClients = pgTable("oauth_clients", {
+export const oauthClients = sqliteTable("oauth_clients", {
   clientId: text("client_id").primaryKey(),
   clientName: text("client_name").notNull(),
-  redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
+  redirectUris: text("redirect_uris", { mode: "json" }).$type<string[]>().notNull(),
   createdAt: text("created_at").notNull(),
 });
 
-export const oauthCodes = pgTable("oauth_codes", {
+export const oauthCodes = sqliteTable("oauth_codes", {
   code: text("code").primaryKey(),
-  clientId: text("client_id")
-    .notNull()
-    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
-  userUid: text("user_uid")
-    .notNull()
-    .references(() => users.uid, { onDelete: "cascade" }),
+  clientId: text("client_id").notNull().references(() => oauthClients.clientId, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   redirectUri: text("redirect_uri").notNull(),
-  scopes: jsonb("scopes").$type<string[]>().notNull(),
+  scopes: text("scopes", { mode: "json" }).$type<string[]>().notNull(),
   codeChallenge: text("code_challenge").notNull(),
   expiresAt: text("expires_at").notNull(),
-  used: boolean("used").notNull().default(false),
+  used: integer("used", { mode: "boolean" }).notNull().default(false),
 });
-
