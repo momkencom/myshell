@@ -10,10 +10,10 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
-import { CurrentUid, FirebaseAuthGuard } from "../auth/firebase-auth.guard.js";
+import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
-@UseGuards(FirebaseAuthGuard)
+@UseGuards(LocalSessionGuard)
 @Controller("v1/policies")
 export class PoliciesController {
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
