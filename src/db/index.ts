@@ -22,6 +22,6 @@ function openDatabase(): Database.Database {
   return globalThis._myShellSqlite;
 }
 
-export const sqlite = openDatabase();
+const sqlite = openDatabase();
 export const db = drizzle(sqlite, { schema });
 export type MyShellDb = typeof db;
