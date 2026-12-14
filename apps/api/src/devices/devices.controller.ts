@@ -15,14 +15,14 @@ import {
 } from "@nestjs/common";
 import type { Platform } from "@myshell/contracts";
 import { adminAuth } from "../../../../src/lib/firebase-admin.js";
-import { CurrentUid, FirebaseAuthGuard } from "../auth/firebase-auth.guard.js";
+import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 @Controller("v1")
 export class DevicesController {
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Get("devices")
   async listDevices(
     @CurrentUid() uid: string,
@@ -39,7 +39,7 @@ export class DevicesController {
     return { devices: await this.store.listDevices(uid, filters) };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Get("devices/:id")
   async getDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const device = await this.store.getDevice(uid, id);
@@ -47,7 +47,7 @@ export class DevicesController {
     return { device };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/heartbeat")
   async deviceHeartbeat(@CurrentUid() uid: string, @Param("id") id: string) {
     const device = await this.store.recordHeartbeat(uid, id);
@@ -55,7 +55,7 @@ export class DevicesController {
     return { device };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/revoke")
   async revokeDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const device = await this.store.revokeDevice(uid, id);
@@ -63,7 +63,7 @@ export class DevicesController {
     return { device };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Delete("devices/:id")
   async deleteDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const res = await this.store.deleteDevice(uid, id);
