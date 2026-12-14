@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocale } from "@/components/providers";
-import { authFetch } from "@/lib/firebase";
+import { authFetch } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
 
 interface McpSectionProps {
