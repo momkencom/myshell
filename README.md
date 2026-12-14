@@ -2,24 +2,33 @@
 
 Your AI. Your Machines. Your Control.
 
-Cloud-hosted MCP platform connecting AI clients to user-owned Linux, Windows and macOS devices through outbound authenticated agent connections. Device-side policy is authoritative and cannot be weakened by cloud requests.
+MyShell is a cloud-hosted control plane for user-owned Linux, Windows and macOS devices. Agents connect outbound; device-side policy remains authoritative and cannot be weakened by cloud requests.
 
-**Status:** Phase 1 foundation; not production-ready. No production deployment is configured.
+**Current scope:** SQLite-backed dashboard and API foundation with local email/password authentication. Remote command execution remains disabled in this foundation build. This is a Development preview, not a production release.
 
 ## Monorepo
-- apps/api — account, device, policy and job API
-- apps/mcp — remote MCP Streamable HTTP endpoint
-- apps/agent — cross-platform device agent
-- apps/web — SaaS dashboard
-- packages/contracts — shared protocol types
-- packages/security — local policy primitives
-- packages/database — Drizzle schema and migrations
-- packages/relay — authenticated cloud/device relay
-- packages/platform-adapters — OS adapters
-- docs — architecture and security decisions
+- `apps/api` — account, device, policy and job API
+- `apps/mcp` — remote MCP Streamable HTTP foundation
+- `apps/agent` — cross-platform device agent
+- `apps/web` — SaaS dashboard
+- `packages/contracts` — shared protocol types
+- `packages/security` — local policy primitives
+- `packages/database` — SQLite-backed Drizzle repository
+- `packages/relay` — authenticated cloud/device relay
+- `packages/platform-adapters` — OS adapters
+- `docs` — architecture and security decisions
 
 ## Development
-Requirements: Node.js 24+, pnpm 10+, PostgreSQL and Redis for full local integration.
-Run: corepack enable; pnpm install; pnpm typecheck; pnpm test.
+Requirements: Node.js 24+ and pnpm 10+.
 
-Secrets belong in environment variables and must never be committed. New devices default to read-only. Shell execution is disabled until explicitly enabled by device owner policy.
+```sh
+corepack enable
+pnpm install
+pnpm typecheck
+pnpm --filter @myshell/web build
+pnpm test
+```
+
+SQLite is stored at `SQLITE_PATH` (default `./data/myshell.sqlite`). The Docker Compose deployment mounts a named volume at `/app/data`. Set `NODE_ENV=production` behind HTTPS so session cookies are Secure.
+
+Secrets belong in environment variables and must never be committed. New devices default to read-only. Shell execution is disabled in this foundation build.
