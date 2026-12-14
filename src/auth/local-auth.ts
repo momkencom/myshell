@@ -40,7 +40,7 @@ export async function registerLocalUser(input: {
   displayName?: string;
 }): Promise<{ user: LocalAuthUser; sessionToken: string }> {
   const email = input.email.trim().toLowerCase();
-  if (email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("invalid-email");
   }
   if (input.password.length < 12 || input.password.length > 256) {
