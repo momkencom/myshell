@@ -1,0 +1,110 @@
+import { afterAll, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const directory = mkdtempSync(join(tmpdir(), "myshell-auth-test-"));
+const databasePath = join(directory, "auth.sqlite");
+process.env["SQLITE_PATH"] = databasePath;
+
+const setup = new Database(databasePath);
+setup.exec(`
+  CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT,
+    password_hash TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE auth_sessions (
+    id TEXT PRIMARY KEY,
+    user_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+setup.close();
+
+const {
+  registerLocalUser,
+  loginLocalUser,
+  resolveLocalSession,
+  revokeLocalSession,
+} = await import("../../../../src/auth/local-auth.js");
+
+afterAll(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+
+describe("local SQLite authentication", () => {
+  it("registers a user with normalized email and a resolvable opaque session", async () => {
+    const result = await registerLocalUser({
+      email: "  Test.User@Example.com ",
+      password: "correct-horse-battery-staple",
+      displayName: "Test User",
+    });
+
+    expect(result.user.email).toBe("test.user@example.com");
+    expect(result.sessionToken).toHaveLength(43);
+    expect(await resolveLocalSession(result.sessionToken)).toMatchObject({
+      uid: result.user.uid,
+      email: "test.user@example.com",
+      displayName: "Test User",
+    });
+  });
+
+  it("authenticates the password and creates a separate session", async () => {
+    const first = await registerLocalUser({
+      email: "login@example.com",
+      password: "another-correct-password",
+    });
+    const second = await loginLocalUser("LOGIN@example.com", "another-correct-password");
+
+    expect(second.user.uid).toBe(first.user.uid);
+    expect(second.sessionToken).not.toBe(first.sessionToken);
+    expect(await resolveLocalSession(second.sessionToken)).not.toBeNull();
+  });
+
+  it("rejects duplicate email registration and invalid credentials", async () => {
+    await registerLocalUser({
+      email: "duplicate@example.com",
+      password: "valid-password-123",
+    });
+
+    await expect(registerLocalUser({
+      email: "DUPLICATE@example.com",
+      password: "valid-password-123",
+    })).rejects.toThrow("email-already-registered");
+
+    await expect(loginLocalUser("duplicate@example.com", "incorrect-password"))
+      .rejects.toThrow("invalid-credentials");
+  });
+
+  it("revokes a session and rejects malformed or unknown tokens", async () => {
+    const result = await registerLocalUser({
+      email: "revoke@example.com",
+      password: "valid-password-456",
+    });
+
+    revokeLocalSession(result.sessionToken);
+
+    expect(await resolveLocalSession(result.sessionToken)).toBeNull();
+    expect(await resolveLocalSession("")).toBeNull();
+    expect(await resolveLocalSession("x".repeat(257))).toBeNull();
+  });
+
+  it("enforces email and password validation", async () => {
+    await expect(registerLocalUser({
+      email: "not-an-email",
+      password: "valid-password-789",
+    })).rejects.toThrow("invalid-email");
+
+    await expect(registerLocalUser({
+      email: "short@example.com",
+      password: "short",
+    })).rejects.toThrow("weak-password");
+  });
+});
