@@ -17,6 +17,16 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile=false
+      - name: Export regenerated lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: pnpm-lockfile-${{ github.run_id }}
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+      - name: Validate SQLite schema
+        run: pnpm exec drizzle-kit push --config=src/db/drizzle.config.ts
+        env:
+          SQLITE_PATH: /tmp/myshell-ci.sqlite
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
