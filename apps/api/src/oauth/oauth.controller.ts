@@ -12,7 +12,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { CurrentUid, FirebaseAuthGuard } from "../auth/firebase-auth.guard.js";
+import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 const ALL_SCOPES = [
@@ -155,7 +155,7 @@ export class OAuthController {
     return { clientName: client.clientName, redirectUris: client.redirectUris };
   }
 
-  @UseGuards(FirebaseAuthGuard)
+  @UseGuards(LocalSessionGuard)
   @Post("v1/oauth/consent")
   async approveConsent(
     @CurrentUid() uid: string,
