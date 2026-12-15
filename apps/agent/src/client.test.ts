@@ -23,8 +23,10 @@ describe("AgentWebSocketClient", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("test-server-address-unavailable");
 
+    let connectedSocket: import("ws").WebSocket | undefined;
     const heartbeat = new Promise<void>((resolve) => {
       server!.once("connection", (socket, request) => {
+        connectedSocket = socket;
         if (
           request.headers.authorization !== "Bearer msh_dev_test-token" ||
           request.headers["x-myshell-device-id"] !== "device-test"
@@ -61,12 +63,7 @@ describe("AgentWebSocketClient", () => {
     client.start();
 
     await heartbeat;
-    const connectedSocket = await new Promise<import("ws").WebSocket>((resolve) => {
-      server!.once("connection", (socket) => resolve(socket));
-    }).catch(() => undefined);
-
-    // The first connection is already established; use the active server client.
-    const socket = connectedSocket ?? [...server.clients][0];
+    const socket = connectedSocket;
     expect(socket).toBeDefined();
     socket!.send(JSON.stringify({
       type: "execute",
