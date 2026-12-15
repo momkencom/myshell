@@ -119,6 +119,8 @@ export class AgentWebSocketClient {
           Authorization: `Bearer ${token}`,
           "X-MyShell-Device-Id": this.options.deviceId,
         },
+        maxPayload: 1_048_576,
+        perMessageDeflate: false,
       });
       this.socket = socket;
       this.connectTimer = setTimeout(() => {
