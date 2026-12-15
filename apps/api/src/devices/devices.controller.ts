@@ -11,6 +11,7 @@ import {
   Post,
   Query,
   UnauthorizedException,
+  TooManyRequestsException,
   UseGuards,
   Req,
 } from "@nestjs/common";
@@ -29,7 +30,7 @@ function enforceEnrollmentRateLimit(req: Request): void {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const current = enrollmentAttempts.get(ip);
   if (current && current.resetAt > now && current.count >= ENROLLMENT_MAX_ATTEMPTS) {
-    throw new BadRequestException({
+    throw new TooManyRequestsException({
       error: "enrollment-rate-limited",
       retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
     });
