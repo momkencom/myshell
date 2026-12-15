@@ -81,11 +81,11 @@ describe("AgentWebSocketClient", () => {
         payload: {
           toolName: "test.noop",
           toolGroup: "test",
-          risk: "read",
+          risk: "write",
           policy: {
-            mode: "read-only",
-            shellEnabled: false,
-            allowedPaths: [],
+            mode: "full",
+            shellEnabled: true,
+            allowedPaths: ["/"],
             blockedCommands: [],
             requireApprovalFor: [],
           },
@@ -95,8 +95,7 @@ describe("AgentWebSocketClient", () => {
 
     await expect(result).resolves.toMatchObject({
       requestId: "request-test-1",
-      allowed: true,
-      output: "Executed test.noop",
+      allowed: false,
     });
   });
 
