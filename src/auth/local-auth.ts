@@ -114,6 +114,8 @@ export async function registerLocalUser(input: {
 
   try {
     db.transaction((tx) => {
+      const existingUsers = tx.select({ uid: users.uid }).from(users).limit(1).all();
+      if (!existingUsers.length) throw new Error("setup-required");
       tx.insert(users).values({
         uid,
         email,
@@ -130,6 +132,7 @@ export async function registerLocalUser(input: {
       }).run();
     });
   } catch (error) {
+    if (error instanceof Error && error.message === "setup-required") throw error;
     if (
       typeof error === "object" &&
       error !== null &&
