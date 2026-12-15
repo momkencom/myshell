@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, count, desc, eq, gt, like, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, like, lt, or, sql } from "drizzle-orm";
 import type {
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -297,6 +297,22 @@ export class MyShellSqliteRepository {
       return rows[0] ? mapDeviceRow(rows[0]) : undefined;
     } catch (error) {
       throwDbError("recordHeartbeat failed", error);
+    }
+  }
+
+  async markStaleDevicesOffline(cutoffIso: string): Promise<number> {
+    try {
+      const rows = await db
+        .update(devices)
+        .set({ status: "offline" })
+        .where(and(
+          eq(devices.status, "online"),
+          lt(devices.lastHeartbeatAt, cutoffIso),
+        ))
+        .returning({ id: devices.id });
+      return rows.length;
+    } catch (error) {
+      throwDbError("markStaleDevicesOffline failed", error);
     }
   }
 
