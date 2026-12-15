@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
-import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
 
 export interface AgentWireCommand {
   toolName: string;
@@ -40,6 +40,7 @@ export interface AgentClientOptions {
   connectTimeoutMs?: number;
   reconnectMinDelayMs?: number;
   reconnectMaxDelayMs?: number;
+  maxConcurrentExecutions?: number;
   random?: () => number;
   onState?: (state: "connecting" | "connected" | "disconnected" | "stopped") => void;
 }
@@ -67,6 +68,7 @@ export class AgentWebSocketClient {
   private stopped = true;
   private connecting = false;
   private reconnectAttempt = 0;
+  private activeExecutions = 0;
 
   constructor(private readonly options: AgentClientOptions) {
     validateUrl(options.url);
@@ -184,7 +186,25 @@ export class AgentWebSocketClient {
     const { requestId, deviceId, expiresAt, payload } = message.envelope;
     if (deviceId !== this.options.deviceId || Date.parse(expiresAt) <= Date.now()) return;
 
-    let response;
+    const maxConcurrent = this.options.maxConcurrentExecutions ?? 4;
+    if (this.activeExecutions >= maxConcurrent) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({
+          type: "result",
+          payload: {
+            requestId,
+            allowed: false,
+            reason: "agent-busy",
+            redactedCount: 0,
+            truncated: false,
+          },
+        }), () => undefined);
+      }
+      return;
+    }
+
+    this.activeExecutions += 1;
+    let response: LocalAgentExecutionOutput;
     try {
       const localPolicy = await this.options.getPolicy();
       const input: LocalAgentExecutionInput = {
@@ -202,6 +222,8 @@ export class AgentWebSocketClient {
         redactedCount: 0,
         truncated: false,
       };
+    } finally {
+      this.activeExecutions -= 1;
     }
 
     if (this.socket !== socket || socket.readyState !== WebSocket.OPEN || this.stopped) return;
