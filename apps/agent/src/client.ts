@@ -1,0 +1,234 @@
+import WebSocket from "ws";
+import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
+import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+
+export interface AgentWireCommand {
+  toolName: string;
+  toolGroup: string;
+  risk: OperationRisk;
+  policy: DevicePolicyConfig;
+  command?: string;
+  path?: string;
+  content?: string;
+  oldText?: string;
+  newText?: string;
+  query?: string;
+  pattern?: string;
+  processId?: string;
+  url?: string;
+  selector?: string;
+  text?: string;
+  sessionId?: string;
+  fullPage?: boolean;
+  approvalGranted?: boolean;
+}
+
+interface ExecuteEnvelope {
+  requestId: string;
+  deviceId: string;
+  expiresAt: string;
+  payload: AgentWireCommand;
+}
+
+export interface AgentClientOptions {
+  url: string;
+  deviceId: string;
+  /** Read the credential from an OS secret store or another secure provider. */
+  getToken: () => Promise<string>;
+  heartbeatIntervalMs?: number;
+  connectTimeoutMs?: number;
+  reconnectMinDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+  random?: () => number;
+  onState?: (state: "connecting" | "connected" | "disconnected" | "stopped") => void;
+}
+
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+const DEFAULT_RECONNECT_MIN_MS = 1_000;
+const DEFAULT_RECONNECT_MAX_MS = 30_000;
+
+function validateUrl(raw: string): URL {
+  const url = new URL(raw);
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "wss:" && !(local && url.protocol === "ws:")) {
+    throw new Error("agent-transport-requires-wss");
+  }
+  return url;
+}
+
+/** Outbound-only Agent transport with bounded exponential backoff and jitter. */
+export class AgentWebSocketClient {
+  private socket: WebSocket | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private heartbeatTimer: NodeJS.Timeout | undefined;
+  private connectTimer: NodeJS.Timeout | undefined;
+  private stopped = true;
+  private connecting = false;
+  private reconnectAttempt = 0;
+
+  constructor(private readonly options: AgentClientOptions) {
+    validateUrl(options.url);
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    void this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.clearTimers();
+    const socket = this.socket;
+    this.socket = undefined;
+    this.connecting = false;
+    if (socket && socket.readyState < WebSocket.CLOSING) {
+      socket.close(1000, "agent-shutdown");
+    }
+    this.options.onState?.("stopped");
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.reconnectTimer = undefined;
+    this.heartbeatTimer = undefined;
+    this.connectTimer = undefined;
+  }
+
+  private async connect(): Promise<void> {
+    if (this.stopped || this.connecting) return;
+    this.connecting = true;
+    this.options.onState?.("connecting");
+
+    try {
+      const token = await this.options.getToken();
+      if (this.stopped) return;
+      if (!token || !token.startsWith("msh_dev_")) {
+        throw new Error("agent-credential-unavailable");
+      }
+
+      const socket = new WebSocket(this.options.url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "X-MyShell-Device-Id": this.options.deviceId,
+        },
+      });
+      this.socket = socket;
+      this.connectTimer = setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) socket.terminate();
+      }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+      this.connectTimer.unref();
+
+      socket.once("open", () => {
+        if (this.socket !== socket || this.stopped) {
+          socket.close(1000, "stale-agent-connection");
+          return;
+        }
+        this.connecting = false;
+        this.clearConnectTimer();
+        this.reconnectAttempt = 0;
+        this.options.onState?.("connected");
+        this.sendHeartbeat(socket);
+        this.heartbeatTimer = setInterval(
+          () => this.sendHeartbeat(socket),
+          this.options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
+        );
+        this.heartbeatTimer.unref();
+      });
+
+      socket.on("message", (data) => {
+        void this.handleMessage(socket, data.toString());
+      });
+
+      socket.once("close", () => this.handleDisconnect(socket));
+      socket.once("error", () => {
+        // The close event owns reconnect scheduling.
+      });
+    } catch {
+      this.connecting = false;
+      this.scheduleReconnect();
+    }
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = undefined;
+  }
+
+  private sendHeartbeat(socket: WebSocket): void {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: "heartbeat" }), () => undefined);
+  }
+
+  private async handleMessage(socket: WebSocket, raw: string): Promise<void> {
+    if (this.socket !== socket || this.stopped) return;
+    let message: { type?: string; envelope?: ExecuteEnvelope };
+    try {
+      message = JSON.parse(raw) as typeof message;
+    } catch {
+      return;
+    }
+    if (message.type !== "execute" || !message.envelope?.requestId || !message.envelope.payload) {
+      return;
+    }
+
+    const { requestId, deviceId, expiresAt, payload } = message.envelope;
+    if (deviceId !== this.options.deviceId || Date.parse(expiresAt) <= Date.now()) return;
+
+    let response;
+    try {
+      const input: LocalAgentExecutionInput = { ...payload };
+      response = await executeLocalOsOperation(input);
+    } catch {
+      response = {
+        allowed: false,
+        reason: "agent-execution-failed",
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN || this.stopped) return;
+    socket.send(JSON.stringify({
+      type: "result",
+      payload: {
+        requestId,
+        allowed: response.allowed,
+        reason: response.reason,
+        ...(response.output === undefined ? {} : { output: response.output }),
+        ...(response.imageBase64 === undefined ? {} : { imageBase64: response.imageBase64 }),
+        ...(response.imageMimeType === undefined ? {} : { imageMimeType: response.imageMimeType }),
+        redactedCount: response.redactedCount,
+        truncated: response.truncated,
+      },
+    }), () => undefined);
+  }
+
+  private handleDisconnect(socket: WebSocket): void {
+    if (this.socket !== socket) return;
+    this.socket = undefined;
+    this.connecting = false;
+    this.clearTimers();
+    if (this.stopped) return;
+    this.options.onState?.("disconnected");
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    const min = this.options.reconnectMinDelayMs ?? DEFAULT_RECONNECT_MIN_MS;
+    const max = this.options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_MS;
+    const exponential = Math.min(max, min * 2 ** Math.min(this.reconnectAttempt, 16));
+    const jitter = 0.5 + (this.options.random?.() ?? Math.random()) * 0.5;
+    const delay = Math.min(max, Math.max(0, Math.floor(exponential * jitter)));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.connect();
+    }, delay);
+    this.reconnectTimer.unref();
+  }
+}
