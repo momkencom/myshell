@@ -104,6 +104,7 @@ export class MyShellStore {
     if (!existing) return undefined;
     const updated = await this.repo.revokeDevice(userUid, id);
     if (!updated) return undefined;
+    this.relay.disconnectAgent(id);
 
     await this.appendAudit(userUid, {
       deviceId: updated.id,
@@ -252,6 +253,25 @@ export class MyShellStore {
       lifecycleState: "completed",
     });
     return { device: this.withLiveFlag(device), agentToken };
+  }
+
+  async rotateAgentToken(userUid: string, deviceId: string): Promise<string | undefined> {
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device || device.status === "revoked") return undefined;
+    const agentToken = `msh_dev_${crypto.randomBytes(32).toString("base64url")}`;
+    await this.repo.saveDeviceCredential(userUid, deviceId, hashMcpToken(agentToken));
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "security",
+      action: "agent.rotate_credentials",
+      risk: "privileged",
+      decision: "permitted",
+      reason: "owner-rotated-agent-token",
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return agentToken;
   }
 
   async verifyAgentToken(
