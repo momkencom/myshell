@@ -24,5 +24,22 @@ services:
       start_period: 90s
       retries: 3
 
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: myshell
+      POSTGRES_USER: myshell
+      POSTGRES_PASSWORD: "${SQL_PASSWORD:?Set SQL_PASSWORD in Coolify}"
+    volumes:
+      - myshell_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U myshell -d myshell"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+
 volumes:
   myshell_sqlite_data:
+  myshell_pgdata:
