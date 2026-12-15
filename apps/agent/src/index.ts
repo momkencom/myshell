@@ -82,3 +82,4 @@ export {
   executePlaywrightOperation,
   validateBrowserUrl,
 } from "./browser.js";
+export { AgentWebSocketClient, type AgentClientOptions, type AgentWireCommand } from "./client.js";
