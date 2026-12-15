@@ -10,7 +10,7 @@ interface LocaleContextValue {
   locale: Locale; dir: "rtl" | "ltr"; t: Dictionary;
   setLocale: (next: Locale) => void; toggleLocale: () => void;
 }
-export interface LocalUser { uid: string; email: string; displayName: string | null }
+export interface LocalUser { uid: string; email: string; displayName: string | null; isAdmin: boolean }
 interface AuthContextValue {
   user: LocalUser | null; authLoading: boolean; signingIn: boolean;
   signIn: (email?: string, password?: string) => Promise<void>;
