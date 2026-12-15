@@ -130,6 +130,41 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-overview.json
           node -e 'const d=require("/tmp/myshell-overview.json"); if(d.totalDevices!==0 || d.devices.length!==0) process.exit(1)'
 
+          echo "smoke: create short-lived device pairing session"
+          pairing_status="$(curl --connect-timeout 2 --max-time 5 -sS -w '%{http_code}' -D /tmp/myshell-pairing.headers -o /tmp/myshell-pairing.json \
+            -X POST http://127.0.0.1:3300/v1/pairing-sessions \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:3300' \
+            -H "Cookie: myshell_session=$SESSION_COOKIE" \
+            --data '{"label":"CI Linux Agent","targetPlatform":"linux"}')"
+          test "$pairing_status" = "201"
+          PAIRING_CODE="$(node -e 'const d=require("/tmp/myshell-pairing.json"); const c=d.pairingSession?.code; if(!/^MSH-[0-9]{4}-[A-HJ-NP-Z2-9]{10}$/.test(c??"")) process.exit(1); process.stdout.write(c)')"
+
+          echo "smoke: atomically enroll exactly one agent for a one-time code"
+          for n in 1 2; do
+            curl --connect-timeout 2 --max-time 5 -sS -o "/tmp/myshell-enroll-$n.json" -w '%{http_code}' \
+              -X POST http://127.0.0.1:3300/v1/agents/enroll \
+              -H 'Content-Type: application/json' \
+              --data "{\"code\":\"$PAIRING_CODE\",\"name\":\"CI Agent $n\",\"platform\":\"linux\"}" \
+              >"/tmp/myshell-enroll-$n.status" &
+          done
+          wait
+          node -e 'const fs=require("node:fs"); const codes=[1,2].map(n=>fs.readFileSync("/tmp/myshell-enroll-"+n+".status","utf8")); if(codes.filter(c=>c==="201").length!==1 || codes.filter(c=>c==="400").length!==1) throw new Error("Pairing code was not consumed exactly once: "+codes.join(","))'
+
+          echo "smoke: rate limit enrollment code guesses"
+          for _ in $(seq 1 8); do
+            code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+              -X POST http://127.0.0.1:3300/v1/agents/enroll \
+              -H 'Content-Type: application/json' \
+              --data '{"code":"MSH-0000-INVALIDCODE"}')"
+            test "$code" = "400"
+          done
+          code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+            -X POST http://127.0.0.1:3300/v1/agents/enroll \
+            -H 'Content-Type: application/json' \
+            --data '{"code":"MSH-0000-INVALIDCODE"}')"
+          test "$code" = "429"
+
           echo "smoke: restart container"
           docker restart --time 5 myshell-ci >/dev/null
           restarted=0
