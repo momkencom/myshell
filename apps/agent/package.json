@@ -10,7 +10,8 @@
   "dependencies": {
     "@myshell/contracts": "workspace:*",
     "@myshell/platform-adapters": "workspace:*",
-    "@myshell/security": "workspace:*"
+    "@myshell/security": "workspace:*",
+    "ws": "^8.23.2"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
