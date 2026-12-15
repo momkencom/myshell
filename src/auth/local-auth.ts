@@ -74,7 +74,7 @@ export async function createInitialAdmin(input: {
         expiresAt,
         createdAt: nowIso,
       }).run();
-    }, { behavior: "immediate" })();
+    }, { behavior: "immediate" });
   } catch (error) {
     if (error instanceof Error && error.message === "setup-already-completed") throw error;
     if (typeof error === "object" && error !== null && "code" in error && error.code === "SQLITE_CONSTRAINT_UNIQUE") {
@@ -130,7 +130,7 @@ export async function registerLocalUser(input: {
         expiresAt,
         createdAt: nowIso,
       }).run();
-    }, { behavior: "immediate" })();
+    }, { behavior: "immediate" });
   } catch (error) {
     if (error instanceof Error && error.message === "setup-required") throw error;
     if (
