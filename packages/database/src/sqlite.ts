@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, count, desc, eq, like, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, like, or, sql } from "drizzle-orm";
 import type {
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -389,6 +389,24 @@ export class MyShellSqliteRepository {
         .where(and(eq(pairingSessions.userUid, userUid), eq(pairingSessions.id, id)));
     } catch (error) {
       throwDbError("updatePairingStatus failed", error);
+    }
+  }
+
+  async consumePairingSession(userUid: string, id: string, nowIso: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .update(pairingSessions)
+        .set({ status: "consumed" })
+        .where(and(
+          eq(pairingSessions.userUid, userUid),
+          eq(pairingSessions.id, id),
+          eq(pairingSessions.status, "pending"),
+          gt(pairingSessions.expiresAt, nowIso),
+        ))
+        .returning({ id: pairingSessions.id });
+      return rows.length === 1;
+    } catch (error) {
+      throwDbError("consumePairingSession failed", error);
     }
   }
 
