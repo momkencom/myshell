@@ -1,0 +1,35 @@
+import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { MyShellStore } from "../store/myshell.store.js";
+
+export const DEVICE_HEARTBEAT_TIMEOUT_MS = 90_000;
+export const DEVICE_LIVENESS_SWEEP_INTERVAL_MS = 30_000;
+
+@Injectable()
+export class DeviceLivenessService implements OnModuleInit, OnModuleDestroy {
+  private timer: NodeJS.Timeout | undefined;
+  private running = false;
+
+  constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
+  onModuleInit(): void {
+    void this.sweepStaleDevices();
+    this.timer = setInterval(() => void this.sweepStaleDevices(), DEVICE_LIVENESS_SWEEP_INTERVAL_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  async sweepStaleDevices(now = Date.now()): Promise<number> {
+    if (this.running) return 0;
+    this.running = true;
+    try {
+      const cutoff = new Date(now - DEVICE_HEARTBEAT_TIMEOUT_MS).toISOString();
+      return await this.store.markStaleDevicesOffline(cutoff);
+    } finally {
+      this.running = false;
+    }
+  }
+}
