@@ -32,6 +32,58 @@ export interface LocalAuthUser {
   uid: string;
   email: string;
   displayName: string | null;
+  isAdmin: boolean;
+}
+
+
+export async function getInitialSetupStatus(): Promise<{ needsSetup: boolean }> {
+  const rows = await db.select({ uid: users.uid }).from(users).limit(1);
+  return { needsSetup: rows.length === 0 };
+}
+
+export async function createInitialAdmin(input: {
+  email: string;
+  password: string;
+  displayName?: string;
+}): Promise<{ user: LocalAuthUser; sessionToken: string }> {
+  const email = input.email.trim().toLowerCase();
+  if (email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    throw new Error("invalid-email");
+  }
+  if (input.password.length < 12 || input.password.length > 256) {
+    throw new Error("weak-password");
+  }
+
+  const uid = randomBytes(18).toString("base64url");
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const sessionToken = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+  const passwordHash = await hashPassword(input.password);
+  const displayName = input.displayName?.trim().slice(0, 100) || null;
+
+  try {
+    db.transaction((tx) => {
+      const existing = tx.select({ uid: users.uid }).from(users).limit(1).all();
+      if (existing.length) throw new Error("setup-already-completed");
+      tx.insert(users).values({ uid, email, displayName, passwordHash, role: "admin", createdAt: nowIso }).run();
+      tx.insert(authSessions).values({
+        id: randomBytes(16).toString("hex"),
+        userUid: uid,
+        tokenHash: hashToken(sessionToken),
+        expiresAt,
+        createdAt: nowIso,
+      }).run();
+    }, { behavior: "immediate" })();
+  } catch (error) {
+    if (error instanceof Error && error.message === "setup-already-completed") throw error;
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      throw new Error("email-already-registered");
+    }
+    throw error;
+  }
+
+  return { user: { uid, email, displayName, isAdmin: true }, sessionToken };
 }
 
 export async function registerLocalUser(input: {
@@ -89,7 +141,7 @@ export async function registerLocalUser(input: {
     throw error;
   }
 
-  return { user: { uid, email, displayName }, sessionToken };
+  return { user: { uid, email, displayName, isAdmin: false }, sessionToken };
 }
 
 export async function loginLocalUser(emailInput: string, password: string): Promise<{
@@ -122,7 +174,7 @@ export async function loginLocalUser(emailInput: string, password: string): Prom
   }).run();
 
   return {
-    user: { uid: user.uid, email: user.email, displayName: user.displayName },
+    user: { uid: user.uid, email: user.email, displayName: user.displayName, isAdmin: user.role === "admin" },
     sessionToken,
   };
 }
@@ -134,11 +186,13 @@ export async function resolveLocalSession(sessionToken: string): Promise<LocalAu
     uid: users.uid,
     email: users.email,
     displayName: users.displayName,
+    role: users.role,
   }).from(authSessions)
     .innerJoin(users, eq(authSessions.userUid, users.uid))
     .where(and(eq(authSessions.tokenHash, hashToken(sessionToken)), gt(authSessions.expiresAt, now)))
     .limit(1);
-  return rows[0] ?? null;
+  const user = rows[0];
+  return user ? { uid: user.uid, email: user.email, displayName: user.displayName, isAdmin: user.role === "admin" } : null;
 }
 
 export function revokeLocalSession(sessionToken: string): void {
