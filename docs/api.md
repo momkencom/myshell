@@ -13,8 +13,10 @@ Cookies are HttpOnly, SameSite=Lax and Secure in production. Login and registrat
 ## Protected resources
 - GET `/v1/overview`
 - GET `/v1/devices` and GET `/v1/devices/:id`
-- POST `/v1/devices/:id/revoke`
-- POST `/v1/agents/enroll` — narrowly scoped enrollment exchange
+- POST `/v1/devices/:id/revoke` — revokes the device and closes its live relay connection.
+- POST `/v1/devices/:id/rotate-token` — replaces the device credential; the returned token is shown once and the current live connection is closed so the agent must reconnect.
+- POST `/v1/agents/enroll` — narrowly scoped enrollment exchange; pairing codes are single-use and expire after 10 minutes.
+- POST `/v1/agents/heartbeat` — agent-token authenticated heartbeat.
 - Pairing, policy, audit, token and job routes under `/v1`
 
 Protected API routes resolve the session and scope repository queries by authenticated user UID. Remote command execution is disabled in the current foundation build.
