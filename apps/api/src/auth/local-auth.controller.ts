@@ -9,10 +9,13 @@ import {
   HttpException,
   HttpStatus,
   UnauthorizedException,
+  ConflictException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { assertSameOrigin } from "./origin.js";
 import {
+  createInitialAdmin,
+  getInitialSetupStatus,
   loginLocalUser,
   registerLocalUser,
   resolveLocalSession,
@@ -82,6 +85,40 @@ function tokenFrom(req: Request): string | undefined {
 
 @Controller("v1/auth")
 export class LocalAuthController {
+  @Get("setup/status")
+  setupStatus() {
+    return getInitialSetupStatus();
+  }
+
+  @Post("setup")
+  async setup(
+    @Req() req: Request,
+    @Body() body: { email?: string; password?: string; displayName?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertSameOrigin(req);
+    if (typeof body?.email !== "string" || typeof body.password !== "string") {
+      throw new BadRequestException({ error: "email-and-password-required" });
+    }
+    enforceRateLimit(req, "register", body.email.trim().toLowerCase());
+    try {
+      const result = await createInitialAdmin({
+        email: body.email,
+        password: body.password,
+        ...(typeof body.displayName === "string" ? { displayName: body.displayName } : {}),
+      });
+      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      return { user: result.user };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "setup-failed";
+      if (code === "setup-already-completed") throw new ConflictException({ error: code });
+      if (["invalid-email", "weak-password", "email-already-registered"].includes(code)) {
+        throw new BadRequestException({ error: code });
+      }
+      throw error;
+    }
+  }
+
   @Post("register")
   async register(
     @Req() req: Request,
