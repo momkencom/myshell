@@ -260,6 +260,7 @@ export class MyShellStore {
     if (!device || device.status === "revoked") return undefined;
     const agentToken = `msh_dev_${crypto.randomBytes(32).toString("base64url")}`;
     await this.repo.saveDeviceCredential(userUid, deviceId, hashMcpToken(agentToken));
+    this.relay.disconnectAgent(deviceId, "agent-token-rotated");
     await this.appendAudit(userUid, {
       deviceId: device.id,
       deviceName: device.name,
