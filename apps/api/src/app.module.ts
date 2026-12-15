@@ -4,6 +4,7 @@ import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
+import { DeviceLivenessService } from "./devices/device-liveness.service.js";
 import { PoliciesController } from "./policies/policies.controller.js";
 import { PairingController } from "./pairing/pairing.controller.js";
 import { AuditController } from "./audit/audit.controller.js";
@@ -26,7 +27,7 @@ import { OAuthController } from "./oauth/oauth.controller.js";
     OAuthController,
     LocalAuthController,
   ],
-  providers: [MyShellStore, LocalSessionGuard],
+  providers: [MyShellStore, LocalSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],
 })
 export class AppModule {}
