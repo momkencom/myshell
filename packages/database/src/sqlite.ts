@@ -300,7 +300,7 @@ export class MyShellSqliteRepository {
     }
   }
 
-  async markStaleDevicesOffline(cutoffIso: string): Promise<number> {
+  async markStaleDevicesOffline(cutoffIso: string): Promise<string[]> {
     try {
       const rows = await db
         .update(devices)
@@ -310,7 +310,7 @@ export class MyShellSqliteRepository {
           lt(devices.lastHeartbeatAt, cutoffIso),
         ))
         .returning({ id: devices.id });
-      return rows.length;
+      return rows.map((row) => row.id);
     } catch (error) {
       throwDbError("markStaleDevicesOffline failed", error);
     }
