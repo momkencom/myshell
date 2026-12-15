@@ -151,6 +151,10 @@ export class MyShellStore {
     return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString());
   }
 
+  async markStaleDevicesOffline(cutoffIso: string): Promise<number> {
+    return this.repo.markStaleDevicesOffline(cutoffIso);
+  }
+
   async createPairingSession(
     userUid: string,
     input: { label: string; targetPlatform: Platform },
