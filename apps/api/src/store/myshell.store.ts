@@ -152,7 +152,11 @@ export class MyShellStore {
   }
 
   async markStaleDevicesOffline(cutoffIso: string): Promise<number> {
-    return this.repo.markStaleDevicesOffline(cutoffIso);
+    const staleDeviceIds = await this.repo.markStaleDevicesOffline(cutoffIso);
+    for (const deviceId of staleDeviceIds) {
+      this.relay.disconnectAgent(deviceId, "heartbeat-timeout");
+    }
+    return staleDeviceIds.length;
   }
 
   async createPairingSession(
