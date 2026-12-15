@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, count, desc, eq, gt, like, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, like, lt, ne, or, sql } from "drizzle-orm";
 import type {
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -292,7 +292,7 @@ export class MyShellSqliteRepository {
       const rows = await db
         .update(devices)
         .set({ status: "online", lastHeartbeatAt: nowIso })
-        .where(and(eq(devices.userUid, userUid), eq(devices.id, id)))
+        .where(and(eq(devices.userUid, userUid), eq(devices.id, id), ne(devices.status, "revoked")))
         .returning();
       return rows[0] ? mapDeviceRow(rows[0]) : undefined;
     } catch (error) {
@@ -329,7 +329,7 @@ export class MyShellSqliteRepository {
       const updated = await db
         .update(devices)
         .set({ status: "online", lastHeartbeatAt: nowIso })
-        .where(eq(devices.id, id))
+        .where(and(eq(devices.id, id), ne(devices.status, "revoked")))
         .returning();
       return updated[0] ? mapDeviceRow(updated[0]) : undefined;
     } catch (error) {
