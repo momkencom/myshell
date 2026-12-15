@@ -47,7 +47,7 @@ export async function createInitialAdmin(input: {
   displayName?: string;
 }): Promise<{ user: LocalAuthUser; sessionToken: string }> {
   const email = input.email.trim().toLowerCase();
-  if (email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("invalid-email");
   }
   if (input.password.length < 12 || input.password.length > 256) {
@@ -130,7 +130,7 @@ export async function registerLocalUser(input: {
         expiresAt,
         createdAt: nowIso,
       }).run();
-    });
+    }, { behavior: "immediate" })();
   } catch (error) {
     if (error instanceof Error && error.message === "setup-required") throw error;
     if (
