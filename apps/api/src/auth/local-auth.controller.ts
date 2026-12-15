@@ -142,6 +142,7 @@ export class LocalAuthController {
       return { user: result.user };
     } catch (error) {
       const code = error instanceof Error ? error.message : "registration-failed";
+      if (code === "setup-required") throw new ConflictException({ error: code });
       if (
         code === "invalid-email" ||
         code === "weak-password" ||
