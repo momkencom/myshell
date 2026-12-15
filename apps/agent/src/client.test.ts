@@ -24,6 +24,11 @@ describe("AgentWebSocketClient", () => {
     if (!address || typeof address === "string") throw new Error("test-server-address-unavailable");
 
     let connectedSocket: import("ws").WebSocket | undefined;
+    let resultResolve: (value: { requestId?: string; output?: string; allowed?: boolean } | undefined) => void = () => undefined;
+    const result = new Promise<{ requestId?: string; output?: string; allowed?: boolean } | undefined>((resolve) => {
+      resultResolve = resolve;
+    });
+
     const heartbeat = new Promise<void>((resolve) => {
       server!.once("connection", (socket, request) => {
         connectedSocket = socket;
@@ -45,11 +50,6 @@ describe("AgentWebSocketClient", () => {
           }
         });
       });
-    });
-
-    let resultResolve: (value: { requestId?: string; output?: string; allowed?: boolean } | undefined) => void = () => undefined;
-    const result = new Promise<{ requestId?: string; output?: string; allowed?: boolean } | undefined>((resolve) => {
-      resultResolve = resolve;
     });
 
     client = new AgentWebSocketClient({
