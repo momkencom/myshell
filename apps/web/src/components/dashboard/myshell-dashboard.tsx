@@ -222,6 +222,7 @@ export function MyShellDashboard() {
                   <LogIn className="size-4" aria-hidden="true" />
                   <span>{signingIn ? t.auth.signingIn : authMode === "register" ? "Create account" : t.auth.signInButton}</span>
                 </Button>
+                <a href="/setup" className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline">First time? Set up administrator</a>
                 <button type="button" className="w-full text-sm text-primary underline-offset-4 hover:underline" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
                   {authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
                 </button>
