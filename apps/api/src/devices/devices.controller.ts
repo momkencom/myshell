@@ -85,6 +85,14 @@ export class DevicesController {
   }
 
   @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/rotate-token")
+  async rotateDeviceToken(@CurrentUid() uid: string, @Param("id") id: string) {
+    const agentToken = await this.store.rotateAgentToken(uid, id);
+    if (!agentToken) throw new NotFoundException({ error: "device-not-found-or-revoked" });
+    return { deviceId: id, agentToken, rotatedAt: new Date().toISOString() };
+  }
+
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/revoke")
   async revokeDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const device = await this.store.revokeDevice(uid, id);
