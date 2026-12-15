@@ -51,6 +51,15 @@ describe("RelayCoordinator device lifecycle", () => {
         policy: { mode: "read-only", shellEnabled: false, allowedPaths: [], blockedCommands: [], requireApprovalFor: [] },
       }),
     );
+    const sent = JSON.parse(socketB.send.mock.calls[0]?.[0] as string) as {
+      envelope: { requestId: string };
+    };
+    relay.handleAgentResponse({
+      requestId: sent.envelope.requestId,
+      allowed: true,
+      reason: "read-only",
+      redactedCount: 0,
+    });
 
     relay.disconnectAgent("device-a");
     const [resultA, resultB] = await Promise.all([dispatchA, dispatchB]);
