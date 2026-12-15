@@ -115,7 +115,7 @@ export class RelayCoordinator {
     if (!entry) return false;
     this.sockets.delete(deviceId);
     for (const [requestId, waiter] of this.pending) {
-      // A pending dispatch belongs to this device only when its socket is still registered.
+      // Cancel only requests owned by the disconnected device.
       if (waiter.deviceId === deviceId) {
         clearTimeout(waiter.timer);
         this.pending.delete(requestId);
