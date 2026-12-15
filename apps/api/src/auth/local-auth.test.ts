@@ -43,6 +43,11 @@ afterAll(() => {
 });
 
 describe("local SQLite authentication", () => {
+  it("blocks public signup until the administrator setup is completed", async () => {
+    await expect(registerLocalUser({ email: "early@example.com", password: "valid-password-123" }))
+      .rejects.toThrow("setup-required");
+  });
+
   it("creates exactly one initial administrator before regular registration is enabled", async () => {
     expect(await getInitialSetupStatus()).toEqual({ needsSetup: true });
     const admin = await createInitialAdmin({
