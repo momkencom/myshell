@@ -154,14 +154,14 @@ export class MyShellStore {
     userUid: string,
     input: { label: string; targetPlatform: Platform },
   ): Promise<PairingSessionRecord> {
-    const seg1 = Math.floor(1000 + Math.random() * 9000);
+    const seg1 = crypto.randomInt(1000, 10_000);
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let seg2 = "";
-    for (let i = 0; i < 4; i++) {
-      seg2 += chars[Math.floor(Math.random() * chars.length)] ?? "X";
+    for (let i = 0; i < 10; i++) {
+      seg2 += chars[crypto.randomInt(chars.length)] ?? "X";
     }
     const session: PairingSessionRecord = {
-      id: `pair-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
+      id: `pair-${crypto.randomUUID()}`,
       code: `MSH-${seg1}-${seg2}`,
       label: input.label.trim() || "new-managed-device",
       targetPlatform: input.targetPlatform,
@@ -199,12 +199,17 @@ export class MyShellStore {
     if (session.status !== "pending") {
       return { error: "pairing-code-already-used" };
     }
-    if (Date.parse(session.expiresAt) < Date.now()) {
+    const now = new Date().toISOString();
+    if (Date.parse(session.expiresAt) <= Date.now()) {
       await this.repo.updatePairingStatus(userUid, session.id, "expired");
       return { error: "pairing-code-expired" };
     }
-
-    await this.repo.updatePairingStatus(userUid, session.id, "consumed");
+    const claimed = await this.repo.consumePairingSession(userUid, session.id, now);
+    if (!claimed) {
+      return { error: Date.parse(session.expiresAt) <= Date.now()
+        ? "pairing-code-expired"
+        : "pairing-code-already-used" };
+    }
     const platform = input.platform ?? session.targetPlatform;
     const defaultPaths =
       platform === "windows"
@@ -213,7 +218,6 @@ export class MyShellStore {
           ? ["/Users/shared/myshell-ro"]
           : ["/srv/myshell-ro", "/var/log"];
 
-    const now = new Date().toISOString();
     const device: DeviceRecord = {
       id: `dev-${platform}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`,
       name: input.name?.trim() || session.label,
