@@ -52,7 +52,7 @@ async function bootstrap() {
   });
 
   const server = http.createServer(rootApp);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576, perMessageDeflate: false });
 
   server.on("upgrade", async (req, socket, head) => {
     const pathname = (req.url ?? "/").split("?")[0];
