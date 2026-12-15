@@ -1,0 +1,106 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { once } from "node:events";
+import { WebSocketServer } from "ws";
+import { AgentWebSocketClient } from "./client.js";
+
+describe("AgentWebSocketClient", () => {
+  let server: WebSocketServer | undefined;
+  let client: AgentWebSocketClient | undefined;
+
+  afterEach(async () => {
+    client?.stop();
+    client = undefined;
+    if (server) {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+  });
+
+  it("authenticates outbound, heartbeats, and returns correlated execution results", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("test-server-address-unavailable");
+
+    const heartbeat = new Promise<void>((resolve) => {
+      server!.once("connection", (socket, request) => {
+        if (
+          request.headers.authorization !== "Bearer msh_dev_test-token" ||
+          request.headers["x-myshell-device-id"] !== "device-test"
+        ) {
+          socket.close(4003, "test-auth-failed");
+          return;
+        }
+        socket.on("message", (raw) => {
+          const message = JSON.parse(raw.toString()) as {
+            type?: string;
+            payload?: { requestId?: string; output?: string; allowed?: boolean };
+          };
+          if (message.type === "heartbeat") resolve();
+          if (message.type === "result") {
+            resultResolve(message.payload);
+          }
+        });
+      });
+    });
+
+    let resultResolve: (value: { requestId?: string; output?: string; allowed?: boolean } | undefined) => void = () => undefined;
+    const result = new Promise<{ requestId?: string; output?: string; allowed?: boolean } | undefined>((resolve) => {
+      resultResolve = resolve;
+    });
+
+    client = new AgentWebSocketClient({
+      url: `ws://127.0.0.1:${address.port}/ws/agent`,
+      deviceId: "device-test",
+      getToken: async () => "msh_dev_test-token",
+      heartbeatIntervalMs: 25,
+      reconnectMinDelayMs: 10,
+      reconnectMaxDelayMs: 50,
+    });
+    client.start();
+
+    await heartbeat;
+    const connectedSocket = await new Promise<import("ws").WebSocket>((resolve) => {
+      server!.once("connection", (socket) => resolve(socket));
+    }).catch(() => undefined);
+
+    // The first connection is already established; use the active server client.
+    const socket = connectedSocket ?? [...server.clients][0];
+    expect(socket).toBeDefined();
+    socket!.send(JSON.stringify({
+      type: "execute",
+      envelope: {
+        requestId: "request-test-1",
+        deviceId: "device-test",
+        expiresAt: new Date(Date.now() + 5_000).toISOString(),
+        payload: {
+          toolName: "test.noop",
+          toolGroup: "test",
+          risk: "read",
+          policy: {
+            mode: "read-only",
+            shellEnabled: false,
+            allowedPaths: [],
+            blockedCommands: [],
+            requireApprovalFor: [],
+          },
+        },
+      },
+    }));
+
+    await expect(result).resolves.toMatchObject({
+      requestId: "request-test-1",
+      allowed: true,
+      output: "Executed test.noop",
+    });
+  });
+
+  it("rejects non-TLS remote endpoints", () => {
+    expect(() => new AgentWebSocketClient({
+      url: "ws://example.com/ws/agent",
+      deviceId: "device-test",
+      getToken: async () => "msh_dev_test-token",
+    })).toThrow("agent-transport-requires-wss");
+  });
+});
