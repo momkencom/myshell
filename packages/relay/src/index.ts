@@ -109,6 +109,26 @@ export class RelayCoordinator {
     this.sockets.delete(deviceId);
   }
 
+  disconnectAgent(deviceId: string, reason = "device-revoked"): boolean {
+    const entry = this.sockets.get(deviceId);
+    if (!entry) return false;
+    this.sockets.delete(deviceId);
+    for (const [requestId, waiter] of this.pending) {
+      // A pending dispatch belongs to this device only when its socket is still registered.
+      if (entry.socket.readyState === 1) {
+        clearTimeout(waiter.timer);
+        this.pending.delete(requestId);
+        waiter.reject(new Error(reason));
+      }
+    }
+    try {
+      entry.socket.close(4003, reason.slice(0, 120));
+    } catch {
+      try { entry.socket.terminate(); } catch { /* Socket is already closed. */ }
+    }
+    return true;
+  }
+
   hasLiveAgent(deviceId: string): boolean {
     const entry = this.sockets.get(deviceId);
     return Boolean(entry && entry.socket.readyState === 1);
