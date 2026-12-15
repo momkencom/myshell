@@ -35,6 +35,7 @@ export interface AgentClientOptions {
   deviceId: string;
   /** Read the credential from an OS secret store or another secure provider. */
   getToken: () => Promise<string>;
+  getPolicy: () => Promise<DevicePolicyConfig>;
   heartbeatIntervalMs?: number;
   connectTimeoutMs?: number;
   reconnectMinDelayMs?: number;
@@ -105,7 +106,10 @@ export class AgentWebSocketClient {
 
     try {
       const token = await this.options.getToken();
-      if (this.stopped) return;
+      if (this.stopped) {
+        this.connecting = false;
+        return;
+      }
       if (!token || !token.startsWith("msh_dev_")) {
         throw new Error("agent-credential-unavailable");
       }
@@ -180,7 +184,14 @@ export class AgentWebSocketClient {
 
     let response;
     try {
-      const input: LocalAgentExecutionInput = { ...payload };
+      const localPolicy = await this.options.getPolicy();
+      const input: LocalAgentExecutionInput = {
+        ...payload,
+        policy: localPolicy,
+        // Approval booleans received over the relay are untrusted. Keep gated
+        // operations denied until a locally verifiable approval proof exists.
+        approvalGranted: false,
+      };
       response = await executeLocalOsOperation(input);
     } catch {
       response = {
