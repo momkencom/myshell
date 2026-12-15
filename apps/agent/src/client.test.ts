@@ -56,6 +56,13 @@ describe("AgentWebSocketClient", () => {
       url: `ws://127.0.0.1:${address.port}/ws/agent`,
       deviceId: "device-test",
       getToken: async () => "msh_dev_test-token",
+      getPolicy: async () => ({
+        mode: "read-only",
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      }),
       heartbeatIntervalMs: 25,
       reconnectMinDelayMs: 10,
       reconnectMaxDelayMs: 50,
@@ -98,6 +105,13 @@ describe("AgentWebSocketClient", () => {
       url: "ws://example.com/ws/agent",
       deviceId: "device-test",
       getToken: async () => "msh_dev_test-token",
+      getPolicy: async () => ({
+        mode: "read-only",
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      }),
     })).toThrow("agent-transport-requires-wss");
   });
 });
