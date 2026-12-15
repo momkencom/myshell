@@ -12,8 +12,14 @@ export class DeviceLivenessService implements OnModuleInit, OnModuleDestroy {
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
 
   onModuleInit(): void {
-    void this.sweepStaleDevices();
-    this.timer = setInterval(() => void this.sweepStaleDevices(), DEVICE_LIVENESS_SWEEP_INTERVAL_MS);
+    void this.sweepStaleDevices().catch((error: unknown) => {
+      console.error("Initial device liveness sweep failed", error);
+    });
+    this.timer = setInterval(() => {
+      void this.sweepStaleDevices().catch((error: unknown) => {
+        console.error("Scheduled device liveness sweep failed", error);
+      });
+    }, DEVICE_LIVENESS_SWEEP_INTERVAL_MS);
     this.timer.unref();
   }
 
