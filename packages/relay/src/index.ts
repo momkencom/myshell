@@ -45,6 +45,7 @@ export interface LiveAgentResponsePayload {
 }
 
 interface PendingDispatch {
+  deviceId: string;
   resolve: (res: LiveAgentResponsePayload) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
@@ -115,7 +116,7 @@ export class RelayCoordinator {
     this.sockets.delete(deviceId);
     for (const [requestId, waiter] of this.pending) {
       // A pending dispatch belongs to this device only when its socket is still registered.
-      if (entry.socket.readyState === 1) {
+      if (waiter.deviceId === deviceId) {
         clearTimeout(waiter.timer);
         this.pending.delete(requestId);
         waiter.reject(new Error(reason));
@@ -179,7 +180,7 @@ export class RelayCoordinator {
           reject(new Error("agent-execution-timeout"));
         }, timeoutMs);
 
-        this.pending.set(envelope.requestId, { resolve, reject, timer });
+        this.pending.set(envelope.requestId, { deviceId: envelope.deviceId, resolve, reject, timer });
         entry.socket.send(
           JSON.stringify({
             type: "execute",
