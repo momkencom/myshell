@@ -16,6 +16,7 @@ setup.exec(`
     email TEXT NOT NULL UNIQUE,
     display_name TEXT,
     password_hash TEXT,
+    role TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL
   );
   CREATE TABLE auth_sessions (
@@ -30,6 +31,8 @@ setup.close();
 
 const {
   registerLocalUser,
+  createInitialAdmin,
+  getInitialSetupStatus,
   loginLocalUser,
   resolveLocalSession,
   revokeLocalSession,
@@ -40,6 +43,22 @@ afterAll(() => {
 });
 
 describe("local SQLite authentication", () => {
+  it("creates exactly one initial administrator before regular registration is enabled", async () => {
+    expect(await getInitialSetupStatus()).toEqual({ needsSetup: true });
+    const admin = await createInitialAdmin({
+      email: "owner@example.com",
+      password: "initial-admin-password-123",
+      displayName: "Workspace Owner",
+    });
+    expect(admin.user.isAdmin).toBe(true);
+    expect(await resolveLocalSession(admin.sessionToken)).toMatchObject({ isAdmin: true });
+    expect(await getInitialSetupStatus()).toEqual({ needsSetup: false });
+    await expect(createInitialAdmin({
+      email: "second-owner@example.com",
+      password: "another-admin-password-123",
+    })).rejects.toThrow("setup-already-completed");
+  });
+
   it("registers a user with normalized email and a resolvable opaque session", async () => {
     const result = await registerLocalUser({
       email: "  Test.User@Example.com ",
@@ -48,6 +67,7 @@ describe("local SQLite authentication", () => {
     });
 
     expect(result.user.email).toBe("test.user@example.com");
+    expect(result.user.isAdmin).toBe(false);
     expect(result.sessionToken).toHaveLength(43);
     expect(await resolveLocalSession(result.sessionToken)).toMatchObject({
       uid: result.user.uid,
