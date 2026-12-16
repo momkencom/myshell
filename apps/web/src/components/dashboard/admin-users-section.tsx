@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ShieldCheck, UserRound, Users } from "lucide-react";
+import { ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
