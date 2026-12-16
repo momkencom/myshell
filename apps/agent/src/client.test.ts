@@ -1,7 +1,60 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
-import { AgentWebSocketClient } from "./client.js";
+import { AgentWebSocketClient, isValidExecuteEnvelope } from "./client.js";
+
+
+describe("agent envelope validation", () => {
+  const validEnvelope = () => ({
+    requestId: "req_00000000-0000-4000-8000-000000000000",
+    deviceId: "device-test",
+    expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    payload: {
+      toolName: "files.read",
+      toolGroup: "files",
+      risk: "read" as const,
+      policy: {
+        mode: "read-only" as const,
+        shellEnabled: false,
+        allowedPaths: ["/tmp"],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      },
+      path: "/tmp/example.txt",
+    },
+  });
+
+  it("accepts a bounded, unexpired command for the paired device", () => {
+    expect(isValidExecuteEnvelope(validEnvelope(), "device-test")).toBe(true);
+  });
+
+  it("rejects malformed or expired timestamps instead of treating NaN as unexpired", () => {
+    const envelope = validEnvelope();
+    envelope.expiresAt = "not-a-date";
+    expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
+    envelope.expiresAt = new Date(Date.now() - 1).toISOString();
+    expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
+  });
+
+  it("rejects unknown tools, oversized inputs, and another device's envelope", () => {
+    const envelope = validEnvelope();
+    envelope.payload.toolName = "shell.execute";
+    expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
+
+    const oversized = validEnvelope();
+    oversized.payload.toolName = "terminal.exec";
+    oversized.payload.command = "x".repeat(16_385);
+    expect(isValidExecuteEnvelope(oversized, "device-test")).toBe(false);
+
+    expect(isValidExecuteEnvelope(validEnvelope(), "different-device")).toBe(false);
+  });
+
+  it("rejects envelopes whose expiry is implausibly far in the future", () => {
+    const envelope = validEnvelope();
+    envelope.expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+    expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
+  });
+});
 
 describe("AgentWebSocketClient", () => {
   let server: WebSocketServer | undefined;
