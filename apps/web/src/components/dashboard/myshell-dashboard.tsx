@@ -143,6 +143,10 @@ export function MyShellDashboard() {
   };
   const activeSectionMeta = sectionMeta[activeTab];
 
+  React.useEffect(() => {
+    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/");
+  }, [activeTab, authLoading, router, user?.isAdmin]);
+
   if (authLoading) {
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
