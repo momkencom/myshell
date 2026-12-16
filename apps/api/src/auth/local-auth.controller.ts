@@ -34,7 +34,7 @@ const COOKIE_OPTIONS = {
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
-function enforceRateLimit(req: Request, action: "login" | "register", email: string): void {
+function enforceRateLimit(req: Request, action: "login" | "register" | "password-change", email: string): void {
   const now = Date.now();
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const limits = [
@@ -189,6 +189,7 @@ export class LocalAuthController {
     const token = tokenFrom(req);
     const user = token ? await resolveLocalSession(token) : null;
     if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    enforceRateLimit(req, "password-change", user.email);
 
     try {
       const result = await changeLocalPassword({
