@@ -12,7 +12,9 @@ import {
   ConflictException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
+import { createHash } from "node:crypto";
 import { assertSameOrigin } from "./origin.js";
+import { consumeAuthRateLimits, RateLimitExceededError } from "../../../../src/auth/rate-limit.js";
 import {
   createInitialAdmin,
   getInitialSetupStatus,
@@ -31,40 +33,22 @@ const COOKIE_OPTIONS = {
   path: "/",
   maxAge: 30 * 24 * 60 * 60 * 1000,
 };
-const RATE_WINDOW_MS = 15 * 60 * 1000;
-const attempts = new Map<string, { count: number; resetAt: number }>();
-
 function enforceRateLimit(req: Request, action: "login" | "register" | "password-change", email: string): void {
-  const now = Date.now();
   const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const limits = [
-    { key: `${action}:ip:${ip}`, max: action === "login" ? 30 : 10 },
-    { key: `${action}:identity:${ip}:${email}`, max: 5 },
-  ];
-
-  if (attempts.size > 5000) {
-    for (const [key, value] of attempts) {
-      if (value.resetAt <= now) attempts.delete(key);
-    }
-  }
-
-  for (const limit of limits) {
-    const current = attempts.get(limit.key);
-    if (current && current.resetAt > now && current.count >= limit.max) {
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+  try {
+    consumeAuthRateLimits([
+      { key: `${action}:ip:${digest(ip)}`, max: action === "login" ? 30 : 10 },
+      { key: `${action}:identity:${digest(`${ip}:\u0000${email}`)}`, max: 5 },
+    ]);
+  } catch (error) {
+    if (error instanceof RateLimitExceededError) {
       throw new HttpException({
         error: "too-many-attempts",
-        retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
+        retryAfterSeconds: error.retryAfterSeconds,
       }, HttpStatus.TOO_MANY_REQUESTS);
     }
-  }
-
-  for (const limit of limits) {
-    const current = attempts.get(limit.key);
-    if (!current || current.resetAt <= now) {
-      attempts.set(limit.key, { count: 1, resetAt: now + RATE_WINDOW_MS });
-    } else {
-      current.count += 1;
-    }
+    throw error;
   }
 }
 
