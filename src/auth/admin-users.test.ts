@@ -25,7 +25,7 @@ setup.exec(`
 `);
 setup.close();
 
-const { listManagedUsers, updateManagedUserRole } = await import("./admin-users.js");
+const { listAdminAuditEvents, listManagedUsers, updateManagedUserRole } = await import("./admin-users.js");
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
 describe("administrator account management", () => {
@@ -36,11 +36,18 @@ describe("administrator account management", () => {
     expect(rows[0]).not.toHaveProperty("passwordHash");
   });
 
-  it("allows an administrator to promote and demote another account", () => {
+  it("allows an administrator to promote and demote another account and records both changes", async () => {
     updateManagedUserRole({ actorUid: "admin-1", targetUid: "member-1", role: "admin" });
     expect(() => updateManagedUserRole({
       actorUid: "admin-1", targetUid: "member-1", role: "member",
     })).not.toThrow();
+    const events = await listAdminAuditEvents();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      actorUid: "admin-1", targetUid: "member-1", action: "user.role_changed",
+      previousRole: "admin", newRole: "member",
+    });
+    expect(events[1]).toMatchObject({ previousRole: "member", newRole: "admin" });
   });
 
   it("prevents an administrator from demoting their own account", () => {
@@ -59,7 +66,7 @@ describe("administrator account management", () => {
     })).toThrow("last-admin-required");
   });
 
-  it("rejects unknown target accounts", () => {
+  it("does not record no-op or rejected role changes", async () => {\n    updateManagedUserRole({ actorUid: "admin-1", targetUid: "admin-1", role: "admin" });\n    expect(() => updateManagedUserRole({ actorUid: "admin-1", targetUid: "admin-1", role: "member" })).toThrow("cannot-demote-self");\n    expect(await listAdminAuditEvents()).toHaveLength(0);\n  });\n\n  it("rejects unknown target accounts", () => {
     expect(() => updateManagedUserRole({
       actorUid: "admin-1", targetUid: "missing", role: "admin",
     })).toThrow("user-not-found");
