@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import type { AgentCredentialStore } from "./credentials.js";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
 
@@ -34,7 +35,9 @@ export interface AgentClientOptions {
   url: string;
   deviceId: string;
   /** Read the credential from an OS secret store or another secure provider. */
-  getToken: () => Promise<string>;
+  /** Existing secure provider hook; prefer credentialStore for OS-backed storage. */
+  getToken?: () => Promise<string>;
+  credentialStore?: AgentCredentialStore;
   getPolicy: () => Promise<DevicePolicyConfig>;
   heartbeatIntervalMs?: number;
   connectTimeoutMs?: number;
@@ -72,6 +75,16 @@ export class AgentWebSocketClient {
 
   constructor(private readonly options: AgentClientOptions) {
     validateUrl(options.url);
+    if (!options.getToken && !options.credentialStore) {
+      throw new Error("agent-credential-provider-required");
+    }
+  }
+
+  private readCredential(): Promise<string | undefined> {
+    if (this.options.credentialStore) {
+      return this.options.credentialStore.getToken(this.options.deviceId);
+    }
+    return this.options.getToken!();
   }
 
   start(): void {
@@ -107,7 +120,7 @@ export class AgentWebSocketClient {
     this.options.onState?.("connecting");
 
     try {
-      const token = await this.options.getToken();
+      const token = await this.readCredential();
       if (this.stopped) {
         this.connecting = false;
         return;
