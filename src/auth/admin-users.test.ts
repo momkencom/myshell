@@ -71,7 +71,16 @@ describe("administrator account management", () => {
     })).toThrow("last-admin-required");
   });
 
-  it("does not record no-op or rejected role changes", async () => {\n    updateManagedUserRole({ actorUid: "admin-1", targetUid: "admin-1", role: "admin" });\n    expect(() => updateManagedUserRole({ actorUid: "admin-1", targetUid: "admin-1", role: "member" })).toThrow("cannot-demote-self");\n    expect(await listAdminAuditEvents()).toHaveLength(0);\n  });\n\n  it("rejects unknown target accounts", () => {
+  it("does not record no-op or rejected role changes", async () => {
+    const before = await listAdminAuditEvents();
+    updateManagedUserRole({ actorUid: "admin-1", targetUid: "admin-1", role: "admin" });
+    expect(() => updateManagedUserRole({
+      actorUid: "admin-1", targetUid: "admin-1", role: "member",
+    })).toThrow("cannot-demote-self");
+    expect(await listAdminAuditEvents()).toHaveLength(before.length);
+  });
+
+  it("rejects unknown target accounts", () => {
     expect(() => updateManagedUserRole({
       actorUid: "admin-1", targetUid: "missing", role: "admin",
     })).toThrow("user-not-found");
