@@ -119,17 +119,22 @@ export function MyShellDashboard() {
     { id: "devices", label: t.nav.devices, icon: Laptop },
     { id: "audit", label: t.nav.audit, icon: FileCheck2 },
     { id: "mcp", label: t.nav.mcp, icon: Blocks },
-    ...(user.isAdmin ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", icon: Users }] : []),
+    ...(user?.isAdmin ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", icon: Users }] : []),
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
 
-  const activeSectionMeta = {
+  const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
-  }[activeTab];
+    users: {
+      title: locale === "ar" ? "إدارة الحسابات" : "Account management",
+      desc: locale === "ar" ? "إدارة أعضاء مساحة العمل وصلاحيات المسؤولين." : "Manage workspace members and administrator access.",
+    },
+  };
+  const activeSectionMeta = sectionMeta[activeTab];
 
   if (authLoading) {
     return (
