@@ -28,18 +28,20 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = React.useState<Locale>("ar");
+  const [localeReady, setLocaleReady] = React.useState(false);
   const [user, setUser] = React.useState<LocalUser | null>(null);
   const [authLoading, setAuthLoading] = React.useState(true);
   const [signingIn, setSigningIn] = React.useState(false);
 
   React.useEffect(() => {
-    try { const saved = window.localStorage.getItem("myshell-locale"); if (saved === "en" || saved === "ar") setLocaleState(saved); } catch {}
+    try { const saved = window.localStorage.getItem("myshell-locale"); if (saved === "en" || saved === "ar") setLocaleState(saved); } catch {} finally { setLocaleReady(true); }
   }, []);
   React.useEffect(() => {
+    if (!localeReady) return;
     document.documentElement.lang = locale;
     document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
     try { window.localStorage.setItem("myshell-locale", locale); } catch {}
-  }, [locale]);
+  }, [locale, localeReady]);
   const refreshUser = React.useCallback(async () => {
     try {
       const response = await authFetch("/v1/auth/me", { cache: "no-store" });
