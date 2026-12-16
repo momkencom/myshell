@@ -132,26 +132,26 @@ describe("AgentWebSocketClient", () => {
     await heartbeat;
     const socket = connectedSocket;
     expect(socket).toBeDefined();
-    socket!.send(JSON.stringify({
-      type: "execute",
-      envelope: {
-        requestId: "req_00000000-0000-4000-8000-000000000001",
-        deviceId: "device-test",
-        expiresAt: new Date(Date.now() + 5_000).toISOString(),
-        payload: {
-          toolName: "files.read",
-          toolGroup: "test",
-          risk: "write",
-          policy: {
-            mode: "full",
-            shellEnabled: true,
-            allowedPaths: ["/"],
-            blockedCommands: [],
-            requireApprovalFor: [],
-          },
+    const envelope = {
+      requestId: "req_00000000-0000-4000-8000-000000000001",
+      deviceId: "device-test",
+      expiresAt: new Date(Date.now() + 5_000).toISOString(),
+      payload: {
+        toolName: "files.list",
+        toolGroup: "files",
+        risk: "read" as const,
+        policy: {
+          mode: "full" as const,
+          shellEnabled: true,
+          allowedPaths: ["/"],
+          blockedCommands: [],
+          requireApprovalFor: [],
         },
+        path: "/tmp",
       },
-    }));
+    };
+    expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(true);
+    socket!.send(JSON.stringify({ type: "execute", envelope }));
 
     await expect(result).resolves.toMatchObject({
       requestId: "req_00000000-0000-4000-8000-000000000001",
