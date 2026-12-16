@@ -22,6 +22,16 @@ export const authRateLimits = sqliteTable("auth_rate_limits", {
   resetAt: integer("reset_at").notNull(),
 });
 
+export const adminAuditEvents = sqliteTable("admin_audit_events", {
+  id: text("id").primaryKey(),
+  actorUid: text("actor_uid").notNull(),
+  targetUid: text("target_uid").notNull(),
+  action: text("action").notNull(),
+  previousRole: text("previous_role").notNull(),
+  newRole: text("new_role").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
 export const authSessions = sqliteTable("auth_sessions", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
