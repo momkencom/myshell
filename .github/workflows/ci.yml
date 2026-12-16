@@ -20,13 +20,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Validate SQLite schema
-        run: pnpm exec drizzle-kit push --config=src/db/drizzle.config.ts
+      - name: Apply versioned SQLite migrations
+        run: pnpm exec tsx -e 'import("./src/db/index.ts").then(() => console.log("SQLite migrations applied"))'
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
-      - name: Verify SQLite tables were created
+      - name: Verify SQLite schema and migration ledger
         run: |
-          node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } console.log("Verified SQLite tables:", names.length);'
+          node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions","audit_events","approval_requests","mcp_tokens","jobs","mcp_tool_groups","device_credentials","oauth_clients","oauth_codes","_myshell_migrations"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } const migrations=db.prepare("SELECT migration_name FROM _myshell_migrations").all(); if(migrations.length!==1 || migrations[0].migration_name!=="0001_initial_schema.sql") throw new Error("Unexpected migration ledger"); console.log("Verified SQLite tables:", names.length, "migrations:", migrations.length);'
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
       - run: pnpm typecheck
