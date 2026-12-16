@@ -140,6 +140,9 @@ jobs:
           member_admin_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-member-admin.json -w '%{http_code}' \
             http://127.0.0.1:3300/v1/admin/users -H "Cookie: myshell_session=$SESSION_COOKIE")"
           test "$member_admin_status" = "403"
+          member_audit_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-member-audit.json -w '%{http_code}' \
+            http://127.0.0.1:3300/v1/admin/audit-events -H "Cookie: myshell_session=$SESSION_COOKIE")"
+          test "$member_audit_status" = "403"
 
           echo "smoke: administrator role changes and self-demotion protection"
           promote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-promote.json -w '%{http_code}' \
