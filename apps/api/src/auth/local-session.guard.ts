@@ -4,13 +4,14 @@ import {
   type ExecutionContext,
   Injectable,
   UnauthorizedException,
+  ForbiddenException,
 } from "@nestjs/common";
 import type { Request } from "express";
 import { resolveLocalSession } from "../../../../src/auth/local-auth.js";
 import { assertSameOrigin } from "./origin.js";
 
 export interface AuthenticatedExpressRequest extends Request {
-  user?: { uid: string; email: string; name?: string | null };
+  user?: { uid: string; email: string; name?: string | null; isAdmin: boolean };
 }
 
 function readCookie(header: string | undefined, name: string): string | undefined {
@@ -36,7 +37,7 @@ export class LocalSessionGuard implements CanActivate {
     if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(req.method)) assertSameOrigin(req);
     const user = await resolveLocalSession(token);
     if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
-    req.user = { uid: user.uid, email: user.email, name: user.displayName };
+    req.user = { uid: user.uid, email: user.email, name: user.displayName, isAdmin: user.isAdmin };
     return true;
   }
 }
@@ -46,3 +47,14 @@ export const CurrentUid = createParamDecorator((_data: unknown, ctx: ExecutionCo
   if (!req.user?.uid) throw new UnauthorizedException({ error: "unauthorized-missing-user" });
   return req.user.uid;
 });
+
+
+@Injectable()
+export class AdminSessionGuard extends LocalSessionGuard {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    await super.canActivate(context);
+    const req = context.switchToHttp().getRequest<AuthenticatedExpressRequest>();
+    if (!req.user?.isAdmin) throw new ForbiddenException({ error: "admin-required" });
+    return true;
+  }
+}
