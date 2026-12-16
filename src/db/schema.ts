@@ -1,4 +1,5 @@
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -30,7 +31,10 @@ export const adminAuditEvents = sqliteTable("admin_audit_events", {
   previousRole: text("previous_role").notNull(),
   newRole: text("new_role").notNull(),
   createdAt: text("created_at").notNull(),
-});
+}, (table) => [
+  index("idx_admin_audit_events_created_at").on(table.createdAt),
+  index("idx_admin_audit_events_target_uid").on(table.targetUid),
+]);
 
 export const authSessions = sqliteTable("auth_sessions", {
   id: text("id").primaryKey(),
