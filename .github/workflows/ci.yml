@@ -33,6 +33,7 @@ jobs:
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test
+      - run: pnpm test:db
       - name: Validate Compose configuration
         run: docker compose -f compose.yaml config --quiet
         env:
