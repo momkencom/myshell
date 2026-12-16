@@ -31,6 +31,75 @@ interface ExecuteEnvelope {
   payload: AgentWireCommand;
 }
 
+const ALLOWED_AGENT_TOOLS = new Set([
+  "files.list",
+  "files.read",
+  "files.search",
+  "files.write_patch",
+  "files.edit_block",
+  "processes.list",
+  "process.start",
+  "process.output",
+  "process.terminate",
+  "terminal.exec",
+  "browser.navigate",
+  "browser.extract",
+  "browser.screenshot",
+  "browser.click",
+  "browser.type",
+]);
+
+function boundedString(value: unknown, maxLength: number, required = false): value is string | undefined {
+  if (value === undefined) return !required;
+  return typeof value === "string" && value.length <= maxLength && (!required || value.length > 0);
+}
+
+/** Validate the untrusted relay envelope before it reaches the local OS runtime. */
+export function isValidExecuteEnvelope(
+  value: unknown,
+  expectedDeviceId: string,
+  now = Date.now(),
+): value is ExecuteEnvelope {
+  if (typeof value !== "object" || value === null) return false;
+  const envelope = value as Partial<ExecuteEnvelope>;
+  if (
+    typeof envelope.requestId !== "string" ||
+    !/^req_[0-9a-f-]{36}$/i.test(envelope.requestId) ||
+    envelope.deviceId !== expectedDeviceId ||
+    typeof envelope.expiresAt !== "string" ||
+    typeof envelope.payload !== "object" ||
+    envelope.payload === null
+  ) return false;
+
+  const expiry = Date.parse(envelope.expiresAt);
+  if (!Number.isFinite(expiry) || expiry <= now || expiry > now + 5 * 60_000) return false;
+
+  const payload = envelope.payload as Partial<AgentWireCommand>;
+  if (
+    typeof payload.toolName !== "string" ||
+    !ALLOWED_AGENT_TOOLS.has(payload.toolName) ||
+    !boundedString(payload.toolGroup, 64, true) ||
+    !["read", "write", "destructive", "privileged"].includes(payload.risk as string) ||
+    typeof payload.policy !== "object" ||
+    payload.policy === null ||
+    !boundedString(payload.command, 16_384) ||
+    !boundedString(payload.path, 4_096) ||
+    !boundedString(payload.content, 64_000) ||
+    !boundedString(payload.oldText, 64_000) ||
+    !boundedString(payload.newText, 64_000) ||
+    !boundedString(payload.query, 4_096) ||
+    !boundedString(payload.pattern, 4_096) ||
+    !boundedString(payload.processId, 128) ||
+    !boundedString(payload.url, 2_048) ||
+    !boundedString(payload.selector, 2_048) ||
+    !boundedString(payload.text, 16_384) ||
+    !boundedString(payload.sessionId, 128) ||
+    (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean")
+  ) return false;
+
+  return true;
+}
+
 export interface AgentClientOptions {
   url: string;
   deviceId: string;
@@ -192,12 +261,11 @@ export class AgentWebSocketClient {
     } catch {
       return;
     }
-    if (message.type !== "execute" || !message.envelope?.requestId || !message.envelope.payload) {
+    if (message.type !== "execute" || !isValidExecuteEnvelope(message.envelope, this.options.deviceId)) {
       return;
     }
 
-    const { requestId, deviceId, expiresAt, payload } = message.envelope;
-    if (deviceId !== this.options.deviceId || Date.parse(expiresAt) <= Date.now()) return;
+    const { requestId, payload } = message.envelope;
 
     const maxConcurrent = this.options.maxConcurrentExecutions ?? 4;
     if (this.activeExecutions >= maxConcurrent) {
