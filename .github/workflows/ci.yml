@@ -157,6 +157,7 @@ jobs:
             -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
             --data '{"email":"ci-smoke@example.test","password":"replacement-password-123"}')"
           test "$new_password_status" = "201"
+          SESSION_COOKIE="$REPLACEMENT_COOKIE"
 
           echo "smoke: overview empty workspace"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/overview \
