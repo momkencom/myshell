@@ -182,6 +182,56 @@ export async function loginLocalUser(emailInput: string, password: string): Prom
   };
 }
 
+
+export async function changeLocalPassword(input: {
+  userUid: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ sessionToken: string }> {
+  if (input.newPassword.length < 12 || input.newPassword.length > 256) {
+    throw new Error("weak-password");
+  }
+  if (input.currentPassword.length > 256) {
+    throw new Error("invalid-current-password");
+  }
+
+  const rows = await db.select({
+    uid: users.uid,
+    passwordHash: users.passwordHash,
+  }).from(users).where(eq(users.uid, input.userUid)).limit(1);
+  const user = rows[0];
+  if (!user?.passwordHash || !(await verifyPassword(input.currentPassword, user.passwordHash))) {
+    throw new Error("invalid-current-password");
+  }
+
+  const passwordHash = await hashPassword(input.newPassword);
+  const sessionToken = randomBytes(32).toString("base64url");
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+
+  db.transaction((tx) => {
+    const current = tx.select({ uid: users.uid, passwordHash: users.passwordHash })
+      .from(users).where(eq(users.uid, input.userUid)).limit(1).get();
+    // Re-check the password hash in the write transaction to avoid racing
+    // another password change based on a stale read.
+    if (!current || current.passwordHash !== user.passwordHash) {
+      throw new Error("password-changed-concurrently");
+    }
+    tx.update(users).set({ passwordHash }).where(eq(users.uid, input.userUid)).run();
+    tx.delete(authSessions).where(eq(authSessions.userUid, input.userUid)).run();
+    tx.insert(authSessions).values({
+      id: randomBytes(16).toString("hex"),
+      userUid: input.userUid,
+      tokenHash: hashToken(sessionToken),
+      expiresAt,
+      createdAt: nowIso,
+    }).run();
+  }, { behavior: "immediate" });
+
+  return { sessionToken };
+}
+
 export async function resolveLocalSession(sessionToken: string): Promise<LocalAuthUser | null> {
   if (!sessionToken || sessionToken.length > 256) return null;
   const now = new Date().toISOString();
