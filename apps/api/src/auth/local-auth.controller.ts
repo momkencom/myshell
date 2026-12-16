@@ -20,6 +20,7 @@ import {
   registerLocalUser,
   resolveLocalSession,
   revokeLocalSession,
+  changeLocalPassword,
 } from "../../../../src/auth/local-auth.js";
 
 const COOKIE = process.env["SESSION_COOKIE_NAME"] ?? "myshell_session";
@@ -172,6 +173,41 @@ export class LocalAuthController {
       return { user: result.user };
     } catch {
       throw new UnauthorizedException({ error: "invalid-credentials" });
+    }
+  }
+
+  @Post("password/change")
+  async changePassword(
+    @Req() req: Request,
+    @Body() body: { currentPassword?: string; newPassword?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertSameOrigin(req);
+    if (typeof body?.currentPassword !== "string" || typeof body.newPassword !== "string") {
+      throw new BadRequestException({ error: "current-and-new-password-required" });
+    }
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+
+    try {
+      const result = await changeLocalPassword({
+        userUid: user.uid,
+        currentPassword: body.currentPassword,
+        newPassword: body.newPassword,
+      });
+      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      return { ok: true };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "password-change-failed";
+      if (code === "invalid-current-password") {
+        throw new UnauthorizedException({ error: code });
+      }
+      if (code === "weak-password") throw new BadRequestException({ error: code });
+      if (code === "password-changed-concurrently") {
+        throw new ConflictException({ error: code });
+      }
+      throw error;
     }
   }
 
