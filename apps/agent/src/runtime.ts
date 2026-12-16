@@ -56,61 +56,54 @@ interface TrackedProcess {
 
 const trackedProcesses = new Map<string, TrackedProcess>();
 
-function resolveConstrainedOsPath(
+async function resolveConstrainedOsPath(
   candidate: string,
   allowedRoots: string[],
-): { ok: true; resolved: string } | { ok: false; reason: string } {
+): Promise<{ ok: true; resolved: string } | { ok: false; reason: string }> {
   const trimmed = candidate.trim();
-  if (!trimmed || trimmed.includes("\0")) {
+  if (!trimmed || trimmed.includes("\\0")) {
     return { ok: false, reason: "invalid-path" };
   }
-  const resolvedCandidate = path.resolve(trimmed);
-  for (const rawRoot of allowedRoots) {
-    const resolvedRoot = path.resolve(rawRoot);
-    const rootWithSep = resolvedRoot.endsWith(path.sep)
-      ? resolvedRoot
-      : `${resolvedRoot}${path.sep}`;
-    if (resolvedCandidate === resolvedRoot || resolvedCandidate.startsWith(rootWithSep)) {
-      return { ok: true, resolved: resolvedCandidate };
-    }
-  }
-  return { ok: false, reason: "path-outside-allowlist" };
-}
 
-function parseSafeCommandArgs(rawCommand: string): { ok: true; bin: string; args: string[] } | { ok: false; reason: string } {
-  const trimmed = rawCommand.trim();
-  if (!trimmed) return { ok: false, reason: "empty-command" };
-  // Reject shell chaining/metacharacters so commands never require shell: true
-  if (/[|;&`$<>()\n\r]/.test(trimmed)) {
-    return { ok: false, reason: "shell-metacharacters-rejected" };
-  }
-  const tokens: string[] = [];
-  let current = "";
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
+  const absoluteCandidate = path.resolve(trimmed);
+  for (const rawRoot of allowedRoots) {
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await fs.realpath(path.resolve(rawRoot));
+    } catch {
+      continue;
+    }
+
+    // Resolve the deepest existing ancestor before appending any missing
+    // components. This detects symlinked ancestors that escape the allowlist.
+    let cursor = absoluteCandidate;
+    const missing: string[] = [];
+    while (true) {
+      try {
+        const canonicalAncestor = await fs.realpath(cursor);
+        const resolved = path.resolve(canonicalAncestor, ...missing);
+        const relative = path.relative(canonicalRoot, resolved);
+        const insideRoot =
+          relative === "" ||
+          (relative !== ".." &&
+            !relative.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(relative));
+        if (insideRoot) return { ok: true, resolved };
+        break;
+      } catch (error) {
+        const code = typeof error === "object" && error !== null && "code" in error
+          ? error.code
+          : undefined;
+        if (code !== "ENOENT" && code !== "ENOTDIR") break;
+        const parent = path.dirname(cursor);
+        if (parent === cursor) break;
+        missing.unshift(path.basename(cursor));
+        cursor = parent;
       }
-    } else if (ch === "'" || ch === '"') {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = "";
-      }
-    } else {
-      current += ch;
     }
   }
-  if (quote) return { ok: false, reason: "unclosed-quote" };
-  if (current.length > 0) tokens.push(current);
-  const bin = tokens[0];
-  if (!bin) return { ok: false, reason: "empty-command" };
-  return { ok: true, bin, args: tokens.slice(1) };
+
+  return { ok: false, reason: "path-outside-allowlist" };
 }
 
 async function createPreChangeBackup(targetPath: string): Promise<string | null> {
@@ -156,7 +149,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const entries = await fs.readdir(check.resolved, { withFileTypes: true });
         const lines = entries.slice(0, MAX_LIST_ENTRIES).map((entry) => {
@@ -171,7 +164,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const fd = await fs.open(check.resolved, "r");
         try {
@@ -188,7 +181,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const patternLower = (input.pattern ?? "").toLowerCase();
         const queryLower = (input.query ?? "").toLowerCase();
@@ -228,7 +221,7 @@ export async function executeLocalOsOperation(
         if (!input.path || input.content === undefined) {
           return { allowed: false, reason: "path-and-content-required", redactedCount: 0, truncated: false };
         }
-        const check = resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         await fs.mkdir(path.dirname(check.resolved), { recursive: true });
         const backup = await createPreChangeBackup(check.resolved);
@@ -241,7 +234,7 @@ export async function executeLocalOsOperation(
         if (!input.path || input.oldText === undefined || input.newText === undefined) {
           return { allowed: false, reason: "edit-block-args-required", redactedCount: 0, truncated: false };
         }
-        const check = resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const existing = await fs.readFile(check.resolved, "utf8");
         if (!existing.includes(input.oldText)) {
