@@ -37,7 +37,7 @@ export interface LocalAuthUser {
 
 
 export async function getInitialSetupStatus(): Promise<{ needsSetup: boolean }> {
-  const rows = await db.select({ uid: users.uid }).from(users).limit(1);
+  const rows = await db.select({ uid: users.uid }).from(users).where(eq(users.role, "admin")).limit(1);
   return { needsSetup: rows.length === 0 };
 }
 
@@ -64,7 +64,7 @@ export async function createInitialAdmin(input: {
 
   try {
     db.transaction((tx) => {
-      const existing = tx.select({ uid: users.uid }).from(users).limit(1).all();
+      const existing = tx.select({ uid: users.uid }).from(users).where(eq(users.role, "admin")).limit(1).all();
       if (existing.length) throw new Error("setup-already-completed");
       tx.insert(users).values({ uid, email, displayName, passwordHash, role: "admin", createdAt: nowIso }).run();
       tx.insert(authSessions).values({
@@ -114,7 +114,7 @@ export async function registerLocalUser(input: {
 
   try {
     db.transaction((tx) => {
-      const existingUsers = tx.select({ uid: users.uid }).from(users).limit(1).all();
+      const existingUsers = tx.select({ uid: users.uid }).from(users).where(eq(users.role, "admin")).limit(1).all();
       if (!existingUsers.length) throw new Error("setup-required");
       tx.insert(users).values({
         uid,
