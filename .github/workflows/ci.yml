@@ -21,7 +21,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Apply versioned SQLite migrations
-        run: pnpm exec tsx -e 'import("./src/db/index.ts").then(() => console.log("SQLite migrations applied"))'
+        run: pnpm exec tsx src/db/migrate-cli.ts
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
       - name: Verify SQLite schema and migration ledger
