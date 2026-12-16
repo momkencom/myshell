@@ -131,6 +131,33 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-me.json
           node -e 'const d=require("/tmp/myshell-me.json"); if(d.user?.email!=="ci-smoke@example.test" || d.user?.isAdmin!==false) process.exit(1)'
 
+          echo "smoke: change password and revoke existing sessions"
+          change_status="$(curl --connect-timeout 2 --max-time 10 -sS -w '%{http_code}' -D /tmp/myshell-password-change.headers -o /tmp/myshell-password-change.json \
+            -X POST http://127.0.0.1:3300/v1/auth/password/change \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:3300' \
+            -H "Cookie: myshell_session=$SESSION_COOKIE" \
+            --data '{"currentPassword":"correct-horse-battery-staple","newPassword":"replacement-password-123"}')"
+          test "$change_status" = "201"
+          REPLACEMENT_COOKIE="$(awk -F'[=;]' '/^[Ss]et-[Cc]ookie: myshell_session=/{print $2; exit}' /tmp/myshell-password-change.headers)"
+          test -n "$REPLACEMENT_COOKIE"
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
+            -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-old-session.json
+          node -e 'const d=require("/tmp/myshell-old-session.json"); if(d.user!==null) process.exit(1)'
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
+            -H "Cookie: myshell_session=$REPLACEMENT_COOKIE" >/tmp/myshell-new-session.json
+          node -e 'const d=require("/tmp/myshell-new-session.json"); if(d.user?.email!=="ci-smoke@example.test") process.exit(1)'
+          old_password_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-old-password.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3300/v1/auth/login \
+            -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
+            --data '{"email":"ci-smoke@example.test","password":"correct-horse-battery-staple"}')"
+          test "$old_password_status" = "401"
+          new_password_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-new-password.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3300/v1/auth/login \
+            -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
+            --data '{"email":"ci-smoke@example.test","password":"replacement-password-123"}')"
+          test "$new_password_status" = "201"
+
           echo "smoke: overview empty workspace"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/overview \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-overview.json
