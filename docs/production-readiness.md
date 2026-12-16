@@ -39,6 +39,10 @@ The previous PostgreSQL volume is retained for data-preservation purposes. The S
 
 Do not delete, prune, detach, or repurpose the legacy PostgreSQL volume as part of routine deployment.
 
+## Account lifecycle and abuse controls
+
+Local password login and one-time initial administrator setup are implemented, but a complete account lifecycle is not yet present. Before a public Production release, implement and test verified email ownership, password reset/recovery, password change/session revocation, administrator account management, and an MFA policy appropriate to the deployment. The current login/registration throttles are process-local; keep the service single-instance or replace them with a durable/shared limiter before adding replicas. Do not treat process-local throttling as protection against distributed credential attacks.
+
 ## Agent security gates
 
 The Agent WebSocket transport is outbound-only and requires TLS for remote endpoints. It reads credentials through an OS credential-store interface; the current concrete implementation supports Linux Secret Service only. A complete managed Agent release still requires:
