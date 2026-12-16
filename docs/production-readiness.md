@@ -51,7 +51,7 @@ The Agent WebSocket transport is outbound-only and requires TLS for remote endpo
 - durable local policy configuration with validation and fail-closed defaults;
 - graceful service lifecycle, least-privilege service installation, and upgrade/uninstall behavior;
 - a locally verifiable approval proof before any approval-gated operation can execute;
-- symlink-safe filesystem boundary enforcement and adversarial protocol tests.
+- race-safe descriptor-relative filesystem enforcement (canonical real-path checks exist but do not close TOCTOU races) and adversarial protocol tests.
 
 Until those gates are complete, do not advertise or enable remote shell/write/destructive execution. A cloud-provided policy or `approvalGranted` boolean is never authoritative.
 
