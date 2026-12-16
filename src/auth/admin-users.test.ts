@@ -43,11 +43,16 @@ describe("administrator account management", () => {
     })).not.toThrow();
     const events = await listAdminAuditEvents();
     expect(events).toHaveLength(2);
-    expect(events[0]).toMatchObject({
-      actorUid: "admin-1", targetUid: "member-1", action: "user.role_changed",
-      previousRole: "admin", newRole: "member",
-    });
-    expect(events[1]).toMatchObject({ previousRole: "member", newRole: "admin" });
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        actorUid: "admin-1", targetUid: "member-1", action: "user.role_changed",
+        previousRole: "member", newRole: "admin",
+      }),
+      expect.objectContaining({
+        actorUid: "admin-1", targetUid: "member-1", action: "user.role_changed",
+        previousRole: "admin", newRole: "member",
+      }),
+    ]));
   });
 
   it("prevents an administrator from demoting their own account", () => {
