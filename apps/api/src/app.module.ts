@@ -2,6 +2,8 @@ import "reflect-metadata";
 import { Module } from "@nestjs/common";
 import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
+import { AdminUsersController } from "./admin/admin-users.controller.js";
+import { AdminSessionGuard } from "./auth/local-session.guard.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
@@ -26,8 +28,9 @@ import { OAuthController } from "./oauth/oauth.controller.js";
     JobsController,
     OAuthController,
     LocalAuthController,
+    AdminUsersController,
   ],
-  providers: [MyShellStore, LocalSessionGuard, DeviceLivenessService],
+  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],
 })
 export class AppModule {}
