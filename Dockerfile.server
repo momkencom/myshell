@@ -2,15 +2,17 @@ FROM node:24-bookworm-slim
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 COPY . .
 
 RUN corepack enable \
-    && corepack prepare pnpm@10.0.0 --activate \
+    && corepack prepare pnpm@10.32.0 --activate \
     && pnpm install --no-frozen-lockfile --prod=false \
+    && pnpm exec playwright install --with-deps chromium \
     && pnpm --filter @myshell/web build \
-    && chown -R node:node /app
+    && chown -R node:node /app /ms-playwright
 
 USER node
 
