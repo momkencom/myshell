@@ -17,4 +17,6 @@ USER node
 
 EXPOSE 3000
 
-CMD ["sh", "-c", "./node_modules/.bin/drizzle-kit push --config=src/db/drizzle.config.ts && NODE_ENV=production ./node_modules/.bin/tsx server.ts"]
+# SQLite migrations run transactionally from the checked-in migration set
+# when the application opens the database. No schema push at container boot.
+CMD ["sh", "-c", "NODE_ENV=production ./node_modules/.bin/tsx server.ts"]
