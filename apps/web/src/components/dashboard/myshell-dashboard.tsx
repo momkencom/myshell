@@ -37,6 +37,7 @@ import { DevicesSection } from "./devices-section";
 import { McpSection } from "./mcp-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
+import { PasswordChangeDialog } from "./password-change-dialog";
 
 type NavTab = "overview" | "devices" | "audit" | "mcp";
 
@@ -404,6 +405,7 @@ export function MyShellDashboard() {
                 </div>
               </div>
             </div>
+            <PasswordChangeDialog />
             <Button
               type="button"
               variant="ghost"
@@ -443,6 +445,7 @@ export function MyShellDashboard() {
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </button>
+            <PasswordChangeDialog />
             <button
               type="button"
               onClick={() => void signOutUser()}
