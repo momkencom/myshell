@@ -22,6 +22,7 @@ import {
   Sun,
   Terminal,
   Wifi,
+  Users,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTheme } from "next-themes";
@@ -38,8 +39,9 @@ import { McpSection } from "./mcp-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
+import { AdminUsersSection } from "./admin-users-section";
 
-type NavTab = "overview" | "devices" | "audit" | "mcp";
+type NavTab = "overview" | "devices" | "audit" | "mcp" | "users";
 
 export function MyShellDashboard() {
   const { t, locale, toggleLocale } = useLocale();
@@ -117,6 +119,7 @@ export function MyShellDashboard() {
     { id: "devices", label: t.nav.devices, icon: Laptop },
     { id: "audit", label: t.nav.audit, icon: FileCheck2 },
     { id: "mcp", label: t.nav.mcp, icon: Blocks },
+    ...(user.isAdmin ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", icon: Users }] : []),
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -574,6 +577,7 @@ export function MyShellDashboard() {
                     onUpdated={fetchOverview}
                   />
                 )}
+                {activeTab === "users" && user.isAdmin && <AdminUsersSection />}
               </motion.div>
             </AnimatePresence>
           )}
@@ -585,7 +589,7 @@ export function MyShellDashboard() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
       >
-        <div className="grid h-full grid-cols-4 items-center">
+        <div className={`grid h-full ${user.isAdmin ? "grid-cols-5" : "grid-cols-4"} items-center`}>
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
