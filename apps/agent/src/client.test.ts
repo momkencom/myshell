@@ -135,11 +135,11 @@ describe("AgentWebSocketClient", () => {
     socket!.send(JSON.stringify({
       type: "execute",
       envelope: {
-        requestId: "request-test-1",
+        requestId: "req_00000000-0000-4000-8000-000000000001",
         deviceId: "device-test",
         expiresAt: new Date(Date.now() + 5_000).toISOString(),
         payload: {
-          toolName: "test.noop",
+          toolName: "files.read",
           toolGroup: "test",
           risk: "write",
           policy: {
@@ -154,7 +154,7 @@ describe("AgentWebSocketClient", () => {
     }));
 
     await expect(result).resolves.toMatchObject({
-      requestId: "request-test-1",
+      requestId: "req_00000000-0000-4000-8000-000000000001",
       allowed: false,
     });
   });
