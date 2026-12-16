@@ -13,13 +13,19 @@ export interface ManagedUser {
 }
 
 export async function listManagedUsers(): Promise<ManagedUser[]> {
-  return db.select({
+  const rows = await db.select({
     uid: users.uid,
     email: users.email,
     displayName: users.displayName,
     role: users.role,
     createdAt: users.createdAt,
   }).from(users).orderBy(users.createdAt);
+  return rows.map((row) => {
+    if (row.role !== "admin" && row.role !== "member") {
+      throw new Error("unsupported-user-role");
+    }
+    return { ...row, role: row.role };
+  });
 }
 
 export function updateManagedUserRole(input: {
