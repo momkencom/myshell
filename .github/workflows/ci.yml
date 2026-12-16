@@ -231,12 +231,12 @@ jobs:
               -X POST http://127.0.0.1:3300/v1/auth/login \
               -H 'Content-Type: application/json' \
               -H 'Origin: http://127.0.0.1:3300' \
-              --data '{"email":"ci-smoke@example.test","password":"wrong-password"}')"
+              --data '{"email":"ci-rate-limit@example.test","password":"wrong-password"}')"
             test "$code" = "401"
           done
           code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
             -X POST http://127.0.0.1:3300/v1/auth/login \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
-            --data '{"email":"ci-smoke@example.test","password":"wrong-password"}')"
+            --data '{"email":"ci-rate-limit@example.test","password":"wrong-password"}')"
           test "$code" = "429"
