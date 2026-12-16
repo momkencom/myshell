@@ -212,7 +212,7 @@ export const dictionaries = {
       tabGroups: "مجموعات الأدوات",
       tabGateway: "رموز العملاء واختبار /mcp",
       title: "رموز الوصول لعملاء MCP",
-      desc: "يتم تخزين الرموز مشفرة بـ SHA-256 في PostgreSQL. انسخ الرمز الكامل فور إنشائه.",
+      desc: "يتم تخزين الرموز مشفرة بـ SHA-256 في SQLite. انسخ الرمز الكامل فور إنشائه.",
       namePlaceholder: "اسم العميل (مثال: Cursor IDE)",
       onceWarning: "انسخ هذا الرمز الآن — لن يظهر مرة أخرى بعد إغلاق التنبيه:",
       prefix: "البادئة",
@@ -239,7 +239,7 @@ export const dictionaries = {
     },
     jobs: {
       title: "سجل المهام الخلفية",
-      desc: "تتبع العمليات الطويلة ومهام الفحص المسجلة في PostgreSQL.",
+      desc: "تتبع العمليات الطويلة ومهام الفحص المسجلة في SQLite.",
       empty: "لا توجد مهام خلفية مسجلة حالياً.",
     },
     auth: {
@@ -482,7 +482,7 @@ export const dictionaries = {
       tabGroups: "Tool Groups",
       tabGateway: "Client Tokens & /mcp Tester",
       title: "MCP Client Access Tokens",
-      desc: "Tokens are stored as SHA-256 hashes in PostgreSQL. Copy the raw token immediately on creation.",
+      desc: "Tokens are stored as SHA-256 hashes in SQLite. Copy the raw token immediately on creation.",
       namePlaceholder: "Client name (e.g. Cursor IDE)",
       onceWarning: "Copy this token now — it will not be displayed again:",
       prefix: "Prefix",
@@ -509,7 +509,7 @@ export const dictionaries = {
     },
     jobs: {
       title: "Background Jobs",
-      desc: "Tracked long-running and diagnostic operations persisted in PostgreSQL.",
+      desc: "Tracked long-running and diagnostic operations persisted in SQLite.",
       empty: "No background jobs recorded yet.",
     },
     auth: {
