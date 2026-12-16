@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ShieldCheck, UserRound } from "lucide-react";
+import { CalendarClock, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -14,10 +14,22 @@ type ManagedUser = {
   createdAt: string;
 };
 
+type AdminAuditEvent = {
+  id: string;
+  actorUid: string;
+  targetUid: string;
+  action: "user.role_changed";
+  previousRole: "admin" | "member";
+  newRole: "admin" | "member";
+  createdAt: string;
+};
+
 export function AdminUsersSection() {
   const { user: currentUser } = useAuth();
   const [users, setUsers] = React.useState<ManagedUser[]>([]);
+  const [events, setEvents] = React.useState<AdminAuditEvent[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [auditLoading, setAuditLoading] = React.useState(true);
   const [busyUid, setBusyUid] = React.useState<string | null>(null);
 
   const loadUsers = React.useCallback(async () => {
@@ -36,7 +48,27 @@ export function AdminUsersSection() {
     }
   }, []);
 
-  React.useEffect(() => { void loadUsers(); }, [loadUsers]);
+  const loadAuditEvents = React.useCallback(async () => {
+    setAuditLoading(true);
+    try {
+      const response = await authFetch("/v1/admin/audit-events?limit=100", { cache: "no-store" });
+      const data = await response.json() as { events?: AdminAuditEvent[]; error?: string };
+      if (!response.ok || !Array.isArray(data.events)) {
+        throw new Error(data.error ?? "Could not load administrator activity.");
+      }
+      setEvents(data.events);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not load administrator activity.");
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
+  const refresh = React.useCallback(() => {
+    void Promise.all([loadUsers(), loadAuditEvents()]);
+  }, [loadAuditEvents, loadUsers]);
+
+  React.useEffect(() => { refresh(); }, [refresh]);
 
   const changeRole = async (target: ManagedUser) => {
     const nextRole = target.role === "admin" ? "member" : "admin";
@@ -64,7 +96,7 @@ export function AdminUsersSection() {
         throw new Error(messages[data.error ?? ""] ?? "Could not update account role.");
       }
       toast.success(nextRole === "admin" ? "Administrator access granted." : "Administrator access removed.");
-      await loadUsers();
+      await Promise.all([loadUsers(), loadAuditEvents()]);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not update account role.");
     } finally {
@@ -72,14 +104,19 @@ export function AdminUsersSection() {
     }
   };
 
+  const accountLabel = (uid: string) => {
+    const account = users.find((item) => item.uid === uid);
+    return account?.email ?? `Account ${uid.slice(0, 8)}`;
+  };
+
   return (
-    <section className="space-y-4">
+    <section className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold">Accounts</h2>
           <p className="text-sm text-muted-foreground">Manage workspace members and administrator access.</p>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => void loadUsers()} disabled={loading}>
+        <Button type="button" variant="outline" size="sm" onClick={refresh} disabled={loading || auditLoading}>
           Refresh
         </Button>
       </div>
@@ -122,6 +159,40 @@ export function AdminUsersSection() {
         </div>
       )}
       <p className="text-xs text-muted-foreground">Your own administrator role cannot be removed here. The final administrator is always protected.</p>
+
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <CalendarClock className="size-4 text-muted-foreground" />
+          <div>
+            <h3 className="text-sm font-semibold">Administrator activity</h3>
+            <p className="text-xs text-muted-foreground">Recent account-role changes, newest first.</p>
+          </div>
+        </div>
+        {auditLoading ? (
+          <div className="rounded-xl border p-6 text-center text-sm text-muted-foreground">Loading administrator activity…</div>
+        ) : events.length === 0 ? (
+          <div className="rounded-xl border p-6 text-center text-sm text-muted-foreground">No administrator changes recorded yet.</div>
+        ) : (
+          <div className="divide-y rounded-xl border bg-card">
+            {events.map((event) => (
+              <div key={event.id} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 text-sm">
+                  <span className="font-medium">{accountLabel(event.actorUid)}</span>
+                  <span className="text-muted-foreground"> changed </span>
+                  <span className="font-medium">{accountLabel(event.targetUid)}</span>
+                  <span className="text-muted-foreground"> from </span>
+                  <span className="capitalize">{event.previousRole}</span>
+                  <span className="text-muted-foreground"> to </span>
+                  <span className="font-medium capitalize">{event.newRole}</span>
+                </div>
+                <time className="shrink-0 text-xs text-muted-foreground" dateTime={event.createdAt}>
+                  {new Date(event.createdAt).toLocaleString()}
+                </time>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
