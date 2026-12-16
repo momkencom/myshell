@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
-import { AgentWebSocketClient, isValidExecuteEnvelope } from "./client.js";
+import { AgentWebSocketClient, isValidExecuteEnvelope, type AgentWireCommand } from "./client.js";
 
 
 describe("agent envelope validation", () => {
-  const validEnvelope = () => ({
+  const validEnvelope = (): { requestId: string; deviceId: string; expiresAt: string; payload: AgentWireCommand } => ({
     requestId: "req_00000000-0000-4000-8000-000000000000",
     deviceId: "device-test",
     expiresAt: new Date(Date.now() + 30_000).toISOString(),
