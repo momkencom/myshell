@@ -16,6 +16,12 @@ export const users = sqliteTable("users", {
   createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
 });
 
+export const authRateLimits = sqliteTable("auth_rate_limits", {
+  bucketKey: text("bucket_key").primaryKey(),
+  attemptCount: integer("attempt_count").notNull(),
+  resetAt: integer("reset_at").notNull(),
+});
+
 export const authSessions = sqliteTable("auth_sessions", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
