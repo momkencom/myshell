@@ -50,6 +50,10 @@ describe("local SQLite authentication", () => {
     ).run("legacy-user", "legacy@example.com", "Legacy User", null, "member", new Date().toISOString());
 
     expect(await getInitialSetupStatus()).toEqual({ needsSetup: true });
+    await expect(registerLocalUser({
+      email: "premature@example.com",
+      password: "valid-password-123",
+    })).rejects.toThrow("setup-required");
     legacyDb.prepare("DELETE FROM users WHERE uid = ?").run("legacy-user");
     legacyDb.close();
   });
