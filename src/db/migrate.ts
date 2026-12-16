@@ -33,6 +33,11 @@ export function applySqliteMigrations(database: Database.Database, folder: strin
   if (files.length === 0) {
     throw new Error("sqlite-migrations-missing");
   }
+  for (const appliedName of applied.keys()) {
+    if (!files.includes(appliedName)) {
+      throw new Error(`sqlite-applied-migration-file-missing:${appliedName}`);
+    }
+  }
 
   for (const migrationName of files) {
     const sql = readFileSync(join(folder, migrationName), "utf8");
