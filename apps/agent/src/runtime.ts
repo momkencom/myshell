@@ -106,6 +106,42 @@ async function resolveConstrainedOsPath(
   return { ok: false, reason: "path-outside-allowlist" };
 }
 
+function parseSafeCommandArgs(rawCommand: string): { ok: true; bin: string; args: string[] } | { ok: false; reason: string } {
+  const trimmed = rawCommand.trim();
+  if (!trimmed) return { ok: false, reason: "empty-command" };
+  // Reject shell chaining/metacharacters so commands never require shell: true
+  if (/[|;&`$<>()\n\r]/.test(trimmed)) {
+    return { ok: false, reason: "shell-metacharacters-rejected" };
+  }
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (quote) return { ok: false, reason: "unclosed-quote" };
+  if (current.length > 0) tokens.push(current);
+  const bin = tokens[0];
+  if (!bin) return { ok: false, reason: "empty-command" };
+  return { ok: true, bin, args: tokens.slice(1) };
+}
+
 async function createPreChangeBackup(targetPath: string): Promise<string | null> {
   try {
     const stat = await fs.stat(targetPath);
