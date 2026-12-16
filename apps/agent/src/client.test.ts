@@ -55,7 +55,14 @@ describe("AgentWebSocketClient", () => {
     client = new AgentWebSocketClient({
       url: `ws://127.0.0.1:${address.port}/ws/agent`,
       deviceId: "device-test",
-      getToken: async () => "msh_dev_test-token",
+      credentialStore: {
+        getToken: async (deviceId: string) => {
+          expect(deviceId).toBe("device-test");
+          return "msh_dev_test-token";
+        },
+        setToken: async () => undefined,
+        deleteToken: async () => undefined,
+      },
       getPolicy: async () => ({
         mode: "read-only",
         shellEnabled: false,
