@@ -12,7 +12,9 @@
     "build": "npm run build --workspace=apps/web && npm run typecheck",
     "lint": "npm run typecheck",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm test --workspaces --if-present"
+    "test": "npm test --workspaces --if-present",
+    "db:migrate": "tsx src/db/migrate-cli.ts",
+    "db:backup": "tsx scripts/backup-sqlite.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
