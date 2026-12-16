@@ -43,6 +43,17 @@ afterAll(() => {
 });
 
 describe("local SQLite authentication", () => {
+  it("keeps first-admin setup available when legacy member accounts exist", async () => {
+    const legacyDb = new Database(databasePath);
+    legacyDb.prepare(
+      "INSERT INTO users (uid, email, display_name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run("legacy-user", "legacy@example.com", "Legacy User", null, "member", new Date().toISOString());
+
+    expect(await getInitialSetupStatus()).toEqual({ needsSetup: true });
+    legacyDb.prepare("DELETE FROM users WHERE uid = ?").run("legacy-user");
+    legacyDb.close();
+  });
+
   it("blocks public signup until the administrator setup is completed", async () => {
     await expect(registerLocalUser({ email: "early@example.com", password: "valid-password-123" }))
       .rejects.toThrow("setup-required");
