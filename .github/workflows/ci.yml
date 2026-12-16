@@ -150,7 +150,7 @@ jobs:
           self_demote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-self-demote.json -w '%{http_code}' \
             -X PATCH http://127.0.0.1:3300/v1/admin/users/$(node -e 'const d=require("/tmp/myshell-me.json");process.stdout.write(d.user.uid)')/role \
             -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
-            -H "Cookie: myshell_session=$ADMIN_COOKIE" --data '{"role":"member"}')"
+            -H "Cookie: myshell_session=$SESSION_COOKIE" --data '{"role":"member"}')"
           test "$self_demote_status" = "400"
           demote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-demote.json -w '%{http_code}' \
             -X PATCH http://127.0.0.1:3300/v1/admin/users/$(node -e 'const d=require("/tmp/myshell-me.json");process.stdout.write(d.user.uid)')/role \
