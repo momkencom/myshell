@@ -12,3 +12,5 @@
 - Do not persist raw terminal output by default; redact secrets from logs.
 
 Release gates: threat-model review, dependency and secret scanning, SAST, authorization and cross-tenant tests, protocol fuzzing, integration tests and independent penetration testing.
+- Agent filesystem operations resolve the deepest existing path ancestor through the OS realpath API before enforcing the canonical allowlist, preventing ordinary symlink escapes. This is not a complete defense against concurrent filesystem mutation (TOCTOU); production write operations still require race-safe descriptor-relative enforcement or an OS sandbox.
+- Agent WebSocket envelopes are validated against a fixed tool allowlist, device binding, finite bounded expiry, and per-field size limits before dispatch to the local runtime.
