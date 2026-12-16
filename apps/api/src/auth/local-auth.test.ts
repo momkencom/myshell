@@ -36,6 +36,7 @@ const {
   loginLocalUser,
   resolveLocalSession,
   revokeLocalSession,
+  changeLocalPassword,
 } = await import("../../../../src/auth/local-auth.js");
 
 afterAll(() => {
@@ -121,6 +122,41 @@ describe("local SQLite authentication", () => {
 
     await expect(loginLocalUser("duplicate@example.com", "incorrect-password"))
       .rejects.toThrow("invalid-credentials");
+  });
+
+  it("changes password and revokes every previous session", async () => {
+    const first = await registerLocalUser({
+      email: "password-change@example.com",
+      password: "original-password-123",
+    });
+    const second = await loginLocalUser("password-change@example.com", "original-password-123");
+
+    const changed = await changeLocalPassword({
+      userUid: first.user.uid,
+      currentPassword: "original-password-123",
+      newPassword: "replacement-password-456",
+    });
+
+    expect(await resolveLocalSession(first.sessionToken)).toBeNull();
+    expect(await resolveLocalSession(second.sessionToken)).toBeNull();
+    expect(await resolveLocalSession(changed.sessionToken)).toMatchObject({ uid: first.user.uid });
+    await expect(loginLocalUser("password-change@example.com", "original-password-123"))
+      .rejects.toThrow("invalid-credentials");
+    await expect(loginLocalUser("password-change@example.com", "replacement-password-456"))
+      .resolves.toMatchObject({ user: { uid: first.user.uid } });
+  });
+
+  it("rejects password changes with an incorrect current password", async () => {
+    const user = await registerLocalUser({
+      email: "password-denied@example.com",
+      password: "original-password-123",
+    });
+    await expect(changeLocalPassword({
+      userUid: user.user.uid,
+      currentPassword: "incorrect-password",
+      newPassword: "replacement-password-456",
+    })).rejects.toThrow("invalid-current-password");
+    expect(await resolveLocalSession(user.sessionToken)).not.toBeNull();
   });
 
   it("revokes a session and rejects malformed or unknown tokens", async () => {
