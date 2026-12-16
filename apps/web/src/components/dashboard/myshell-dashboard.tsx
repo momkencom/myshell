@@ -25,6 +25,7 @@ import {
   Users,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import Image from "next/image";
 import { toast } from "sonner";
@@ -49,7 +50,13 @@ export function MyShellDashboard() {
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
 
-  const [activeTab, setActiveTab] = React.useState<NavTab>("overview");
+  const pathname = usePathname();
+  const router = useRouter();
+  const activeTab: NavTab = pathname === "/devices" ? "devices" : pathname === "/audit" ? "audit" : pathname === "/mcp" ? "mcp" : pathname === "/accounts" ? "users" : "overview";
+  const setActiveTab = React.useCallback((tab: NavTab) => {
+    const routes: Record<NavTab, string> = { overview: "/", devices: "/devices", audit: "/audit", mcp: "/mcp", users: "/accounts" };
+    router.push(routes[tab]);
+  }, [router]);
   const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
