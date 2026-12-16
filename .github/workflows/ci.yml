@@ -165,6 +165,11 @@ jobs:
             --data '{"code":"MSH-0000-INVALIDCODE"}')"
           test "$code" = "429"
 
+          echo "smoke: create and verify a consistent SQLite backup"
+          docker exec myshell-ci ./node_modules/.bin/tsx scripts/backup-sqlite.ts /app/data/ci-backup.sqlite
+          docker exec -e SQLITE_PATH=/app/data/ci-backup.sqlite myshell-ci ./node_modules/.bin/tsx src/db/migrate-cli.ts
+          docker exec -e SQLITE_PATH=/app/data/ci-backup.sqlite myshell-ci node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const row=db.prepare("SELECT COUNT(*) AS count FROM users WHERE email = ?").get("ci-admin@example.test"); if(row.count!==1) process.exit(1); const check=db.pragma("integrity_check"); if(check[0].integrity_check!=="ok") process.exit(1); db.close(); console.log("Backup restore verification passed")'
+
           echo "smoke: restart container"
           docker restart --time 5 myshell-ci >/dev/null
           restarted=0
