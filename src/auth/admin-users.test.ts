@@ -18,6 +18,15 @@ setup.exec(`
     role TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL
   );
+  CREATE TABLE admin_audit_events (
+    id TEXT PRIMARY KEY,
+    actor_uid TEXT NOT NULL,
+    target_uid TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action = 'user.role_changed'),
+    previous_role TEXT NOT NULL CHECK (previous_role IN ('admin', 'member')),
+    new_role TEXT NOT NULL CHECK (new_role IN ('admin', 'member')),
+    created_at TEXT NOT NULL
+  );
   INSERT INTO users (uid, email, role, created_at) VALUES
     ('admin-1', 'admin1@example.test', 'admin', '2026-01-01'),
     ('admin-2', 'admin2@example.test', 'admin', '2026-01-02'),
