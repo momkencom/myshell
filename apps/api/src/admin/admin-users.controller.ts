@@ -5,21 +5,36 @@ import {
   Get,
   Param,
   Patch,
+  Query,
   UseGuards,
 } from "@nestjs/common";
-import { updateManagedUserRole, listManagedUsers, type ManagedUserRole } from "../../../../src/auth/admin-users.js";
+import {
+  listAdminAuditEvents,
+  updateManagedUserRole,
+  listManagedUsers,
+  type ManagedUserRole,
+} from "../../../../src/auth/admin-users.js";
 import { AdminSessionGuard } from "../auth/local-session.guard.js";
 import { CurrentUid } from "../auth/local-session.guard.js";
 
-@Controller("v1/admin/users")
+@Controller("v1/admin")
 @UseGuards(AdminSessionGuard)
 export class AdminUsersController {
-  @Get()
+  @Get("users")
   async listUsers() {
     return { users: await listManagedUsers() };
   }
 
-  @Patch(":uid/role")
+  @Get("audit-events")
+  async listAuditEvents(@Query("limit") rawLimit?: string) {
+    if (rawLimit !== undefined && (!/^\d{1,3}$/.test(rawLimit) || Number(rawLimit) < 1)) {
+      throw new BadRequestException({ error: "invalid-limit" });
+    }
+    const limit = rawLimit === undefined ? 100 : Number(rawLimit);
+    return { events: await listAdminAuditEvents(limit) };
+  }
+
+  @Patch("users/:uid/role")
   updateUserRole(
     @CurrentUid() actorUid: string,
     @Param("uid") targetUid: string,
