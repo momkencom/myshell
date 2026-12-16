@@ -23,6 +23,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level high
       - name: Apply versioned SQLite migrations
         run: pnpm exec tsx src/db/migrate-cli.ts
         env:
