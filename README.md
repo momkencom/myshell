@@ -18,6 +18,10 @@ MyShell is a cloud-hosted control plane for user-owned Linux, Windows and macOS 
 - `packages/platform-adapters` — OS adapters
 - `docs` — architecture and security decisions
 
+## Account security
+
+Users can change their password from the key icon in the dashboard account area. The change endpoint verifies the current password, requires a new password of at least 12 characters, revokes all previous sessions for that account, and issues a replacement session cookie. Password reset by email and MFA are not yet available; this branch is not a production authentication release.
+
 ## Development
 Requirements: Node.js 24+ and pnpm 10+.
 
