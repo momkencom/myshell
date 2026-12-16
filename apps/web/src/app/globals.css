@@ -32,15 +32,15 @@
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.985 0.002 247);
+  --radius: 0.75rem;
+  --background: oklch(0.978 0.006 250);
   --foreground: oklch(0.145 0.02 256);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0.02 256);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0.02 256);
-  --primary: oklch(0.205 0.042 258);
-  --primary-foreground: oklch(0.985 0.002 247);
+  --primary: oklch(0.52 0.18 255);
+  --primary-foreground: oklch(0.99 0.003 250);
   --secondary: oklch(0.96 0.005 247);
   --secondary-foreground: oklch(0.205 0.042 258);
   --muted: oklch(0.96 0.005 247);
@@ -51,7 +51,7 @@
   --destructive-foreground: oklch(0.985 0 0);
   --border: oklch(0.91 0.006 247);
   --input: oklch(0.91 0.006 247);
-  --ring: oklch(0.45 0.14 252);
+  --ring: oklch(0.58 0.16 252);
 }
 
 .dark {
@@ -61,8 +61,8 @@
   --card-foreground: oklch(0.97 0.004 247);
   --popover: oklch(0.17 0.02 258);
   --popover-foreground: oklch(0.97 0.004 247);
-  --primary: oklch(0.96 0.006 247);
-  --primary-foreground: oklch(0.145 0.02 256);
+  --primary: oklch(0.72 0.14 252);
+  --primary-foreground: oklch(0.16 0.025 256);
   --secondary: oklch(0.22 0.022 258);
   --secondary-foreground: oklch(0.97 0.004 247);
   --muted: oklch(0.22 0.022 258);
@@ -73,7 +73,7 @@
   --destructive-foreground: oklch(0.985 0 0);
   --border: oklch(0.26 0.02 258);
   --input: oklch(0.26 0.02 258);
-  --ring: oklch(0.65 0.14 252);
+  --ring: oklch(0.72 0.14 252);
 }
 
 @layer base {
@@ -82,6 +82,23 @@
   }
   body {
     @apply bg-background text-foreground antialiased selection:bg-primary/15;
+  }
+  button, a, input, select, textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: padding-box;
   }
 }
 
