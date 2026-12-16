@@ -31,7 +31,7 @@ jobs:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
       - name: Verify SQLite schema and migration ledger
         run: |
-          node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions","audit_events","approval_requests","mcp_tokens","jobs","mcp_tool_groups","device_credentials","oauth_clients","oauth_codes","auth_rate_limits","_myshell_migrations"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } const migrations=db.prepare("SELECT migration_name FROM _myshell_migrations").all(); if(migrations.length!==2 || migrations[0].migration_name!=="0001_initial_schema.sql" || migrations[1].migration_name!=="0002_auth_rate_limits.sql") throw new Error("Unexpected migration ledger"); console.log("Verified SQLite tables:", names.length, "migrations:", migrations.length);'
+          node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions","audit_events","approval_requests","mcp_tokens","jobs","mcp_tool_groups","device_credentials","oauth_clients","oauth_codes","auth_rate_limits","admin_audit_events","_myshell_migrations"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } const migrations=db.prepare("SELECT migration_name FROM _myshell_migrations").all(); if(migrations.length!==3 || migrations[0].migration_name!=="0001_initial_schema.sql" || migrations[1].migration_name!=="0002_auth_rate_limits.sql" || migrations[2].migration_name!=="0003_admin_audit_events.sql") throw new Error("Unexpected migration ledger"); console.log("Verified SQLite tables:", names.length, "migrations:", migrations.length);'
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
       - run: pnpm typecheck
@@ -157,6 +157,10 @@ jobs:
             -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
             -H "Cookie: myshell_session=$ADMIN_COOKIE" --data '{"role":"member"}')"
           test "$demote_status" = "200"
+          echo "smoke: administrator role changes are durably audited"
+          curl --connect-timeout 2 --max-time 5 -fsS "http://127.0.0.1:3300/v1/admin/audit-events?limit=10" \
+            -H "Cookie: myshell_session=$ADMIN_COOKIE" >/tmp/myshell-admin-audit.json
+          node -e 'const d=require("/tmp/myshell-admin-audit.json"); if(d.events?.length!==2 || d.events.some(e=>e.action!=="user.role_changed" || e.actorUid!==require("/tmp/myshell-admin-me.json").user.uid)) process.exit(1)'
 
           echo "smoke: change password and revoke existing sessions"
           change_status="$(curl --connect-timeout 2 --max-time 10 -sS -w '%{http_code}' -D /tmp/myshell-password-change.headers -o /tmp/myshell-password-change.json \
