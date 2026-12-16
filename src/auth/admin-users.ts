@@ -1,6 +1,7 @@
-import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { desc, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { users } from "../db/schema.js";
+import { adminAuditEvents, users } from "../db/schema.js";
 
 export type ManagedUserRole = "admin" | "member";
 
@@ -9,6 +10,16 @@ export interface ManagedUser {
   email: string;
   displayName: string | null;
   role: ManagedUserRole;
+  createdAt: string;
+}
+
+export interface AdminAuditEvent {
+  id: string;
+  actorUid: string;
+  targetUid: string;
+  action: "user.role_changed";
+  previousRole: ManagedUserRole;
+  newRole: ManagedUserRole;
   createdAt: string;
 }
 
@@ -28,6 +39,29 @@ export async function listManagedUsers(): Promise<ManagedUser[]> {
   });
 }
 
+export async function listAdminAuditEvents(limit = 100): Promise<AdminAuditEvent[]> {
+  const safeLimit = Math.max(1, Math.min(250, Math.floor(limit)));
+  const rows = await db.select({
+    id: adminAuditEvents.id,
+    actorUid: adminAuditEvents.actorUid,
+    targetUid: adminAuditEvents.targetUid,
+    action: adminAuditEvents.action,
+    previousRole: adminAuditEvents.previousRole,
+    newRole: adminAuditEvents.newRole,
+    createdAt: adminAuditEvents.createdAt,
+  }).from(adminAuditEvents)
+    .orderBy(desc(adminAuditEvents.createdAt))
+    .limit(safeLimit);
+  return rows.map((row) => {
+    if ((row.previousRole !== "admin" && row.previousRole !== "member")
+      || (row.newRole !== "admin" && row.newRole !== "member")
+      || row.action !== "user.role_changed") {
+      throw new Error("unsupported-admin-audit-event");
+    }
+    return { ...row, action: "user.role_changed", previousRole: row.previousRole, newRole: row.newRole };
+  });
+}
+
 export function updateManagedUserRole(input: {
   actorUid: string;
   targetUid: string;
@@ -41,6 +75,9 @@ export function updateManagedUserRole(input: {
     const target = tx.select({ role: users.role })
       .from(users).where(eq(users.uid, input.targetUid)).limit(1).get();
     if (!target) throw new Error("user-not-found");
+    if (target.role !== "admin" && target.role !== "member") {
+      throw new Error("unsupported-user-role");
+    }
     if (target.role === input.role) return;
 
     if (target.role === "admin" && input.role === "member") {
@@ -48,6 +85,16 @@ export function updateManagedUserRole(input: {
       if (admins.length <= 1) throw new Error("last-admin-required");
     }
 
+    const createdAt = new Date().toISOString();
     tx.update(users).set({ role: input.role }).where(eq(users.uid, input.targetUid)).run();
+    tx.insert(adminAuditEvents).values({
+      id: randomUUID(),
+      actorUid: input.actorUid,
+      targetUid: input.targetUid,
+      action: "user.role_changed",
+      previousRole: target.role,
+      newRole: input.role,
+      createdAt,
+    }).run();
   }, { behavior: "immediate" });
 }
