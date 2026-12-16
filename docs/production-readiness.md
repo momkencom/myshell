@@ -41,7 +41,7 @@ Do not delete, prune, detach, or repurpose the legacy PostgreSQL volume as part 
 
 ## Account lifecycle and abuse controls
 
-Local password login and one-time initial administrator setup are implemented, but a complete account lifecycle is not yet present. Before a public Production release, implement and test verified email ownership, password reset/recovery, password change/session revocation, administrator account management, and an MFA policy appropriate to the deployment. The current login/registration throttles are process-local; keep the service single-instance or replace them with a durable/shared limiter before adding replicas. Do not treat process-local throttling as protection against distributed credential attacks.
+Local password login, one-time initial administrator setup, and authenticated password change are implemented. Password change verifies the current password, rotates the password hash, revokes every existing session, and issues one replacement session. A complete account lifecycle is not yet present. Before a public Production release, implement and test verified email ownership, secure password reset/recovery, administrator account management, and an MFA policy appropriate to the deployment. The current login/registration throttles are process-local; keep the service single-instance or replace them with a durable/shared limiter before adding replicas. Do not treat process-local throttling as protection against distributed credential attacks.
 
 ## Agent security gates
 
