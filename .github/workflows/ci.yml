@@ -102,6 +102,11 @@ jobs:
             -H "Cookie: myshell_session=$ADMIN_COOKIE" >/tmp/myshell-admin-me.json
           node -e 'const d=require("/tmp/myshell-admin-me.json"); if(d.user?.email!=="ci-admin@example.test" || d.user?.isAdmin!==true) process.exit(1)'
 
+          echo "smoke: administrator can list accounts without credential fields"
+          curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/admin/users \
+            -H "Cookie: myshell_session=$ADMIN_COOKIE" >/tmp/myshell-admin-users.json
+          node -e 'const d=require("/tmp/myshell-admin-users.json"); if(d.users?.length!==1 || d.users[0].role!=="admin" || "passwordHash" in d.users[0]) process.exit(1)'
+
           echo "smoke: reject duplicate administrator setup"
           duplicate_setup_status="$(curl --connect-timeout 2 --max-time 5 -sS -w '%{http_code}' -o /tmp/myshell-duplicate-setup.json \
             -X POST http://127.0.0.1:3300/v1/auth/setup \
@@ -130,6 +135,28 @@ jobs:
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-me.json
           node -e 'const d=require("/tmp/myshell-me.json"); if(d.user?.email!=="ci-smoke@example.test" || d.user?.isAdmin!==false) process.exit(1)'
+
+          echo "smoke: member cannot access administrator endpoints"
+          member_admin_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-member-admin.json -w '%{http_code}' \
+            http://127.0.0.1:3300/v1/admin/users -H "Cookie: myshell_session=$SESSION_COOKIE")"
+          test "$member_admin_status" = "403"
+
+          echo "smoke: administrator role changes and self-demotion protection"
+          promote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-promote.json -w '%{http_code}' \
+            -X PATCH http://127.0.0.1:3300/v1/admin/users/$(node -e 'const d=require("/tmp/myshell-me.json");process.stdout.write(d.user.uid)')/role \
+            -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
+            -H "Cookie: myshell_session=$ADMIN_COOKIE" --data '{"role":"admin"}')"
+          test "$promote_status" = "200"
+          self_demote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-self-demote.json -w '%{http_code}' \
+            -X PATCH http://127.0.0.1:3300/v1/admin/users/$(node -e 'const d=require("/tmp/myshell-me.json");process.stdout.write(d.user.uid)')/role \
+            -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
+            -H "Cookie: myshell_session=$ADMIN_COOKIE" --data '{"role":"member"}')"
+          test "$self_demote_status" = "400"
+          demote_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-demote.json -w '%{http_code}' \
+            -X PATCH http://127.0.0.1:3300/v1/admin/users/$(node -e 'const d=require("/tmp/myshell-me.json");process.stdout.write(d.user.uid)')/role \
+            -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:3300' \
+            -H "Cookie: myshell_session=$ADMIN_COOKIE" --data '{"role":"member"}')"
+          test "$demote_status" = "200"
 
           echo "smoke: change password and revoke existing sessions"
           change_status="$(curl --connect-timeout 2 --max-time 10 -sS -w '%{http_code}' -D /tmp/myshell-password-change.headers -o /tmp/myshell-password-change.json \
