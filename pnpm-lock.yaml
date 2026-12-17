@@ -147,18 +147,9 @@ importers:
 
   apps/mcp:
     dependencies:
-      '@modelcontextprotocol/server':
-        specifier: 2.5.0
-        version: 2.5.0
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/contracts
-      jose:
-        specifier: 6.3.1
-        version: 6.3.1
-      zod:
-        specifier: ^4.1.12
-        version: 4.6.7
 
   apps/web:
     dependencies:
