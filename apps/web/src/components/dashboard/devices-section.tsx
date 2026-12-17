@@ -75,9 +75,9 @@ export function DevicesSection({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           {/* Status filter segmented control */}
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "online", "offline", "revoked"] as const).map((s) => (
               <button
                 key={s}
@@ -95,7 +95,7 @@ export function DevicesSection({
           </div>
 
           {/* Platform filter segmented control */}
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "linux", "darwin", "windows"] as const).map((p) => (
               <button
                 key={p}
@@ -113,7 +113,7 @@ export function DevicesSection({
           </div>
 
           {/* Mode filter segmented control */}
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "read-only", "restricted", "full"] as const).map((m) => (
               <button
                 key={m}

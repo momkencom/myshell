@@ -153,12 +153,14 @@ export function MyShellDashboard() {
     setInspectorOpen(true);
   };
 
-  const navItems: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
-    { id: "devices", label: t.nav.devices, icon: Laptop },
-    { id: "audit", label: t.nav.audit, icon: FileCheck2 },
-    { id: "mcp", label: t.nav.mcp, icon: Blocks },
-    ...(user?.isAdmin ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", icon: Users }] : []),
+  const navItems: { id: NavTab; label: string; mobileLabel: string; icon: typeof LayoutDashboard }[] = [
+    { id: "overview", label: t.nav.overview, mobileLabel: t.navMobile.overview, icon: LayoutDashboard },
+    { id: "devices", label: t.nav.devices, mobileLabel: t.navMobile.devices, icon: Laptop },
+    { id: "audit", label: t.nav.audit, mobileLabel: t.navMobile.audit, icon: FileCheck2 },
+    { id: "mcp", label: t.nav.mcp, mobileLabel: t.navMobile.mcp, icon: Blocks },
+    ...(user?.isAdmin
+      ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", mobileLabel: t.navMobile.users, icon: Users }]
+      : []),
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -215,7 +217,7 @@ export function MyShellDashboard() {
     ];
 
     return (
-      <div className="min-h-screen bg-background text-foreground flex flex-col">
+      <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col">
         <header className="flex h-14 items-center justify-between border-b bg-card/60 px-4 lg:px-10">
           <div className="flex items-center gap-2.5">
             <Shield className="size-5 text-primary" aria-hidden="true" />
@@ -395,7 +397,7 @@ export function MyShellDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col lg:flex-row">
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
       {/* Desktop Sidebar (256px logical-start) */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
         <div className="flex h-14 items-center gap-2.5 px-5 border-b">
@@ -514,17 +516,17 @@ export function MyShellDashboard() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Mobile Top App Bar (56px sticky) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b bg-background/90 px-4 backdrop-blur-md lg:hidden">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/90 px-3 sm:px-4 backdrop-blur-md lg:hidden">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             <button
               type="button"
               onClick={toggleLocale}
-              className="min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center text-xs font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
+              className="min-h-[44px] min-w-[40px] px-1.5 sm:px-2 flex items-center justify-center text-xs font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
             >
               {t.actions.switchLanguage}
             </button>
@@ -532,7 +534,7 @@ export function MyShellDashboard() {
               type="button"
               onClick={() => setTheme(isDark ? "light" : "dark")}
               aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[44px] min-w-[40px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </button>
@@ -541,7 +543,7 @@ export function MyShellDashboard() {
               type="button"
               onClick={() => void signOutUser()}
               aria-label={t.auth.signOut}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[44px] min-w-[40px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
             >
               <LogOut className="size-4" />
             </button>
@@ -549,7 +551,7 @@ export function MyShellDashboard() {
               type="button"
               size="sm"
               onClick={() => setPairingOpen(true)}
-              className="min-h-[40px] px-3 whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-2.5 sm:px-3 ms-0.5 whitespace-nowrap shrink-0"
             >
               <Plus className="size-4" aria-hidden="true" />
               <span>{t.actions.pairDevice}</span>
@@ -702,8 +704,8 @@ export function MyShellDashboard() {
                     </span>
                   )}
                 </span>
-                <span className="text-[11px] leading-none truncate max-w-full whitespace-nowrap">
-                  {item.label}
+                <span className="text-[11px] leading-tight whitespace-nowrap">
+                  {item.mobileLabel}
                 </span>
               </button>
             );

@@ -439,9 +439,9 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
               ).map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-lg border bg-muted/30 p-3 flex flex-col justify-between gap-2"
+                  className="min-w-0 rounded-lg border bg-muted/30 p-3 flex flex-col justify-between gap-2"
                 >
-                  <div className="space-y-1">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-medium text-muted-foreground">
                         {item.label}
@@ -472,14 +472,14 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* MCP Client Tokens */}
-            <Card className="lg:col-span-6 gap-4 py-5 shadow-none">
+            <Card className="lg:col-span-6 min-w-0 gap-4 py-5 shadow-none">
               <CardHeader className="px-5 pb-0">
                 <CardTitle className="text-base font-semibold">{t.tokens.title}</CardTitle>
                 <p className="text-xs text-muted-foreground">{t.tokens.desc}</p>
               </CardHeader>
               <CardContent className="px-5 space-y-4">
                 <form onSubmit={handleIssueToken} className="space-y-3">
-                  <div className="flex gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <Input
                       value={tokenName}
                       onChange={(e) => setTokenName(e.target.value)}
@@ -526,8 +526,8 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                     <div className="text-xs font-medium text-amber-900 dark:text-amber-200">
                       {t.tokens.onceWarning}
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <code dir="ltr" className="font-mono text-xs break-all">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <code dir="ltr" className="min-w-0 font-mono text-xs break-all">
                         {issuedRawToken}
                       </code>
                       <Button
@@ -582,7 +582,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
             </Card>
 
             {/* Live Streamable HTTP /mcp Tester */}
-            <Card className="lg:col-span-6 gap-4 py-5 shadow-none">
+            <Card className="lg:col-span-6 min-w-0 gap-4 py-5 shadow-none">
               <CardHeader className="px-5 pb-0">
                 <CardTitle className="text-base font-semibold">{t.tokens.testerTitle}</CardTitle>
                 <p className="text-xs text-muted-foreground">{t.tokens.testerDesc}</p>
@@ -796,7 +796,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                 {mcpResponse && showRawJson && (
                   <pre
                     dir="ltr"
-                    className="max-h-60 overflow-auto rounded-lg border bg-muted/40 p-3 text-[11px] font-mono leading-relaxed"
+                    className="max-h-60 overflow-auto rounded-lg border bg-muted/40 p-3 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-all"
                   >
                     {mcpResponse}
                   </pre>

@@ -221,8 +221,8 @@ export function DeviceInspectorSheet({
         side={sheetSide}
         className={
           isMobile
-            ? "max-h-[88vh] rounded-t-2xl overflow-y-auto px-4 pb-6 pt-2"
-            : "w-full sm:max-w-lg overflow-y-auto px-6 py-6"
+            ? "max-h-[88vh] rounded-t-2xl overflow-y-auto overflow-x-hidden px-4 pb-6 pt-2"
+            : "w-full sm:max-w-lg overflow-y-auto overflow-x-hidden px-6 py-6"
         }
       >
         {isMobile && (
@@ -232,9 +232,9 @@ export function DeviceInspectorSheet({
           />
         )}
 
-        <SheetHeader className="p-0 pb-4 text-start">
-          <div className="flex items-center justify-between gap-2 pe-8">
-            <SheetTitle className="text-lg font-semibold tracking-tight truncate">
+        <SheetHeader className="p-0 pb-4 text-start min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 pe-8 min-w-0">
+            <SheetTitle className="text-lg font-semibold tracking-tight truncate min-w-0">
               {device.name}
             </SheetTitle>
             <SemanticStatus
@@ -260,7 +260,7 @@ export function DeviceInspectorSheet({
               }
             />
           </div>
-          <SheetDescription className="text-xs text-muted-foreground font-mono tabular-nums">
+          <SheetDescription className="text-xs text-muted-foreground font-mono tabular-nums break-words">
             {device.hostname} · {device.platform} · v{device.agentVersion} · {device.region}
           </SheetDescription>
         </SheetHeader>
@@ -272,7 +272,7 @@ export function DeviceInspectorSheet({
           </div>
         )}
 
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {/* Authoritative Policy Form */}
           <div className="space-y-4">
             <div>

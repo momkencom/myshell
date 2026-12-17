@@ -99,10 +99,10 @@ export function OverviewSection({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Managed Fleet summary */}
-        <Card className="lg:col-span-7 gap-3 py-5 shadow-none">
+        <Card className="lg:col-span-7 min-w-0 gap-3 py-5 shadow-none">
           <CardHeader className="px-5 pb-2">
-            <div className="flex items-center justify-between gap-3">
-              <div>
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0">
                 <CardTitle className="text-base font-semibold">{t.sections.fleetTitle}</CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">{t.sections.fleetDesc}</p>
               </div>
@@ -171,11 +171,11 @@ export function OverviewSection({
         </Card>
 
         {/* Pairing Sessions + Recent Decisions */}
-        <div className="lg:col-span-5 space-y-6">
-          <Card className="gap-3 py-5 shadow-none">
+        <div className="lg:col-span-5 min-w-0 space-y-6">
+          <Card className="gap-3 py-5 shadow-none min-w-0">
             <CardHeader className="px-5 pb-2">
-              <div className="flex items-center justify-between gap-3">
-                <div>
+              <div className="flex items-center justify-between gap-3 min-w-0">
+                <div className="min-w-0">
                   <CardTitle className="text-base font-semibold">{t.sections.pairingTitle}</CardTitle>
                   <p className="text-xs text-muted-foreground mt-1">{t.sections.pairingDesc}</p>
                 </div>

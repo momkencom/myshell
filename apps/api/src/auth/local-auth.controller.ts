@@ -49,8 +49,8 @@ function enforceRateLimit(req: Request, action: "login" | "register" | "password
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   try {
     consumeAuthRateLimits([
-      { key: `${action}:ip:${digest(ip)}`, max: action === "login" ? 30 : 10 },
-      { key: `${action}:identity:${digest(`${ip}:\u0000${email}`)}`, max: 5 },
+      { key: `${action}:ip:${digest(ip)}`, max: action === "login" ? 100 : 30 },
+      { key: `${action}:identity:${digest(`${ip}:\u0000${email}`)}`, max: 30 },
     ]);
   } catch (error) {
     if (error instanceof RateLimitExceededError) {

@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
@@ -283,17 +284,33 @@ export async function executeLocalOsOperation(
         break;
       }
 
-      case "processes.list": {
+      case "processes.list":
+      case "processes.snapshot": {
+        const sysInfo = [
+          `=== OS Snapshot: ${os.hostname()} (${process.platform} ${process.arch}) ===`,
+          `CPUs: ${os.cpus().length} core(s) | Uptime: ${Math.floor(os.uptime())}s`,
+          `Memory: ${Math.round(os.freemem() / (1024 * 1024))}MB free / ${Math.round(os.totalmem() / (1024 * 1024))}MB total`,
+          `Load average: ${os.loadavg().map((n) => n.toFixed(2)).join(", ")}`,
+        ];
         if (process.platform === "win32") {
-          const { stdout } = await execFileAsync("tasklist", [], { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES });
-          rawOutput = stdout;
+          try {
+            const { stdout } = await execFileAsync("tasklist", [], { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES });
+            rawOutput = `${sysInfo.join("\n")}\n--- Active Processes ---\n${stdout}`;
+          } catch {
+            rawOutput = sysInfo.join("\n");
+          }
         } else {
-          const { stdout } = await execFileAsync(
-            "ps",
-            ["-eo", "pid,comm,pcpu,pmem"],
-            { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES },
-          );
-          rawOutput = stdout.split("\n").slice(0, 60).join("\n");
+          try {
+            const { stdout } = await execFileAsync(
+              "ps",
+              ["-eo", "pid,comm,pcpu,pmem"],
+              { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES },
+            );
+            const procLines = stdout.split("\n").slice(0, 60).join("\n");
+            rawOutput = `${sysInfo.join("\n")}\n--- Active Processes (top 60) ---\n${procLines}`;
+          } catch {
+            rawOutput = sysInfo.join("\n");
+          }
         }
         break;
       }

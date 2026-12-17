@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  devIndicators: false,
   transpilePackages: ["@myshell/contracts", "@myshell/security"],
   allowedDevOrigins: [
     "**.run.app",

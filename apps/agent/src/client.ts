@@ -38,6 +38,7 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "files.write_patch",
   "files.edit_block",
   "processes.list",
+  "processes.snapshot",
   "process.start",
   "process.output",
   "process.terminate",

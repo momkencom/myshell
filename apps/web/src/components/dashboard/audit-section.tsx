@@ -85,6 +85,10 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
   };
 
   const handleRunDiagnosticJob = async () => {
+    if (!devices || devices.length === 0) {
+      toast.info(t.pairingDialog.title);
+      return;
+    }
     const target = devices.find((d) => d.status === "online") ?? devices[0];
     if (!target) return;
     setRunningDiag(true);
@@ -99,7 +103,13 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
           summary: `Diagnostic snapshot on ${target.name}`,
         }),
       });
-      if (!res.ok) throw new Error("Failed");
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
+        const errKey = data?.error || data?.message;
+        const message = (errKey && (t.reasons as Record<string, string>)[errKey]) || errKey || t.empty.error;
+        toast.error(message);
+        return;
+      }
       await onUpdated();
       toast.success(t.actions.runDiagnosticJob);
     } catch {
@@ -129,7 +139,7 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
     <section className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Owner Approval Queue */}
-        <Card className="lg:col-span-6 gap-3 py-5 shadow-none">
+        <Card className="lg:col-span-6 min-w-0 gap-3 py-5 shadow-none">
           <CardHeader className="px-5 pb-2">
             <CardTitle className="flex items-center gap-2 text-base font-semibold">
               <ShieldAlert className="size-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -206,10 +216,10 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
         </Card>
 
         {/* Background Jobs */}
-        <Card className="lg:col-span-6 gap-3 py-5 shadow-none">
+        <Card className="lg:col-span-6 min-w-0 gap-3 py-5 shadow-none">
           <CardHeader className="px-5 pb-2">
-            <div className="flex items-center justify-between gap-3">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0">
                 <CardTitle className="flex items-center gap-2 text-base font-semibold">
                   <Activity className="size-4 text-primary" aria-hidden="true" />
                   <span>{t.jobs.title}</span>
@@ -321,8 +331,8 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "permitted", "denied"] as const).map((d) => (
               <button
                 key={d}
@@ -339,7 +349,7 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
             ))}
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-lg bg-muted p-1">
+          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "read", "write", "destructive", "privileged"] as const).map((r) => (
               <button
                 key={r}

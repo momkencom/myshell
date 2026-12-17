@@ -65,7 +65,7 @@ export function PasswordChangeDialog() {
         onClick={() => setOpen(true)}
         aria-label="Change password"
         title="Change password"
-        className="size-9 shrink-0 text-muted-foreground hover:text-foreground"
+        className="min-h-[44px] min-w-[40px] lg:size-9 lg:min-h-0 lg:min-w-0 shrink-0 text-muted-foreground hover:text-foreground"
       >
         <KeyRound className="size-4" />
       </Button>
@@ -77,7 +77,7 @@ export function PasswordChangeDialog() {
               Choose a new password. For your security, all other active sessions will be signed out.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={(event) => void submit(event)} className="space-y-3">
+          <form onSubmit={(event) => void submit(event)} className="min-w-0 space-y-3">
             <Input
               type="password"
               autoComplete="current-password"
@@ -86,6 +86,7 @@ export function PasswordChangeDialog() {
               value={currentPassword}
               onChange={(event) => setCurrentPassword(event.target.value)}
               placeholder="Current password"
+              className="min-h-[44px]"
             />
             <Input
               type="password"
@@ -96,6 +97,7 @@ export function PasswordChangeDialog() {
               value={newPassword}
               onChange={(event) => setNewPassword(event.target.value)}
               placeholder="New password (at least 12 characters)"
+              className="min-h-[44px]"
             />
             <Input
               type="password"
@@ -106,12 +108,13 @@ export function PasswordChangeDialog() {
               value={confirmPassword}
               onChange={(event) => setConfirmPassword(event.target.value)}
               placeholder="Confirm new password"
+              className="min-h-[44px]"
             />
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>
+              <Button type="button" variant="outline" className="min-h-[44px]" disabled={saving} onClick={() => setOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={saving || !currentPassword || !newPassword || !confirmPassword}>
+              <Button type="submit" className="min-h-[44px]" disabled={saving || !currentPassword || !newPassword || !confirmPassword}>
                 {saving ? "Saving…" : "Update password"}
               </Button>
             </DialogFooter>
