@@ -69,6 +69,7 @@ export function DeviceInspectorSheet({
   const [revoking, setRevoking] = React.useState(false);
   const [heartbeating, setHeartbeating] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
 
   React.useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 1024);
@@ -88,6 +89,7 @@ export function DeviceInspectorSheet({
     setSimCommand("");
     setSimResult(null);
     setConfirmingRevoke(false);
+    setConfirmingDelete(false);
   }, [device]);
 
   if (!device) return null;
@@ -527,16 +529,37 @@ export function DeviceInspectorSheet({
               </div>
             </div>
           ) : (
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deleting}
-              onClick={handleDeleteDevice}
-              className="w-full min-h-[44px] whitespace-nowrap"
-            >
-              <Trash2 className="size-4" aria-hidden="true" />
-              <span>{t.actions.deleteDevice}</span>
-            </Button>
+            !confirmingDelete ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirmingDelete(true)}
+                className="w-full min-h-[44px] text-destructive hover:text-destructive whitespace-nowrap"
+              >
+                <Trash2 className="size-4" aria-hidden="true" />
+                <span>{t.actions.deleteDevice}</span>
+              </Button>
+            ) : (
+              <div className="flex w-full items-center gap-2">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deleting}
+                  onClick={handleDeleteDevice}
+                  className="flex-1 min-h-[44px] whitespace-nowrap"
+                >
+                  {t.actions.deleteDevice}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="min-h-[44px] whitespace-nowrap"
+                >
+                  {t.actions.cancel}
+                </Button>
+              </div>
+            )
           )}
         </div>
       </SheetContent>
