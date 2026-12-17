@@ -29,6 +29,8 @@ describe("evaluateDevicePolicy", () => {
   it("denies shell when disabled", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", command: "whoami" })).toEqual({ allowed: false, reason: "shell-disabled" }));
   it("denies blocked commands", () => expect(evaluateDevicePolicy({ ...base, mode: "full", shellEnabled: true }, { risk: "destructive", command: "rm -rf /", approvalGranted: true })).toEqual({ allowed: false, reason: "blocked-command" }));
   it("enforces path boundaries", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work-evil/file" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
+  it("allows descendants of the filesystem root when root is explicitly allowlisted", () => expect(evaluateDevicePolicy({ ...base, allowedPaths: ["/"], mode: "full" }, { risk: "read", path: "/var/log/syslog" })).toEqual({ allowed: true, reason: "permitted" }));
+  it("rejects traversal outside an allowlisted directory", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work/../etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
   it("requires approval for sensitive actions", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "write", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "approval-required" }));
   it("permits approved scoped writes", () => expect(evaluateDevicePolicy({ ...base, mode: "restricted" }, { risk: "write", path: "/srv/work/a.txt", approvalGranted: true })).toEqual({ allowed: true, reason: "permitted" }));
 });
