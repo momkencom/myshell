@@ -1,0 +1,47 @@
+name: Coolify Preview Deploy
+
+on:
+  push:
+    branches:
+      - fix/local-policy-ceiling
+    paths:
+      - 'apps/**'
+      - 'packages/**'
+      - 'Dockerfile*'
+      - 'compose.yaml'
+      - 'pnpm-lock.yaml'
+      - 'package.json'
+      - '.github/workflows/coolify-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myshell-coolify-preview
+  cancel-in-progress: true
+
+jobs:
+  deploy-preview:
+    name: Trigger Coolify Preview deployment
+    runs-on: ubuntu-latest
+    environment:
+      name: preview
+    steps:
+      - name: Validate and trigger Coolify webhook
+        env:
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${COOLIFY_WEBHOOK_URL:-}" ]]; then
+            echo "Missing GitHub Actions secret: COOLIFY_WEBHOOK_URL" >&2
+            exit 1
+          fi
+          case "$COOLIFY_WEBHOOK_URL" in
+            https://*) ;;
+            *) echo "Coolify webhook must use HTTPS" >&2; exit 1 ;;
+          esac
+          curl --fail --silent --show-error --max-time 30 \
+            --output /dev/null \
+            "$COOLIFY_WEBHOOK_URL"
