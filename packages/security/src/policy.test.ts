@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { evaluateDevicePolicy, type DevicePolicy } from "./policy.js";
+import { evaluateDevicePolicy, mergeDevicePolicies, type DevicePolicy } from "./policy.js";
 const base: DevicePolicy = { mode: "read-only", shellEnabled: false, allowedPaths: ["/srv/work"], blockedCommands: ["rm", "shutdown"], requireApprovalFor: ["write", "destructive", "privileged"] };
 describe("evaluateDevicePolicy", () => {
+  it("uses the more restrictive mode and requires both policies to enable shell", () => {
+    const local = { ...base, mode: "full" as const, shellEnabled: true };
+    const cloud = { ...base, mode: "read-only" as const, shellEnabled: false };
+    expect(mergeDevicePolicies(local, cloud)).toMatchObject({ mode: "read-only", shellEnabled: false });
+  });
+  it("intersects allowed paths instead of widening either policy", () => {
+    const local = { ...base, allowedPaths: ["/var/log", "/srv/work/private"] };
+    const cloud = { ...base, allowedPaths: ["/var/log/app", "/srv/work"] };
+    expect(mergeDevicePolicies(local, cloud).allowedPaths).toEqual(["/var/log/app", "/srv/work/private"]);
+  });
+  it("denies all paths when the allowlists do not overlap", () => {
+    const local = { ...base, allowedPaths: ["/var/log"] };
+    const cloud = { ...base, allowedPaths: ["/srv/work"] };
+    expect(mergeDevicePolicies(local, cloud).allowedPaths).toEqual([]);
+  });
+  it("unions blocked commands and approval requirements", () => {
+    const local = { ...base, blockedCommands: ["rm"], requireApprovalFor: ["write" as const] };
+    const cloud = { ...base, blockedCommands: ["shutdown"], requireApprovalFor: ["privileged" as const] };
+    const merged = mergeDevicePolicies(local, cloud);
+    expect(merged.blockedCommands).toEqual(["rm", "shutdown"]);
+    expect(merged.requireApprovalFor).toEqual(["write", "privileged"]);
+  });
   it("permits reads by default", () => expect(evaluateDevicePolicy(base, { risk: "read" })).toEqual({ allowed: true, reason: "permitted" }));
   it("denies writes in read-only mode", () => expect(evaluateDevicePolicy(base, { risk: "write" })).toEqual({ allowed: false, reason: "read-only" }));
   it("denies shell when disabled", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", command: "whoami" })).toEqual({ allowed: false, reason: "shell-disabled" }));
