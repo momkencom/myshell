@@ -119,6 +119,23 @@ export function DeviceManagementActions({ device, onUpdated }: DeviceManagementA
             ? "إصدار رمز جديد يبطل الرمز السابق ويفصل الاتصال الحالي. حدّث إعدادات الوكيل بالرمز الجديد ثم أعد تشغيله."
             : "Issuing a new credential invalidates the old one and disconnects the current agent. Update the agent configuration with the new credential, then restart it."}
         </p>
+        {agentToken && (
+          <div className="space-y-2 rounded-lg border border-dashed p-3">
+            <p className="text-xs font-medium">
+              {ar
+                ? "على الجهاز نفسه، شغّل الأمر التالي، ثم الصق الرمز عند الطلب. بعد الحفظ أعد تشغيل خدمة الوكيل."
+                : "On the device itself, run this command and paste the credential when prompted. Restart the agent service after it is saved."}
+            </p>
+            <code dir="ltr" className="block break-all rounded bg-muted p-2 text-xs">
+              npx @myshell/agent --replace-token
+            </code>
+            <p className="text-xs text-muted-foreground">
+              {ar
+                ? "يُحدّث الأمر ملف الاعتماد المحلي بصلاحيات 0600 دون تمرير الرمز في سجل الأوامر أو وسائط العملية."
+                : "This securely updates the local credential file with mode 0600 without exposing the token in shell history or process arguments."}
+            </p>
+          </div>
+        )}
         <Button
           type="button"
           variant="outline"
