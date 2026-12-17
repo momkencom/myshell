@@ -3,18 +3,23 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Inject,
   NotFoundException,
   Param,
   Patch,
+  Post,
   UseGuards,
 } from "@nestjs/common";
 import { and, eq } from "drizzle-orm";
 import { auditEvents, db, devices } from "@myshell/database";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { MyShellStore } from "../store/myshell.store.js";
 
 @Controller("v1/devices")
 @UseGuards(LocalSessionGuard)
 export class DeviceManagementController {
+  constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
   @Patch(":id")
   async renameDevice(
     @CurrentUid() uid: string,
@@ -56,5 +61,17 @@ export class DeviceManagementController {
 
     if (!updated) throw new NotFoundException({ error: "device-not-found", id });
     return { device: updated };
+  }
+
+  @Post(":id/rotate-token")
+  async rotateAgentToken(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+  ) {
+    const agentToken = await this.store.rotateAgentToken(uid, id);
+    if (!agentToken) {
+      throw new NotFoundException({ error: "active-device-not-found", id });
+    }
+    return { agentToken };
   }
 }
