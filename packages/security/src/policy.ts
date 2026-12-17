@@ -25,18 +25,28 @@ const MODE_RESTRICTIVENESS: Record<DevicePolicy["mode"], number> = {
 };
 
 function normalizePolicyPath(value: string): string {
-  const normalized = value
-    .split(String.fromCharCode(92))
-    .join("/")
-    .replace(/\/+/g, "/")
-    .replace(/\/+$/, "");
-  return normalized || "/";
+  const slashed = value.split(String.fromCharCode(92)).join("/");
+  const normalized = slashed.startsWith("/")
+    ? `/${slashed.slice(1).split("/").filter(Boolean).reduce<string[]>((parts, part) => {
+        if (part === ".") return parts;
+        if (part === "..") { parts.pop(); return parts; }
+        parts.push(part);
+        return parts;
+      }, []).join("/")}`
+    : slashed.split("/").filter(Boolean).reduce<string[]>((parts, part) => {
+        if (part === ".") return parts;
+        if (part === "..") { parts.pop(); return parts; }
+        parts.push(part);
+        return parts;
+      }, []).join("/");
+  return normalized || (slashed.startsWith("/") ? "/" : ".");
 }
 
 function pathContains(parent: string, child: string): boolean {
   const p = normalizePolicyPath(parent);
   const c = normalizePolicyPath(child);
-  return c === p || c.startsWith(p === "/" ? "/" : p + "/");
+  if (p === "/") return c.startsWith("/");
+  return c === p || c.startsWith(p + "/");
 }
 
 /**
@@ -68,8 +78,9 @@ export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): D
   };
 }
 function isWithinAllowedPath(candidate: string, allowed: string): boolean {
-  const c = candidate.replace(/\\/g, "/").replace(/\/+$/, "");
-  const a = allowed.replace(/\\/g, "/").replace(/\/+$/, "");
+  const c = normalizePolicyPath(candidate);
+  const a = normalizePolicyPath(allowed);
+  if (a === "/") return c.startsWith("/");
   return c === a || c.startsWith(a + "/");
 }
 
