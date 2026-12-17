@@ -28,7 +28,7 @@ function normalizePolicyPath(value: string): string {
   const normalized = value
     .split(String.fromCharCode(92))
     .join("/")
-    .replace(/\/+?/g, "/")
+    .replace(/\/+/g, "/")
     .replace(/\/+$/, "");
   return normalized || "/";
 }
