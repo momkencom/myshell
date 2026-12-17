@@ -2,9 +2,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import type { CorrelationEnvelope, DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
 import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+import { mergeDevicePolicies } from "@myshell/security";
 
 interface SavedCredentials {
   serverUrl: string;
@@ -90,16 +92,7 @@ async function ensureLocalPolicyFile(configDir: string): Promise<DevicePolicyCon
 
 async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePolicyConfig): Promise<DevicePolicyConfig> {
   const local = await ensureLocalPolicyFile(configDir);
-  return {
-    mode: local.mode ?? cloudPolicy.mode,
-    shellEnabled:
-      (local.mode ?? cloudPolicy.mode) === "read-only"
-        ? false
-        : (local.shellEnabled ?? cloudPolicy.shellEnabled),
-    allowedPaths: Array.isArray(local.allowedPaths) ? local.allowedPaths : cloudPolicy.allowedPaths,
-    blockedCommands: Array.isArray(local.blockedCommands) ? local.blockedCommands : cloudPolicy.blockedCommands,
-    requireApprovalFor: Array.isArray(local.requireApprovalFor) ? local.requireApprovalFor : cloudPolicy.requireApprovalFor,
-  };
+  return mergeDevicePolicies(local, cloudPolicy);
 }
 
 function printHelp(): void {
@@ -116,6 +109,7 @@ Options:
   -s, --server <URL>     MyShell platform server URL (defaults to current origin or http://127.0.0.1:3000)
   -n, --name <NAME>      Custom friendly display name for this device (defaults to system hostname)
   --status               Show existing enrollment credentials and connection details
+  --replace-token        Securely prompt for a rotated token and save it locally
   --reset                Remove saved credentials from ~/.myshell/agent.json to allow re-pairing
   -h, --help             Show this help message
 
@@ -150,6 +144,30 @@ async function main(): Promise<void> {
     creds = JSON.parse(await fs.readFile(credFile, "utf8")) as SavedCredentials;
   } catch {
     creds = null;
+  }
+
+  if (hasFlag("--replace-token", "--replace-token")) {
+    if (!creds) {
+      console.error("[myshell-agent] No existing enrollment found. Enroll this device first.");
+      process.exit(1);
+    }
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const token = (await prompt.question("Paste the new MyShell agent credential: ")).trim();
+      if (!/^msh_dev_[A-Za-z0-9_-]{32,}$/.test(token)) {
+        throw new Error("invalid-agent-credential-format");
+      }
+      const nextCredentials = { ...creds, agentToken: token };
+      const temporaryFile = credFile + ".tmp";
+      await fs.writeFile(temporaryFile, JSON.stringify(nextCredentials, null, 2), { mode: 0o600 });
+      await fs.chmod(temporaryFile, 0o600);
+      await fs.rename(temporaryFile, credFile);
+      await fs.chmod(credFile, 0o600);
+      console.log("[myshell-agent] Updated credential securely in " + credFile + ". Restart the agent service to reconnect.");
+    } finally {
+      prompt.close();
+    }
+    return;
   }
 
   if (hasFlag("--status", "--status")) {

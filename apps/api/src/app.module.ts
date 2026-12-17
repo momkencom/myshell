@@ -6,6 +6,7 @@ import { AdminUsersController } from "./admin/admin-users.controller.js";
 import { AdminSessionGuard } from "./auth/local-session.guard.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
+import { DeviceManagementController } from "./devices/device-management.controller.js";
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
 import { PoliciesController } from "./policies/policies.controller.js";
 import { PairingController } from "./pairing/pairing.controller.js";
@@ -20,6 +21,7 @@ import { OAuthController } from "./oauth/oauth.controller.js";
   controllers: [
     OverviewController,
     DevicesController,
+    DeviceManagementController,
     PoliciesController,
     PairingController,
     AuditController,
