@@ -115,13 +115,13 @@ importers:
   apps/agent:
     dependencies:
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/contracts
       '@myshell/platform-adapters':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/platform-adapters
       '@myshell/security':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/security
       ws:
         specifier: ^8.23.2
@@ -130,19 +130,19 @@ importers:
   apps/api:
     dependencies:
       '@myshell/agent':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../agent
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/contracts
       '@myshell/database':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/database
       '@myshell/relay':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/relay
       '@myshell/security':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/security
 
   apps/mcp:
@@ -154,10 +154,10 @@ importers:
   apps/web:
     dependencies:
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/contracts
       '@myshell/security':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../../packages/security
       next-themes:
         specifier: ^0.4.6
@@ -174,19 +174,19 @@ importers:
   packages/database:
     dependencies:
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../contracts
 
   packages/platform-adapters:
     dependencies:
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../contracts
 
   packages/relay:
     dependencies:
       '@myshell/contracts':
-        specifier: workspace:*
+        specifier: '*'
         version: link:../contracts
 
   packages/security: {}
