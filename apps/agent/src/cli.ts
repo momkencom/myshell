@@ -5,6 +5,7 @@ import path from "node:path";
 import type { CorrelationEnvelope, DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
 import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+import { mergeDevicePolicies } from "@myshell/security";
 
 interface SavedCredentials {
   serverUrl: string;
@@ -90,16 +91,7 @@ async function ensureLocalPolicyFile(configDir: string): Promise<DevicePolicyCon
 
 async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePolicyConfig): Promise<DevicePolicyConfig> {
   const local = await ensureLocalPolicyFile(configDir);
-  return {
-    mode: local.mode ?? cloudPolicy.mode,
-    shellEnabled:
-      (local.mode ?? cloudPolicy.mode) === "read-only"
-        ? false
-        : (local.shellEnabled ?? cloudPolicy.shellEnabled),
-    allowedPaths: Array.isArray(local.allowedPaths) ? local.allowedPaths : cloudPolicy.allowedPaths,
-    blockedCommands: Array.isArray(local.blockedCommands) ? local.blockedCommands : cloudPolicy.blockedCommands,
-    requireApprovalFor: Array.isArray(local.requireApprovalFor) ? local.requireApprovalFor : cloudPolicy.requireApprovalFor,
-  };
+  return mergeDevicePolicies(local, cloudPolicy);
 }
 
 function printHelp(): void {
