@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
-import { Activity, AlertTriangle, CheckCircle2, Play, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Play, ShieldAlert, ShieldCheck, Trash2, Clock3, CalendarDays, Fingerprint, Radio, Server, Users } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -225,7 +225,7 @@ export function DeviceInspectorSheet({
         className={
           isMobile
             ? "max-h-[88vh] rounded-t-2xl overflow-y-auto overflow-x-hidden px-4 pb-6 pt-2"
-            : "w-full sm:max-w-lg overflow-y-auto overflow-x-hidden px-6 py-6"
+            : "w-full sm:max-w-4xl overflow-y-auto overflow-x-hidden px-6 py-6"
         }
       >
         {isMobile && (
@@ -274,6 +274,28 @@ export function DeviceInspectorSheet({
             <span>{t.inspector.revokedBanner}</span>
           </div>
         )}
+
+        <section aria-label="Device overview" className="mb-6 space-y-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Radio className="size-3.5" />{dir === "rtl" ? "الاتصال المباشر" : "Live tunnel"}</div><div className="text-sm font-semibold">{device.liveTunnelConnected ? (dir === "rtl" ? "متصل" : "Connected") : (dir === "rtl" ? "غير متصل" : "Disconnected")}</div></div>
+            <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Users className="size-3.5" />{dir === "rtl" ? "الجلسات النشطة" : "Active sessions"}</div><div className="text-sm font-semibold tabular-nums">{device.activeSessionsCount}</div></div>
+            <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Clock3 className="size-3.5" />{dir === "rtl" ? "آخر نبضة" : "Last heartbeat"}</div><div className="text-sm font-semibold">{new Date(device.lastHeartbeatAt).toLocaleString(dir === "rtl" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" })}</div></div>
+            <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="size-3.5" />{dir === "rtl" ? "تاريخ التسجيل" : "Enrolled"}</div><div className="text-sm font-semibold">{new Date(device.enrolledAt).toLocaleDateString(dir === "rtl" ? "ar" : "en", { dateStyle: "medium" })}</div></div>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border bg-card p-3.5"><div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground"><Fingerprint className="size-3.5" />{dir === "rtl" ? "معرّف الجهاز" : "Device identifier"}</div><code dir="ltr" className="block break-all text-xs">{device.id}</code></div>
+            <div className="rounded-xl border bg-card p-3.5"><div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground"><Server className="size-3.5" />{dir === "rtl" ? "بيئة التشغيل" : "Runtime environment"}</div><div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"><span className="font-medium">{device.platform}</span><span className="text-muted-foreground">{dir === "rtl" ? "إصدار الوكيل" : "Agent version"}: <code dir="ltr">{device.agentVersion}</code></span><span className="text-muted-foreground">{device.region}</span></div></div>
+          </div>
+          <div className="rounded-xl border bg-card p-3.5">
+            <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">{dir === "rtl" ? "ملخص سياسة الجهاز" : "Device policy summary"}</h3><span className="rounded-full border px-2.5 py-1 text-[11px] font-medium">{t.modes[device.policy.mode]}</span></div>
+            <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+              <div><div className="text-muted-foreground">{dir === "rtl" ? "Shell" : "Shell access"}</div><div className="mt-1 font-semibold">{device.policy.shellEnabled ? t.statusLabels.enabled : t.statusLabels.disabled}</div></div>
+              <div><div className="text-muted-foreground">{dir === "rtl" ? "المسارات المسموحة" : "Allowed paths"}</div><div className="mt-1 font-semibold tabular-nums">{device.policy.allowedPaths.length}</div></div>
+              <div><div className="text-muted-foreground">{dir === "rtl" ? "الأوامر المحظورة" : "Blocked commands"}</div><div className="mt-1 font-semibold tabular-nums">{device.policy.blockedCommands.length}</div></div>
+              <div><div className="text-muted-foreground">{dir === "rtl" ? "تتطلب موافقة" : "Approval required"}</div><div className="mt-1 font-semibold tabular-nums">{device.policy.requireApprovalFor.length}</div></div>
+            </div>
+          </div>
+        </section>
 
         <div className="min-w-0 space-y-5">
           {/* Authoritative Policy Form */}
@@ -566,3 +588,4 @@ export function DeviceInspectorSheet({
     </Sheet>
   );
 }
+
