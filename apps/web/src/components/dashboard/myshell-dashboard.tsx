@@ -41,6 +41,7 @@ import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { AdminUsersSection } from "./admin-users-section";
+import { DevicesOverviewSection } from "./devices-overview-section";
 
 type NavTab = "overview" | "devices" | "audit" | "mcp" | "users";
 
@@ -63,6 +64,8 @@ export function MyShellDashboard() {
   const [error, setError] = React.useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
+  const [selectedDeviceRecord, setSelectedDeviceRecord] = React.useState<DeviceRecord | null>(null);
+  const deviceDetailRequest = React.useRef(0);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [pairingOpen, setPairingOpen] = React.useState(false);
   const [avatarFailed, setAvatarFailed] = React.useState(false);
@@ -144,13 +147,26 @@ export function MyShellDashboard() {
   };
 
   const selectedDevice = React.useMemo<DeviceRecord | null>(() => {
-    if (!overview || !selectedDeviceId) return null;
-    return overview.devices.find((d) => d.id === selectedDeviceId) ?? null;
-  }, [overview, selectedDeviceId]);
+    if (!selectedDeviceId) return null;
+    if (selectedDeviceRecord?.id === selectedDeviceId) return selectedDeviceRecord;
+    return overview?.devices.find((d) => d.id === selectedDeviceId) ?? null;
+  }, [overview, selectedDeviceId, selectedDeviceRecord]);
 
-  const handleSelectDevice = (device: DeviceRecord) => {
+  const handleSelectDevice = async (device: DeviceRecord) => {
+    const requestId = ++deviceDetailRequest.current;
     setSelectedDeviceId(device.id);
+    setSelectedDeviceRecord(device);
     setInspectorOpen(true);
+    try {
+      const response = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to load device details");
+      const data = (await response.json()) as { device: DeviceRecord };
+      if (requestId === deviceDetailRequest.current && data.device?.id === device.id) {
+        setSelectedDeviceRecord(data.device);
+      }
+    } catch {
+      // Keep the authenticated overview record available when a detail refresh fails.
+    }
   };
 
   const navItems: { id: NavTab; label: string; mobileLabel: string; icon: typeof LayoutDashboard }[] = [
@@ -644,7 +660,7 @@ export function MyShellDashboard() {
                   />
                 )}
                 {activeTab === "devices" && (
-                  <DevicesSection
+                  <DevicesOverviewSection
                     devices={overview.devices}
                     onSelectDevice={handleSelectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
