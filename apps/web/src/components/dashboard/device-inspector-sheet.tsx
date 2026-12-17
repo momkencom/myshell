@@ -26,6 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/components/providers";
 import { authFetch } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
+import { DeviceManagementActions } from "./device-management-actions";
 
 interface DeviceInspectorSheetProps {
   device: DeviceRecord | null;
@@ -476,6 +477,8 @@ export function DeviceInspectorSheet({
             )}
           </div>
 
+          <Separator />
+          <DeviceManagementActions device={device} onUpdated={onUpdated} />
           <Separator />
           {!isRevoked ? (
             <div className="space-y-2.5">
