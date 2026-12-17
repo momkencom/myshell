@@ -25,7 +25,11 @@ const MODE_RESTRICTIVENESS: Record<DevicePolicy["mode"], number> = {
 };
 
 function normalizePolicyPath(value: string): string {
-  const normalized = value.replace(/\\\\/g, "/").replace(/\\/+/g, "/").replace(/\\/+$/, "");
+  const normalized = value
+    .split(String.fromCharCode(92))
+    .join("/")
+    .replace(/\/+?/g, "/")
+    .replace(/\/+$/, "");
   return normalized || "/";
 }
 
