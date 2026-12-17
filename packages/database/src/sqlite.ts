@@ -20,7 +20,7 @@ import type {
   PairingStatus,
   Platform,
 } from "@myshell/contracts";
-import { db } from "../../../src/db/index.js";
+import { db } from "./connection.js";
 import {
   approvalRequests,
   auditEvents,
@@ -32,8 +32,8 @@ import {
   oauthClients,
   oauthCodes,
   pairingSessions,
-} from "../../../src/db/schema.js";
-import { getOrCreateUser } from "../../../src/db/users.js";
+} from "./schema.js";
+import { getOrCreateUser } from "./users.js";
 
 function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
   return {

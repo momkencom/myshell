@@ -20,6 +20,7 @@ async function bootstrap() {
   const nextHandler = nextApp.getRequestHandler();
 
   await nextApp.prepare();
+  const nextUpgradeHandler = nextApp.getUpgradeHandler();
 
   const apiApp = express();
   apiApp.use(express.urlencoded({ extended: false }));
@@ -55,7 +56,10 @@ async function bootstrap() {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576, perMessageDeflate: false });
 
   server.on("upgrade", async (req, socket, head) => {
-    const pathname = (req.url ?? "/").split("?")[0];
+    const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    if (dev && pathname.startsWith("/_next/")) {
+      return nextUpgradeHandler(req, socket, head);
+    }
     if (pathname !== "/ws/agent") {
       socket.destroy();
       return;

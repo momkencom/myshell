@@ -10,7 +10,9 @@ export function assertSameOrigin(req: Request): void {
     } catch {
       throw new ForbiddenException("invalid-origin");
     }
-    const expected = `${req.protocol}://${req.get("host")}`;
+    const rawHost = req.get("x-forwarded-host") || req.get("host");
+    const host = rawHost?.split(",")[0]?.trim();
+    const expected = `${req.protocol}://${host}`;
     if (parsed.origin !== expected) {
       throw new ForbiddenException("cross-origin-request");
     }

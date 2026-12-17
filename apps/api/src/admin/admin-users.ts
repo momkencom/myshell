@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
-import { db } from "../db/index.js";
-import { adminAuditEvents, users } from "../db/schema.js";
+import { adminAuditEvents, db, users } from "@myshell/database";
 
 export type ManagedUserRole = "admin" | "member";
 

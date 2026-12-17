@@ -16,6 +16,7 @@ interface AuthContextValue {
   signIn: (email?: string, password?: string) => Promise<void>;
   register: (email: string, password: string, displayName?: string) => Promise<void>;
   signOutUser: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 const LocaleContext = React.createContext<LocaleContextValue | null>(null);
 const AuthContext = React.createContext<AuthContextValue | null>(null);
@@ -75,7 +76,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const setLocale = React.useCallback((next: Locale) => setLocaleState(next), []);
   const toggleLocale = React.useCallback(() => setLocaleState(prev => prev === "ar" ? "en" : "ar"), []);
   const localeValue = React.useMemo(() => ({ locale, dir: locale === "ar" ? "rtl" as const : "ltr" as const, t: dictionaries[locale], setLocale, toggleLocale }), [locale, setLocale, toggleLocale]);
-  const authValue = React.useMemo(() => ({ user, authLoading, signingIn, signIn, register, signOutUser }), [user, authLoading, signingIn, signIn, register, signOutUser]);
+  const authValue = React.useMemo(() => ({ user, authLoading, signingIn, signIn, register, signOutUser, refreshUser }), [user, authLoading, signingIn, signIn, register, signOutUser, refreshUser]);
 
   return <ThemeProvider attribute="class" defaultTheme="light" storageKey="theme" enableSystem={false}><LocaleContext.Provider value={localeValue}><AuthContext.Provider value={authValue}><TooltipProvider delayDuration={150}>{children}<Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} /></TooltipProvider></AuthContext.Provider></LocaleContext.Provider></ThemeProvider>;
 }

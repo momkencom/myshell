@@ -17,7 +17,7 @@ import {
 } from "@nestjs/common";
 import type { Platform } from "@myshell/contracts";
 import type { Request } from "express";
-import { resolveLocalSession } from "../../../../src/auth/local-auth.js";
+import { resolveLocalSession } from "../auth/local-auth.js";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 

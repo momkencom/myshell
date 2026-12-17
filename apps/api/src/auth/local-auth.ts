@@ -1,8 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { and, eq, gt, lte } from "drizzle-orm";
-import { db } from "../db/index.js";
-import { authSessions, users } from "../db/schema.js";
+import { and, eq, gt, inArray, lte } from "drizzle-orm";
+import { authSessions, db, DEMO_ACCOUNT_SEEDS, users } from "@myshell/database";
 
 const scrypt = promisify(scryptCallback);
 const KEY_LENGTH = 64;
@@ -35,6 +34,40 @@ export interface LocalAuthUser {
   isAdmin: boolean;
 }
 
+export interface DemoLoginAccountInfo {
+  email: string;
+  displayName: string;
+  role: "admin" | "member";
+  password: string;
+}
+
+export async function getDemoLoginAccounts(): Promise<{
+  enabled: boolean;
+  accounts: DemoLoginAccountInfo[];
+}> {
+  if (process.env["MYSHELL_SEED_DEMO"] === "false") {
+    return { enabled: false, accounts: [] };
+  }
+  const demoEmails = DEMO_ACCOUNT_SEEDS.map((account) => account.email.toLowerCase());
+  const existingRows = await db
+    .select({ email: users.email, displayName: users.displayName, role: users.role })
+    .from(users)
+    .where(inArray(users.email, demoEmails));
+  const existingByEmail = new Map(existingRows.map((row) => [row.email.toLowerCase(), row]));
+
+  const accounts: DemoLoginAccountInfo[] = [];
+  for (const seed of DEMO_ACCOUNT_SEEDS) {
+    const row = existingByEmail.get(seed.email.toLowerCase());
+    if (!row) continue;
+    accounts.push({
+      email: seed.email,
+      displayName: row.displayName ?? seed.displayName,
+      role: row.role === "admin" ? "admin" : "member",
+      password: seed.password,
+    });
+  }
+  return { enabled: accounts.length > 0, accounts };
+}
 
 export async function getInitialSetupStatus(): Promise<{ needsSetup: boolean }> {
   const rows = await db.select({ uid: users.uid }).from(users).where(eq(users.role, "admin")).limit(1);
@@ -182,7 +215,6 @@ export async function loginLocalUser(emailInput: string, password: string): Prom
   };
 }
 
-
 export async function changeLocalPassword(input: {
   userUid: string;
   currentPassword: string;
@@ -213,8 +245,6 @@ export async function changeLocalPassword(input: {
   db.transaction((tx) => {
     const current = tx.select({ uid: users.uid, passwordHash: users.passwordHash })
       .from(users).where(eq(users.uid, input.userUid)).limit(1).get();
-    // Re-check the password hash in the write transaction to avoid racing
-    // another password change based on a stale read.
     if (!current || current.passwordHash !== user.passwordHash) {
       throw new Error("password-changed-concurrently");
     }

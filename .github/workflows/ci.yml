@@ -26,7 +26,7 @@ jobs:
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high
       - name: Apply versioned SQLite migrations
-        run: pnpm exec tsx src/db/migrate-cli.ts
+        run: pnpm exec tsx packages/database/src/migrate-cli.ts
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
       - name: Verify SQLite schema and migration ledger
@@ -60,6 +60,7 @@ jobs:
 
           docker run -d --name myshell-ci -p 127.0.0.1:3300:3000 \
             -e SQLITE_PATH=/app/data/myshell.sqlite \
+            -e MYSHELL_SEED_DEMO=false \
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
           echo "smoke: waiting for health"
@@ -235,7 +236,7 @@ jobs:
 
           echo "smoke: create and verify a consistent SQLite backup"
           docker exec myshell-ci ./node_modules/.bin/tsx scripts/backup-sqlite.ts /app/data/ci-backup.sqlite
-          docker exec -e SQLITE_PATH=/app/data/ci-backup.sqlite myshell-ci ./node_modules/.bin/tsx src/db/migrate-cli.ts
+          docker exec -e SQLITE_PATH=/app/data/ci-backup.sqlite myshell-ci ./node_modules/.bin/tsx packages/database/src/migrate-cli.ts
           docker exec -e SQLITE_PATH=/app/data/ci-backup.sqlite myshell-ci node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const row=db.prepare("SELECT COUNT(*) AS count FROM users WHERE email = ?").get("ci-admin@example.test"); if(row.count!==1) process.exit(1); const check=db.pragma("integrity_check"); if(check[0].integrity_check!=="ok") process.exit(1); db.close(); console.log("Backup restore verification passed")'
 
           echo "smoke: restart container"

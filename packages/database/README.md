@@ -1,22 +1,23 @@
-# Database package
+# Database package (`@myshell/database`)
 
-MyShell uses SQLite with Drizzle ORM and `better-sqlite3`. The authoritative schema and Drizzle configuration live in the repository root:
+MyShell uses SQLite with Drizzle ORM and `better-sqlite3`.
 
-- Schema: `src/db/schema.ts`
-- Connection: `src/db/index.ts`
-- Drizzle config: `src/db/drizzle.config.ts`
+- Schema: `packages/database/src/schema.ts`
+- Connection: `packages/database/src/connection.ts`
+- Migrations: `packages/database/src/migrations/`
+- Drizzle config: `packages/database/drizzle.config.ts`
 - Database file: `SQLITE_PATH` (default `./data/myshell.sqlite`)
 
 ## Local development
 
 ```sh
 pnpm install
-pnpm exec drizzle-kit push --config=src/db/drizzle.config.ts
+pnpm --filter @myshell/database exec drizzle-kit push --config=drizzle.config.ts
 pnpm typecheck
 pnpm test
 ```
 
-The unified server applies the current Drizzle schema on startup. Back up the SQLite database and its WAL state before changing schema or deploying a new version. Docker Compose persists the database in the `myshell_sqlite_data` named volume.
+The server applies checked-in SQL migrations transactionally on startup. Back up the SQLite database and its WAL state before changing schema or deploying a new version. Docker Compose persists the database in the `myshell_sqlite_data` named volume.
 
 ## Security invariants
 - Store only hashes of device credentials, MCP tokens and session tokens.

@@ -1,4 +1,4 @@
-import { db } from "./index.js";
+import { db } from "./connection.js";
 import { users } from "./schema.js";
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string | null) {

@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@myshell/contracts": "workspace:*"
+    "@myshell/contracts": "*"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json"

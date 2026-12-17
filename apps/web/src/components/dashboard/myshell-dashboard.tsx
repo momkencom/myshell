@@ -70,6 +70,13 @@ export function MyShellDashboard() {
   const [authPassword, setAuthPassword] = React.useState("");
   const [authDisplayName, setAuthDisplayName] = React.useState("");
   const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
+  const [needsSetup, setNeedsSetup] = React.useState(false);
+  const [demoAccounts, setDemoAccounts] = React.useState<Array<{
+    email: string;
+    displayName: string;
+    role: "admin" | "member";
+    password: string;
+  }>>([]);
 
   React.useEffect(() => {
     setMounted(true);
@@ -102,10 +109,35 @@ export function MyShellDashboard() {
     }
   }, [authLoading, fetchOverview]);
 
+  React.useEffect(() => {
+    if (authLoading || user) return;
+    let active = true;
+    void Promise.all([
+      authFetch("/v1/auth/demo-accounts", { cache: "no-store" }).then((r) => r.json() as Promise<{ enabled?: boolean; accounts?: Array<{ email: string; displayName: string; role: "admin" | "member"; password: string }> }>),
+      authFetch("/v1/auth/setup/status", { cache: "no-store" }).then((r) => r.json() as Promise<{ needsSetup?: boolean }>),
+    ]).then(([demoData, setupData]) => {
+      if (!active) return;
+      setDemoAccounts(demoData.enabled && Array.isArray(demoData.accounts) ? demoData.accounts : []);
+      setNeedsSetup(Boolean(setupData.needsSetup));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [authLoading, user]);
+
   const handleSignIn = async () => {
     try {
       if (authMode === "register") await register(authEmail, authPassword, authDisplayName);
       else await signIn(authEmail, authPassword);
+    } catch {
+      toast.error(t.auth.signInError);
+    }
+  };
+
+  const handleDemoSignIn = async (account: { email: string; password: string }) => {
+    setAuthMode("login");
+    setAuthEmail(account.email);
+    setAuthPassword(account.password);
+    try {
+      await signIn(account.email, account.password);
     } catch {
       toast.error(t.auth.signInError);
     }
@@ -234,19 +266,59 @@ export function MyShellDashboard() {
                 onSubmit={(event) => { event.preventDefault(); void handleSignIn(); }}
               >
                 {authMode === "register" && (
-                  <input value={authDisplayName} onChange={(event) => setAuthDisplayName(event.target.value)} placeholder="Display name (optional)" maxLength={100} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                  <input value={authDisplayName} onChange={(event) => setAuthDisplayName(event.target.value)} placeholder={t.auth.displayNamePlaceholder} maxLength={100} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
                 )}
-                <input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="Email address" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
-                <input type="password" autoComplete={authMode === "register" ? "new-password" : "current-password"} required minLength={authMode === "register" ? 12 : 1} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder={authMode === "register" ? "Password (at least 12 characters)" : "Password"} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                <input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder={t.auth.emailPlaceholder} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                <input type="password" autoComplete={authMode === "register" ? "new-password" : "current-password"} required minLength={authMode === "register" ? 12 : 1} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder={authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
                 <Button type="submit" size="lg" disabled={signingIn} className="min-h-[48px] w-full px-6 text-sm font-semibold">
                   <LogIn className="size-4" aria-hidden="true" />
-                  <span>{signingIn ? t.auth.signingIn : authMode === "register" ? "Create account" : t.auth.signInButton}</span>
+                  <span>{signingIn ? t.auth.signingIn : authMode === "register" ? t.auth.createAccount : t.auth.signInButton}</span>
                 </Button>
-                <a href="/setup" className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline">First time? Set up administrator</a>
+                {needsSetup && (
+                  <a href="/setup" className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline">{t.auth.setupPrompt}</a>
+                )}
                 <button type="button" className="w-full text-sm text-primary underline-offset-4 hover:underline" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
-                  {authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
+                  {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
                 </button>
               </form>
+
+              {demoAccounts.length > 0 && (
+                <div className="max-w-md rounded-xl border bg-card p-4 space-y-3" data-testid="demo-accounts-card">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-foreground">{t.auth.demoTitle}</div>
+                    <p className="text-xs text-muted-foreground">{t.auth.demoDesc}</p>
+                  </div>
+                  <div className="space-y-2">
+                    {demoAccounts.map((account) => (
+                      <div
+                        key={account.email}
+                        className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5"
+                      >
+                        <div className="min-w-0 space-y-0.5" dir="ltr">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold truncate">{account.displayName}</span>
+                            <span className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                              {account.role === "admin" ? t.auth.demoRoleAdmin : t.auth.demoRoleMember}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground truncate">{account.email}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground/80 truncate">{account.password}</div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={signingIn}
+                          onClick={() => void handleDemoSignIn(account)}
+                          className="shrink-0 min-h-[36px]"
+                        >
+                          {t.auth.demoSignIn}
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 {features.map((feat) => {

@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { db } from "../db/index.js";
+import { db } from "@myshell/database";
 
 export interface RateLimitBucket {
   key: string;

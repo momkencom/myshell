@@ -14,25 +14,36 @@ import {
 import type { Request, Response } from "express";
 import { createHash } from "node:crypto";
 import { assertSameOrigin } from "./origin.js";
-import { consumeAuthRateLimits, RateLimitExceededError } from "../../../../src/auth/rate-limit.js";
+import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
   createInitialAdmin,
+  getDemoLoginAccounts,
   getInitialSetupStatus,
   loginLocalUser,
   registerLocalUser,
   resolveLocalSession,
   revokeLocalSession,
   changeLocalPassword,
-} from "../../../../src/auth/local-auth.js";
+} from "./local-auth.js";
 
 const COOKIE = process.env["SESSION_COOKIE_NAME"] ?? "myshell_session";
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env["NODE_ENV"] === "production",
-  sameSite: "lax" as const,
-  path: "/",
-  maxAge: 30 * 24 * 60 * 60 * 1000,
-};
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isHttpsRequest(req: Request): boolean {
+  const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  return req.secure || req.protocol === "https" || forwardedProto === "https";
+}
+
+function cookieOptionsFor(req: Request) {
+  const isHttps = isHttpsRequest(req);
+  return {
+    httpOnly: true,
+    secure: isHttps || process.env["NODE_ENV"] === "production",
+    sameSite: (isHttps ? "none" : "lax") as "none" | "lax",
+    path: "/",
+    maxAge: SESSION_MAX_AGE_MS,
+  };
+}
 function enforceRateLimit(req: Request, action: "login" | "register" | "password-change", email: string): void {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -75,6 +86,11 @@ export class LocalAuthController {
     return getInitialSetupStatus();
   }
 
+  @Get("demo-accounts")
+  demoAccounts() {
+    return getDemoLoginAccounts();
+  }
+
   @Post("setup")
   async setup(
     @Req() req: Request,
@@ -92,7 +108,7 @@ export class LocalAuthController {
         password: body.password,
         ...(typeof body.displayName === "string" ? { displayName: body.displayName } : {}),
       });
-      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
       return { user: result.user };
     } catch (error) {
       const code = error instanceof Error ? error.message : "setup-failed";
@@ -123,7 +139,7 @@ export class LocalAuthController {
       };
       if (typeof body.displayName === "string") input.displayName = body.displayName;
       const result = await registerLocalUser(input);
-      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
       return { user: result.user };
     } catch (error) {
       const code = error instanceof Error ? error.message : "registration-failed";
@@ -153,7 +169,7 @@ export class LocalAuthController {
 
     try {
       const result = await loginLocalUser(body.email, body.password);
-      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
       return { user: result.user };
     } catch {
       throw new UnauthorizedException({ error: "invalid-credentials" });
@@ -181,7 +197,7 @@ export class LocalAuthController {
         currentPassword: body.currentPassword,
         newPassword: body.newPassword,
       });
-      res.cookie(COOKIE, result.sessionToken, COOKIE_OPTIONS);
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
       return { ok: true };
     } catch (error) {
       const code = error instanceof Error ? error.message : "password-change-failed";
@@ -201,12 +217,8 @@ export class LocalAuthController {
     assertSameOrigin(req);
     const token = tokenFrom(req);
     if (token) revokeLocalSession(token);
-    res.clearCookie(COOKIE, {
-      httpOnly: true,
-      secure: process.env["NODE_ENV"] === "production",
-      sameSite: "lax",
-      path: "/",
-    });
+    const { maxAge: _maxAge, ...clearOptions } = cookieOptionsFor(req);
+    res.clearCookie(COOKIE, clearOptions);
     return { ok: true };
   }
 

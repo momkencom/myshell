@@ -13,7 +13,7 @@ import {
   updateManagedUserRole,
   listManagedUsers,
   type ManagedUserRole,
-} from "../../../../src/auth/admin-users.js";
+} from "./admin-users.js";
 import { AdminSessionGuard } from "../auth/local-session.guard.js";
 import { CurrentUid } from "../auth/local-session.guard.js";
 

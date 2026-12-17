@@ -13,8 +13,12 @@ declare global {
 
 function openDatabase(): Database.Database {
   if (!globalThis._myShellSqlite) {
-    const filename = resolve(process.env["SQLITE_PATH"] ?? "./data/myshell.sqlite");
-    mkdirSync(dirname(filename), { recursive: true });
+    const configuredPath = process.env["SQLITE_PATH"];
+    const useMemoryForVitest = !configuredPath && process.env["VITEST"] === "true";
+    const filename = useMemoryForVitest ? ":memory:" : resolve(configuredPath ?? "./data/myshell.sqlite");
+    if (!useMemoryForVitest) {
+      mkdirSync(dirname(filename), { recursive: true });
+    }
     const sqlite = new Database(filename);
     sqlite.pragma("journal_mode = WAL");
     sqlite.pragma("foreign_keys = ON");

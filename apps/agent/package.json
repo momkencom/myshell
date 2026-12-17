@@ -8,9 +8,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@myshell/contracts": "workspace:*",
-    "@myshell/platform-adapters": "workspace:*",
-    "@myshell/security": "workspace:*",
+    "@myshell/contracts": "*",
+    "@myshell/platform-adapters": "*",
+    "@myshell/security": "*",
     "ws": "^8.23.2"
   },
   "scripts": {

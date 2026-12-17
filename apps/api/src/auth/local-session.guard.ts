@@ -7,7 +7,7 @@ import {
   ForbiddenException,
 } from "@nestjs/common";
 import type { Request } from "express";
-import { resolveLocalSession } from "../../../../src/auth/local-auth.js";
+import { resolveLocalSession } from "./local-auth.js";
 import { assertSameOrigin } from "./origin.js";
 
 export interface AuthenticatedExpressRequest extends Request {

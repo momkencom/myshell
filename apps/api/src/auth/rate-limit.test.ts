@@ -49,16 +49,17 @@ describe("persistent authentication rate limits", () => {
   });
 
   it("starts a fresh window after the previous bucket expires", () => {
-    database = createDatabase();
+    const db = createDatabase();
+    database = db;
     consumeAuthRateLimits([{ key: "register", max: 1 }], {
-      database, now: 10_000, windowMs: 1_000,
+      database: db, now: 10_000, windowMs: 1_000,
     });
     expect(() => consumeAuthRateLimits([{ key: "register", max: 1 }], {
-      database, now: 10_500, windowMs: 1_000,
+      database: db, now: 10_500, windowMs: 1_000,
     })).toThrow(RateLimitExceededError);
 
     expect(() => consumeAuthRateLimits([{ key: "register", max: 1 }], {
-      database, now: 11_001, windowMs: 1_000,
+      database: db, now: 11_001, windowMs: 1_000,
     })).not.toThrow();
   });
 });

@@ -8,7 +8,7 @@ This branch is a Development foundation, not an approved Production release. Rem
 
 - Use one application instance against one persistent local SQLite database file. Do not scale the web service horizontally or mount the same SQLite file over a network filesystem.
 - Set `SQLITE_PATH` to a durable volume path (the Compose default is `/app/data/myshell.sqlite`).
-- The application applies checked-in SQL files from `src/db/migrations` transactionally on database open. Every applied migration is recorded in `_myshell_migrations` with a SHA-256 checksum. Never edit a migration after it has been applied; add a new numbered migration.
+- The application applies checked-in SQL files from `packages/database/src/migrations` transactionally on database open. Every applied migration is recorded in `_myshell_migrations` with a SHA-256 checksum. Never edit a migration after it has been applied; add a new numbered migration.
 - A checksum mismatch or missing migration directory stops startup rather than silently changing the database.
 - For an operator-initiated migration check, run `pnpm db:migrate` with the same `SQLITE_PATH` used by the application.
 - Do not run `drizzle-kit push` against a Production database.

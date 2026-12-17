@@ -9,7 +9,7 @@ import { useAuth } from "@/components/providers";
 
 export default function SetupPage() {
   const router = useRouter();
-  const { user, authLoading } = useAuth();
+  const { user, authLoading, refreshUser } = useAuth();
   const [needsSetup, setNeedsSetup] = React.useState<boolean | null>(null);
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
@@ -48,6 +48,7 @@ export default function SetupPage() {
         if (response.status === 409) setNeedsSetup(false);
         throw new Error(data.error ?? data.message ?? "Administrator setup failed.");
       }
+      await refreshUser();
       router.replace("/");
       router.refresh();
     } catch (cause) {
