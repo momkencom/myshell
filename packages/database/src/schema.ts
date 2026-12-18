@@ -232,6 +232,7 @@ export const serviceConnections = sqliteTable("service_connections", {
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   name: text("name").notNull(),
   kind: text("kind").notNull(),
+  appId: text("app_id"),
   deviceId: text("device_id"),
   transport: text("transport").notNull(),
   endpointUrl: text("endpoint_url").notNull(),
