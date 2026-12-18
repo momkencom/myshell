@@ -59,10 +59,12 @@ export class ServicesController {
     @CurrentUid() uid: string,
     @Query("deviceId") deviceId?: string,
     @Query("kind") kind?: string,
+    @Query("appId") appId?: string,
   ) {
-    const filters: { deviceId?: string; kind?: string } = {};
+    const filters: { deviceId?: string; kind?: string; appId?: string } = {};
     if (deviceId) filters.deviceId = deviceId;
     if (kind) filters.kind = kind;
+    if (appId) filters.appId = appId;
     return { connections: await this.store.listServiceConnections(uid, filters) };
   }
 
