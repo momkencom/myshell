@@ -19,6 +19,7 @@ import { OAuthController } from "./oauth/oauth.controller.js";
 import { VaultController } from "./vault/vault.controller.js";
 import { EnvController } from "./env/env.controller.js";
 import { ServicesController } from "./services/services.controller.js";
+import { AppsController } from "./apps/apps.controller.js";
 
 @Module({
   controllers: [
@@ -37,6 +38,7 @@ import { ServicesController } from "./services/services.controller.js";
     VaultController,
     EnvController,
     ServicesController,
+    AppsController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],
