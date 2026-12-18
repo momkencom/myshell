@@ -32,6 +32,8 @@ export function AdminUsersSection() {
   const [events, setEvents] = React.useState<AdminAuditEvent[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [auditLoading, setAuditLoading] = React.useState(true);
+  const [usersError, setUsersError] = React.useState(false);
+  const [auditError, setAuditError] = React.useState(false);
   const [busyUid, setBusyUid] = React.useState<string | null>(null);
   const [confirmUid, setConfirmUid] = React.useState<string | null>(null);
 
@@ -44,7 +46,9 @@ export function AdminUsersSection() {
         throw new Error(data.error ?? (isAr ? "تعذر تحميل الحسابات." : "Could not load accounts."));
       }
       setUsers(data.users);
+      setUsersError(false);
     } catch (error) {
+      setUsersError(true);
       toast.error(error instanceof Error ? error.message : (isAr ? "تعذر تحميل الحسابات." : "Could not load accounts."));
     } finally {
       setLoading(false);
@@ -60,7 +64,9 @@ export function AdminUsersSection() {
         throw new Error(data.error ?? (isAr ? "تعذر تحميل سجل المسؤولين." : "Could not load administrator activity."));
       }
       setEvents(data.events);
+      setAuditError(false);
     } catch (error) {
+      setAuditError(true);
       toast.error(error instanceof Error ? error.message : (isAr ? "تعذر تحميل سجل المسؤولين." : "Could not load administrator activity."));
     } finally {
       setAuditLoading(false);
@@ -132,6 +138,13 @@ export function AdminUsersSection() {
       {loading ? (
         <div role="status" aria-live="polite" className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
           {isAr ? "جاري تحميل الحسابات…" : "Loading accounts…"}
+        </div>
+      ) : usersError ? (
+        <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 p-8 text-center">
+          <p className="text-sm text-muted-foreground">{isAr ? "تعذر تحميل الحسابات. تحقق من الاتصال ثم أعد المحاولة." : "Accounts could not be loaded. Check your connection and try again."}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => void loadUsers()} className="min-h-[38px]">
+            {isAr ? "إعادة المحاولة" : "Try again"}
+          </Button>
         </div>
       ) : users.length === 0 ? (
         <div role="status" className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
@@ -226,6 +239,13 @@ export function AdminUsersSection() {
         {auditLoading ? (
           <div role="status" aria-live="polite" className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
             {isAr ? "جاري تحميل نشاط المسؤولين…" : "Loading administrator activity…"}
+          </div>
+        ) : auditError ? (
+          <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-destructive/30 p-6 text-center">
+            <p className="text-sm text-muted-foreground">{isAr ? "تعذر تحميل سجل نشاط المسؤولين." : "Administrator activity could not be loaded."}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void loadAuditEvents()} className="min-h-[38px]">
+              {isAr ? "إعادة المحاولة" : "Try again"}
+            </Button>
           </div>
         ) : events.length === 0 ? (
           <div role="status" className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
