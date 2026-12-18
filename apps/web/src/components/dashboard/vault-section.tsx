@@ -162,7 +162,7 @@ export function VaultSection({ devices, onUpdated }: VaultSectionProps) {
   return (
     <section className="space-y-5">
       {/* Write-Only Security Guarantee Banner */}
-      <div className="flex items-start justify-between gap-4 rounded-xl border bg-card px-4 py-3.5">
+      <div className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3 min-w-0">
           <Lock className="size-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
           <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
@@ -190,16 +190,18 @@ export function VaultSection({ devices, onUpdated }: VaultSectionProps) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.vault.searchPlaceholder}
+            aria-label={t.vault.searchPlaceholder}
             className="min-h-[42px] ps-9"
           />
         </div>
 
-        <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+        <div role="group" aria-label={t.filters.vaultScopeFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
           {(["all", ...SCOPE_OPTIONS] as const).map((sc) => (
             <button
               key={sc}
               type="button"
               onClick={() => setScopeFilter(sc)}
+              aria-pressed={scopeFilter === sc}
               className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 scopeFilter === sc
                   ? "bg-background text-foreground shadow-xs"
@@ -211,6 +213,10 @@ export function VaultSection({ devices, onUpdated }: VaultSectionProps) {
           ))}
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
+        {filtered.length} / {secrets.length} {t.filters.matchingResults}
+      </p>
 
       {/* Secrets List */}
       {loading ? (
