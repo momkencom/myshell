@@ -237,9 +237,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
       const payload: Record<string, unknown> = {
         name: name.trim(),
         kind,
-        ...(editing?.appId || appIdByKind[kind]
-          ? { appId: editing?.appId ?? appIdByKind[kind] }
-          : {}),
+        ...(editing
+          ? (editing.appId ? { appId: editing.appId } : {})
+          : (appIdByKind[kind] ? { appId: appIdByKind[kind] } : {})),
         transport,
         endpointUrl: endpointUrl.trim(),
         authType,
