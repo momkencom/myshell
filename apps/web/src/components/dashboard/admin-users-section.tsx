@@ -123,17 +123,18 @@ export function AdminUsersSection() {
             {isAr ? "إدارة أعضاء مساحة العمل وصلاحيات المسؤولين." : "Manage workspace members and administrator access."}
           </p>
         </div>
-        <Button type="button" variant="outline" size="sm" className="min-h-[38px] shrink-0" onClick={refresh} disabled={loading || auditLoading}>
+        <Button type="button" variant="outline" size="sm" className="min-h-[38px] shrink-0" onClick={refresh} disabled={loading || auditLoading}
+          aria-busy={loading || auditLoading}>
           {isAr ? "تحديث" : "Refresh"}
         </Button>
       </div>
 
       {loading ? (
-        <div className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
+        <div role="status" aria-live="polite" className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
           {isAr ? "جاري تحميل الحسابات…" : "Loading accounts…"}
         </div>
       ) : users.length === 0 ? (
-        <div className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
+        <div role="status" className="rounded-xl border p-8 text-center text-sm text-muted-foreground">
           {isAr ? "لا توجد حسابات." : "No accounts found."}
         </div>
       ) : (
@@ -166,6 +167,7 @@ export function AdminUsersSection() {
                           size="sm"
                           variant={account.role === "admin" ? "destructive" : "default"}
                           disabled={busyUid === account.uid}
+                          aria-busy={busyUid === account.uid}
                           onClick={() => void changeRole(account)}
                           className="min-h-[38px] whitespace-nowrap"
                         >
@@ -222,11 +224,11 @@ export function AdminUsersSection() {
           </div>
         </div>
         {auditLoading ? (
-          <div className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
+          <div role="status" aria-live="polite" className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
             {isAr ? "جاري تحميل نشاط المسؤولين…" : "Loading administrator activity…"}
           </div>
         ) : events.length === 0 ? (
-          <div className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
+          <div role="status" className="rounded-xl border p-6 text-center text-sm text-muted-foreground">
             {isAr ? "لا توجد تغييرات مسجلة بعد." : "No administrator changes recorded yet."}
           </div>
         ) : (

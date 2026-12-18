@@ -120,7 +120,7 @@ function ConsentContent() {
           </CardHeader>
           <CardContent className="space-y-4">
             {invalidRequest ? (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+              <div role="alert" aria-live="assertive" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
                 {t.oauth.invalidRequest}
               </div>
             ) : (
@@ -150,18 +150,18 @@ function ConsentContent() {
                 </div>
 
                 {error && (
-                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+                  <div role="alert" aria-live="assertive" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
                     {error}
                   </div>
                 )}
 
                 {authLoading ? (
-                  <div className="text-xs text-muted-foreground">{t.empty.loading}</div>
+                  <div role="status" aria-live="polite" className="text-xs text-muted-foreground">{t.empty.loading}</div>
                 ) : !user ? (
-                  <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void signIn(loginEmail, loginPassword).catch(() => setError("Invalid email or password")); }}>
-                    <input type="email" required autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="Email address" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
-                    <input type="password" required autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} placeholder="Password" className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
-                    <Button type="submit" disabled={signingIn} className="w-full min-h-[44px]">
+                  <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void signIn(loginEmail, loginPassword).catch(() => setError(t.auth.signInError)); }}>
+                    <input type="email" required autoComplete="email" aria-label={t.auth.emailPlaceholder} placeholder={t.auth.emailPlaceholder} value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                    <input type="password" required autoComplete="current-password" aria-label={t.auth.passwordPlaceholder} placeholder={t.auth.passwordPlaceholder} value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                    <Button type="submit" disabled={signingIn} aria-busy={signingIn} className="w-full min-h-[44px]">
                       <KeyRound className="size-4" aria-hidden="true" />
                       <span>{signingIn ? t.auth.signingIn : t.auth.signInButton}</span>
                     </Button>
@@ -180,6 +180,7 @@ function ConsentContent() {
                         variant="outline"
                         onClick={handleDeny}
                         disabled={submitting}
+                        aria-busy={submitting}
                         className="flex-1 min-h-[44px]"
                       >
                         <X className="size-4" aria-hidden="true" />
@@ -189,6 +190,7 @@ function ConsentContent() {
                         type="button"
                         onClick={() => void handleApprove()}
                         disabled={submitting}
+                        aria-busy={submitting}
                         className="flex-1 min-h-[44px]"
                       >
                         <Check className="size-4" aria-hidden="true" />
