@@ -173,6 +173,30 @@ export interface EnvVariableRecord {
   updatedAt: string;
 }
 
+export type AppProtocol = "rest" | "mcp";
+export type AppAuthMethod = "api-key" | "bearer-token" | "oauth2" | "basic" | "none";
+
+export interface AppManifestRecord {
+  id: string;
+  name: string;
+  publisher: string;
+  category: string;
+  description: string;
+  icon: string;
+  protocols: AppProtocol[];
+  authMethods: AppAuthMethod[];
+  capabilities: string[];
+  featured: boolean;
+}
+
+export interface AppInstallationRecord {
+  id: string;
+  appId: string;
+  installedAt: string;
+  updatedAt: string;
+  enabled: boolean;
+}
+
 export type ServiceConnectionKind = "coolify" | "docker" | "database" | "nginx" | "api" | "mcp" | "other";
 export type ServiceTransport = "device-tunnel" | "direct-http";
 export type ServiceAuthType = "none" | "bearer" | "api-key" | "basic";
