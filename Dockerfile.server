@@ -3,17 +3,33 @@ FROM node:24-bookworm-slim
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
 WORKDIR /app
 COPY . .
 
+# Native Node modules (notably better-sqlite3) need a compiler toolchain
+# when a prebuilt binary is unavailable for the active Node ABI.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Keep dependency installation separate so build logs identify failures precisely.
 RUN corepack enable \
     && corepack prepare pnpm@10.32.0 --activate \
-    && pnpm install --frozen-lockfile --prod=false \
-    && node -e "const Database = require('better-sqlite3'); const db = new Database(':memory:'); db.close()" \
-    && pnpm exec playwright install --with-deps chromium \
-    && pnpm --filter @myshell/web build \
-    && mkdir -p /app/data && chown -R node:node /app /ms-playwright
+    && pnpm install --frozen-lockfile --prod=false
+
+# Fail early if the native SQLite binding cannot load.
+RUN node -e "const Database = require('better-sqlite3'); const db = new Database(':memory:'); db.close()"
+
+# Install Chromium and its OS libraries in a dedicated layer.
+RUN pnpm exec playwright install --with-deps chromium
+
+# Build the web workspace only after runtime dependencies are verified.
+RUN pnpm --filter @myshell/web build
+
+RUN mkdir -p /app/data \
+    && chown -R node:node /app /ms-playwright
 
 USER node
 
