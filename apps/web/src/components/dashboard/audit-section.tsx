@@ -384,17 +384,19 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.filters.auditSearchPlaceholder}
+            aria-label={t.filters.auditSearchPlaceholder}
             className="min-h-[42px] ps-9"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+          <div role="group" aria-label={t.filters.decisionFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "permitted", "denied"] as const).map((d) => (
               <button
                 key={d}
                 type="button"
                 onClick={() => setDecisionFilter(d)}
+                aria-pressed={decisionFilter === d}
                 className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   decisionFilter === d
                     ? "bg-background text-foreground shadow-xs"
@@ -406,12 +408,13 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
             ))}
           </div>
 
-          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+          <div role="group" aria-label={t.filters.riskFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "read", "write", "destructive", "privileged"] as const).map((r) => (
               <button
                 key={r}
                 type="button"
                 onClick={() => setRiskFilter(r)}
+                aria-pressed={riskFilter === r}
                 className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   riskFilter === r
                     ? "bg-background text-foreground shadow-xs"
@@ -424,6 +427,10 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
           </div>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
+        {filtered.length} / {events.length} {t.filters.matchingResults}
+      </p>
 
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border bg-card px-6 py-12 text-center">
