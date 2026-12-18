@@ -345,6 +345,7 @@ export const dictionaries = {
       decisionFilterLabel: "تصفية حسب القرار",
       riskFilterLabel: "تصفية حسب مستوى المخاطر",
       matchingResults: "نتيجة مطابقة",
+      vaultScopeFilterLabel: "تصفية حسب نطاق السر",
     },
     table: {
       device: "الجهاز",
@@ -969,6 +970,7 @@ export const dictionaries = {
       decisionFilterLabel: "Filter by decision",
       riskFilterLabel: "Filter by risk level",
       matchingResults: "matching results",
+      vaultScopeFilterLabel: "Filter by secret scope",
     },
     table: {
       device: "Device",
