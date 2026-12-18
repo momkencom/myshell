@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeLocalOsOperation } from "./runtime.js";
 
 describe("Agent filesystem boundary", () => {
@@ -164,5 +164,62 @@ describe("Agent filesystem boundary", () => {
 
     expect(result.allowed).toBe(true);
     expect(result.output).toBe("No matching files found.");
+  });
+});
+
+
+describe("Agent proxy request and response bounds", () => {
+  const policy = {
+    mode: "full" as const,
+    shellEnabled: false,
+    allowedPaths: [],
+    blockedCommands: [],
+    requireApprovalFor: [],
+  };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("rejects oversized tunnel request bodies before calling fetch", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await executeLocalOsOperation({
+      toolName: "proxy.http_request",
+      toolGroup: "proxy",
+      risk: "read",
+      url: "https://example.com/api",
+      content: JSON.stringify({ method: "POST", body: "x".repeat(256_001) }),
+      policy,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("upstream-request-body-too-large");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsafe methods and hop-by-hop headers", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const methodResult = await executeLocalOsOperation({
+      toolName: "proxy.http_request", toolGroup: "proxy", risk: "read",
+      url: "https://example.com", content: JSON.stringify({ method: "TRACE" }), policy,
+    });
+    const headerResult = await executeLocalOsOperation({
+      toolName: "proxy.http_request", toolGroup: "proxy", risk: "read",
+      url: "https://example.com", content: JSON.stringify({ method: "GET", headers: { Host: "evil.example" } }), policy,
+    });
+    expect(methodResult.reason).toBe("unsupported-upstream-method");
+    expect(headerResult.reason).toBe("unsafe-upstream-request-header");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads at most 64 KiB from tunnel upstream responses and marks truncation", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("R".repeat(70_000), { status: 200 })));
+    const result = await executeLocalOsOperation({
+      toolName: "proxy.http_request", toolGroup: "proxy", risk: "read",
+      url: "https://example.com", content: JSON.stringify({ method: "GET" }), policy,
+    });
+    expect(result.allowed).toBe(true);
+    expect(result.truncated).toBe(true);
+    expect(result.output).toContain("[upstream response truncated at 64000 bytes]");
+    expect(Buffer.byteLength(result.output ?? "", "utf8")).toBeLessThan(65_000);
   });
 });
