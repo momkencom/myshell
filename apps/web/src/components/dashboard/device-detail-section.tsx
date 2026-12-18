@@ -162,6 +162,22 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   }
 
   const isRevoked = device.status === "revoked";
+  const heartbeatTimestamp = Date.parse(device.lastHeartbeatAt);
+  const heartbeatAgeMs = Number.isFinite(heartbeatTimestamp) ? Math.max(0, Date.now() - heartbeatTimestamp) : null;
+  const heartbeatFresh = heartbeatAgeMs !== null && heartbeatAgeMs <= 90_000;
+  const heartbeatAgeLabel = heartbeatAgeMs === null
+    ? (locale === "ar" ? "لا توجد بيانات نبض صالحة" : "No valid heartbeat data")
+    : heartbeatAgeMs < 60_000
+      ? (locale === "ar" ? `منذ ${Math.max(1, Math.floor(heartbeatAgeMs / 1000))} ثانية` : `${Math.max(1, Math.floor(heartbeatAgeMs / 1000))} seconds ago`)
+      : (locale === "ar" ? `منذ ${Math.floor(heartbeatAgeMs / 60_000)} دقيقة` : `${Math.floor(heartbeatAgeMs / 60_000)} minutes ago`);
+  const connectionHealthy = device.status === "online" && heartbeatFresh && Boolean(device.liveTunnelConnected);
+  const connectionDiagnosis = isRevoked
+    ? (locale === "ar" ? "اعتماد هذا الجهاز ملغى. أعد إقرانه بعد التأكد من ملكيته." : "This device is revoked. Re-pair it after verifying ownership.")
+    : device.status !== "online" || !heartbeatFresh
+      ? (locale === "ar" ? "لم تصل نبضة حديثة خلال مهلة 90 ثانية. تحقق من تشغيل خدمة الوكيل واتصال الجهاز الصادر بالخادم." : "No recent heartbeat was received within the 90-second window. Check that the agent service is running and the device can reach the server outbound.")
+      : !device.liveTunnelConnected
+        ? (locale === "ar" ? "النبضات تصل، لكن النفق الحي غير متصل. تحقق من اتصال WebSocket الصادر و TLS وإعدادات الشبكة." : "Heartbeats are arriving, but the live tunnel is disconnected. Check outbound WebSocket, TLS, and network configuration.")
+        : (locale === "ar" ? "النبضات والنفق الحي يعملان بصورة طبيعية." : "Heartbeats and the live tunnel are healthy.");
   const reasonText = (reason: string) => (t.reasons as Record<string, string>)[reason] ?? reason;
 
   const toggleRiskApproval = (risk: OperationRisk) => {
@@ -541,6 +557,31 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
           <CardContent className="px-4"><div className="text-xs font-semibold">{Number.isFinite(Date.parse(device.enrolledAt)) ? new Date(device.enrolledAt).toLocaleDateString(locale === "ar" ? "ar" : "en", { dateStyle: "medium" }) : (locale === "ar" ? "غير متاح" : "Unavailable")}</div></CardContent>
         </Card>
       </div>
+
+      <Card className="gap-3 py-4 shadow-none">
+        <CardHeader className="px-5 pb-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-sm font-semibold">{locale === "ar" ? "تشخيص الاتصال" : "Connection diagnostics"}</CardTitle>
+            <SemanticStatus
+              tone={connectionHealthy ? "success" : isRevoked ? "danger" : "warning"}
+              icon={connectionHealthy ? "check" : "alert"}
+              label={connectionHealthy ? (locale === "ar" ? "سليم" : "Healthy") : isRevoked ? (locale === "ar" ? "ملغى" : "Revoked") : (locale === "ar" ? "يتطلب الانتباه" : "Needs attention")}
+            />
+          </div>
+        </CardHeader>
+        <CardContent className="px-5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">{locale === "ar" ? "عمر آخر نبضة" : "Last heartbeat age"}</span>
+            <span className="font-semibold tabular-nums">{heartbeatAgeLabel}</span>
+          </div>
+          <p className="text-sm text-muted-foreground leading-6" role="status" aria-live="polite">{connectionDiagnosis}</p>
+          {!isRevoked && !connectionHealthy && (
+            <p className="text-xs text-muted-foreground">
+              {locale === "ar" ? "المهلة المعتمدة للخادم: 90 ثانية. بعد الإصلاح، حدّث بيانات الجهاز للتحقق من عودة الاتصال." : "Server heartbeat timeout: 90 seconds. After repairing the agent or network, refresh device data to confirm recovery."}
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <Card className="gap-3 py-4 shadow-none">
         <CardHeader className="px-5 pb-0">
