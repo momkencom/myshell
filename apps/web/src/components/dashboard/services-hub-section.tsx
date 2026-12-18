@@ -66,6 +66,12 @@ const SERVICE_KINDS: ServiceConnectionKind[] = [
 
 const AUTH_TYPES: ServiceAuthType[] = ["none", "bearer", "api-key", "basic"];
 
+type DiscoveredMcpTool = {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+};
+
 export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionProps) {
   const { t, locale } = useLocale();
   const [connections, setConnections] = React.useState<ServiceConnectionRecord[]>([]);
@@ -88,6 +94,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const [tokenInput, setTokenInput] = React.useState("");
   const [aiEnabled, setAiEnabled] = React.useState(true);
   const [allowedToolsText, setAllowedToolsText] = React.useState("");
+  const [discoveredTools, setDiscoveredTools] = React.useState<DiscoveredMcpTool[]>([]);
+  const [discoveringTools, setDiscoveringTools] = React.useState(false);
+  const [discoveryCompleted, setDiscoveryCompleted] = React.useState(false);
   const [description, setDescription] = React.useState("");
   const [saving, setSaving] = React.useState(false);
 
@@ -138,6 +147,11 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     }
   }, [devices, deviceId]);
 
+  const selectedAllowedToolNames = React.useMemo(
+    () => new Set(allowedToolsText.split(/[\\n,]+/).map((value) => value.trim()).filter(Boolean)),
+    [allowedToolsText],
+  );
+
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return connections.filter((conn) => {
@@ -163,6 +177,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setTokenInput("");
     setAiEnabled(true);
     setAllowedToolsText("");
+    setDiscoveredTools([]);
+    setDiscoveringTools(false);
+    setDiscoveryCompleted(false);
     setDescription("");
     setModalOpen(true);
   };
@@ -180,6 +197,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setTokenInput("");
     setAiEnabled(conn.aiEnabled);
     setAllowedToolsText((conn.allowedTools ?? []).join("\n"));
+    setDiscoveredTools([]);
+    setDiscoveringTools(false);
+    setDiscoveryCompleted(false);
     setDescription(conn.description ?? "");
     setModalOpen(true);
   };
@@ -272,6 +292,44 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     } finally {
       setTestingId(null);
     }
+  };
+
+  const handleDiscoverTools = async () => {
+    if (!editing || editing.kind !== "mcp") return;
+    setDiscoveringTools(true);
+    setDiscoveryCompleted(false);
+    try {
+      const res = await authFetch(
+        `/v1/services/${encodeURIComponent(editing.id)}/discover-tools`,
+        { method: "POST" },
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        tools?: DiscoveredMcpTool[];
+      };
+      setDiscoveryCompleted(true);
+      if (!res.ok || !data.ok) {
+        toast.error(data.message ?? t.servicesHub.discoveryFailed);
+        return;
+      }
+      const tools = Array.isArray(data.tools) ? data.tools : [];
+      setDiscoveredTools(tools);
+      toast.success(`${tools.length} ${t.servicesHub.discoveredTools}`);
+    } catch {
+      toast.error(t.servicesHub.discoveryFailed);
+    } finally {
+      setDiscoveringTools(false);
+    }
+  };
+
+  const toggleAllowedTool = (toolName: string, checked: boolean) => {
+    const next = new Set(
+      allowedToolsText.split(/[\\n,]+/).map((value) => value.trim()).filter(Boolean),
+    );
+    if (checked) next.add(toolName);
+    else next.delete(toolName);
+    setAllowedToolsText([...next].join("\n"));
   };
 
   const handleDelete = async (conn: ServiceConnectionRecord) => {
@@ -449,6 +507,12 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{conn.aiEnabled ? t.servicesHub.aiReadyLabel : t.servicesHub.aiDisabledLabel}</span>
+                          {conn.kind === "mcp" && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{t.servicesHub.allowedToolsCount.replace("{count}", String(conn.allowedTools?.length ?? 0))}</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -730,6 +794,65 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                     ? "أدخل اسم كل أداة في سطر مستقل. اترك الحقل فارغًا لمنع جميع استدعاءات الأدوات حتى تكتشفها وتسمح بها صراحةً."
                     : "Enter one tool name per line. Leave empty to deny all tool calls until tools are discovered and explicitly allowed."}
                 </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  {editing ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={discoveringTools}
+                      onClick={() => void handleDiscoverTools()}
+                      className="min-h-[36px]"
+                    >
+                      <Bot className="size-3.5" aria-hidden="true" />
+                      <span>{discoveringTools ? t.servicesHub.discoveringTools : t.servicesHub.discoverTools}</span>
+                    </Button>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{t.servicesHub.saveBeforeDiscovery}</p>
+                  )}
+                  {discoveryCompleted && (
+                    <span className="text-xs text-muted-foreground">
+                      {discoveredTools.length} {t.servicesHub.discoveredTools}
+                    </span>
+                  )}
+                </div>
+                {discoveredTools.length > 0 ? (
+                  <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border p-2.5">
+                    <p className="text-xs font-medium">{t.servicesHub.discoveredTools}</p>
+                    {discoveredTools.map((tool) => (
+                      <div key={tool.name} className="rounded-md border bg-muted/20 px-2.5 py-2">
+                        <label className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedAllowedToolNames.has(tool.name)}
+                            onChange={(event) => toggleAllowedTool(tool.name, event.target.checked)}
+                            className="mt-0.5 size-4 shrink-0 accent-primary"
+                          />
+                          <span className="min-w-0 space-y-0.5">
+                            <span dir="ltr" className="block break-all font-mono text-xs font-medium">{tool.name}</span>
+                            {tool.description && (
+                              <span className="block text-xs text-muted-foreground">{tool.description}</span>
+                            )}
+                          </span>
+                        </label>
+                        {tool.inputSchema && (
+                          <details className="ms-6 mt-1.5">
+                            <summary className="cursor-pointer text-[11px] text-muted-foreground">
+                              {t.servicesHub.viewToolSchema}
+                            </summary>
+                            <pre dir="ltr" className="mt-1 max-h-32 overflow-auto rounded bg-background p-2 text-[10px] whitespace-pre-wrap break-words">
+                              {JSON.stringify(tool.inputSchema, null, 2)}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : discoveryCompleted ? (
+                  <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">
+                    {t.servicesHub.noToolsDiscovered}
+                  </p>
+                ) : null}
               </div>
             )}
 
