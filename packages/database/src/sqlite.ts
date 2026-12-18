@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { and, count, desc, eq, gt, like, lt, ne, or, sql } from "drizzle-orm";
 import type {
+  AppInstallationRecord,
   ApprovalExecutionPayload,
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -34,6 +35,7 @@ import type {
 } from "@myshell/contracts";
 import { db } from "./connection.js";
 import {
+  appInstallations,
   approvalRequests,
   auditEvents,
   deviceCredentials,
@@ -1411,6 +1413,72 @@ export class MyShellSqliteRepository {
       }
     } catch (error) {
       throwDbError("markEnvSynced failed", error);
+    }
+  }
+
+  // --- Apps Marketplace ---
+
+  async listAppInstallations(userUid: string): Promise<AppInstallationRecord[]> {
+    try {
+      const rows = await db
+        .select()
+        .from(appInstallations)
+        .where(eq(appInstallations.userUid, userUid))
+        .orderBy(desc(appInstallations.installedAt));
+      return rows.map((row) => ({
+        id: row.id,
+        appId: row.appId,
+        enabled: row.enabled,
+        installedAt: row.installedAt,
+        updatedAt: row.updatedAt,
+      }));
+    } catch (error) {
+      throwDbError("listAppInstallations failed", error);
+    }
+  }
+
+  async installApp(userUid: string, appId: string): Promise<AppInstallationRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `appinst-${crypto.randomUUID().slice(0, 12)}`;
+      await db.insert(appInstallations).values({
+        id,
+        userUid,
+        appId,
+        enabled: true,
+        installedAt: now,
+        updatedAt: now,
+      }).onConflictDoNothing({
+        target: [appInstallations.userUid, appInstallations.appId],
+      });
+      const rows = await db
+        .select()
+        .from(appInstallations)
+        .where(and(eq(appInstallations.userUid, userUid), eq(appInstallations.appId, appId)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error("app-installation-not-created");
+      return {
+        id: row.id,
+        appId: row.appId,
+        enabled: row.enabled,
+        installedAt: row.installedAt,
+        updatedAt: row.updatedAt,
+      };
+    } catch (error) {
+      throwDbError("installApp failed", error);
+    }
+  }
+
+  async uninstallApp(userUid: string, appId: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(appInstallations)
+        .where(and(eq(appInstallations.userUid, userUid), eq(appInstallations.appId, appId)))
+        .returning({ id: appInstallations.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("uninstallApp failed", error);
     }
   }
 
