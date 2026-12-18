@@ -10,6 +10,7 @@ import {
   Boxes,
   Cpu,
   FileCheck2,
+  FileText,
   Globe,
   KeyRound,
   Laptop,
@@ -52,6 +53,7 @@ import { DeviceDetailSection } from "./device-detail-section";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { DockerSection } from "./docker-section";
 import { EnvSection } from "./env-section";
+import { FilesSection } from "./files-section";
 import { McpSection } from "./mcp-section";
 import { NginxSection } from "./nginx-section";
 import { OverviewSection } from "./overview-section";
@@ -65,6 +67,7 @@ import { DevicesOverviewSection } from "./devices-overview-section";
 export type NavTab =
   | "overview"
   | "devices"
+  | "files"
   | "deviceDetail"
   | "services"
   | "docker"
@@ -80,6 +83,7 @@ export type NavTab =
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
+  files: "/files",
   services: "/services",
   docker: "/docker",
   processes: "/processes",
@@ -98,6 +102,7 @@ function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: s
     if (id) return { tab: "deviceDetail", deviceDetailId: id };
   }
   if (pathname === "/devices") return { tab: "devices" };
+  if (pathname === "/files") return { tab: "files" };
   if (pathname === "/services") return { tab: "services" };
   if (pathname === "/docker") return { tab: "docker" };
   if (pathname === "/processes") return { tab: "processes" };
@@ -299,6 +304,7 @@ export function MyShellDashboard() {
       items: [
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
+        { id: "files", label: locale === "ar" ? "مدير الملفات" : "File Manager", icon: FileText },
       ],
     },
     {
@@ -336,6 +342,7 @@ export function MyShellDashboard() {
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "services", label: t.navMobile.services, icon: Network },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
+    { id: "files", label: locale === "ar" ? "الملفات" : "Files", icon: FileText },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
 
@@ -344,6 +351,7 @@ export function MyShellDashboard() {
   const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
+    files: { title: locale === "ar" ? "مدير الملفات" : "File Manager", desc: locale === "ar" ? "استعراض ملفات الأجهزة ضمن سياسات الوصول المسموح بها." : "Browse device files within enforced access policies." },
     deviceDetail: {
       title: detailDevice ? `${detailDevice.name}` : t.sections.deviceDetailTitle,
       desc: t.sections.deviceDetailDesc,
@@ -911,6 +919,9 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
+                {activeTab === "files" && (
+                  <FilesSection devices={overview.devices} initialDeviceId={queryDeviceId} onOpenPairing={() => setPairingOpen(true)} />
+                )}
                 {activeTab === "devices" && (
                   <DevicesOverviewSection
                     devices={overview.devices}
@@ -991,7 +1002,7 @@ export function MyShellDashboard() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md xl:hidden"
       >
-        <div className="grid h-full grid-cols-4 items-center">
+        <div className="grid h-full grid-cols-5 items-center">
           {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active =
