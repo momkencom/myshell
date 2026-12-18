@@ -1944,6 +1944,7 @@ export class MyShellStore {
     const token = await this.repo.resolveServiceAuthToken(userUid, conn.id);
     const headers: Record<string, string> = {
       ...buildAuthHeadersForService(conn.authType, token, conn.authHeaderName),
+      ...(conn.kind === "mcp" ? { Accept: "application/json, text/event-stream" } : {}),
     };
 
     let method = (input.method ?? "GET").toUpperCase();
