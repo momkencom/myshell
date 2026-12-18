@@ -6,6 +6,7 @@ import {
   planTwoWayEnvSync,
   validateServiceEndpointUrl,
   resolveServiceTargetUrl,
+  readResponseTextLimited,
 } from "./proxy-security.js";
 import { resolveConsoleToolSpec } from "./device-console-tools.js";
 
@@ -37,6 +38,30 @@ describe("proxy-security and runtime console specs", () => {
 
     const directPublic = validateServiceEndpointUrl("https://api.coolify.example.com", "direct-http");
     expect(directPublic.ok).toBe(true);
+  });
+
+
+  it("rejects IPv6 literals for direct HTTP until destinations can be pinned", () => {
+    expect(validateServiceEndpointUrl("http://[::1]:8080", "direct-http")).toEqual({
+      ok: false,
+      error: "ipv6-direct-host-not-supported",
+    });
+    expect(validateServiceEndpointUrl("https://[fd00::1]", "direct-http")).toEqual({
+      ok: false,
+      error: "ipv6-direct-host-not-supported",
+    });
+    expect(validateServiceEndpointUrl("http://[fe80::1]", "direct-http")).toEqual({
+      ok: false,
+      error: "ipv6-direct-host-not-supported",
+    });
+    expect(validateServiceEndpointUrl("http://[::1]:8080", "device-tunnel").ok).toBe(true);
+  });
+
+  it("bounds upstream response reads and cancels oversized bodies", async () => {
+    const result = await readResponseTextLimited(new Response("x".repeat(128)), 32);
+    expect(result).toEqual({ text: "x".repeat(32), truncated: true });
+    const complete = await readResponseTextLimited(new Response("small"), 32);
+    expect(complete).toEqual({ text: "small", truncated: false });
   });
 
   it("keeps service request paths on the configured origin", () => {

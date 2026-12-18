@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type {
   EnvVariableRecord,
   ServiceAuthType,
@@ -59,17 +60,56 @@ export function validateServiceEndpointUrl(
   if (transport === "direct-http") {
     if (
       host === "localhost" ||
-      host === "::1" ||
       host.endsWith(".local") ||
       isPrivateOrLoopbackIpV4(host)
     ) {
       return { ok: false, error: "private-host-requires-device-tunnel" };
+    }
+    // Until the direct transport can pin and validate IPv6 destinations, fail closed
+    // for IPv6 literals rather than allowing loopback, ULA, or link-local targets.
+    if (isIP(host) === 6) {
+      return { ok: false, error: "ipv6-direct-host-not-supported" };
     }
   }
 
   return { ok: true, url: parsed };
 }
 
+
+/** Reads at most maxBytes from an upstream response, cancelling the stream on overflow. */
+export async function readResponseTextLimited(
+  response: Response,
+  maxBytes = 64 * 1024,
+): Promise<{ text: string; truncated: boolean }> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError("invalid-response-size-limit");
+  }
+  if (!response.body) return { text: "", truncated: false };
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let remaining = maxBytes;
+  let text = "";
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: true });
+        truncated = true;
+        await reader.cancel();
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+      remaining -= value.byteLength;
+    }
+    if (!truncated) text += decoder.decode();
+    return { text, truncated };
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /** Resolves a service-relative path without allowing it to replace the configured origin. */
 export function resolveServiceTargetUrl(

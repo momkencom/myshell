@@ -37,6 +37,7 @@ import {
   validateServiceEndpointUrl,
   resolveServiceTargetUrl,
   type PullEnvEntry,
+  readResponseTextLimited,
 } from "../proxy-security.js";
 
 function minutesFromNow(mins: number): string {
@@ -1869,8 +1870,8 @@ export class MyShellStore {
         ...(bodyString ? { body: bodyString } : {}),
         signal: AbortSignal.timeout(10_000),
       });
-      const rawBody = await response.text();
-      const redacted = redactSensitiveOutput(rawBody.slice(0, 16_000));
+      const limitedBody = await readResponseTextLimited(response, 64 * 1024);
+      const redacted = redactSensitiveOutput(limitedBody.text.slice(0, 16_000));
       const status = response.status < 500 ? "healthy" : "error";
       await this.repo.updateServiceConnectionStatus(
         userUid,
@@ -1894,7 +1895,9 @@ export class MyShellStore {
         reason: "permitted",
         executionMode: "direct-http",
         httpStatus: response.status,
-        output: redacted.text,
+        output: limitedBody.truncated
+          ? `${redacted.text}\n[upstream response truncated at 64 KiB]`
+          : redacted.text,
         redactedCount: redacted.redactedCount,
       };
     } catch (err) {
