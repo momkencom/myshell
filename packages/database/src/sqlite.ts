@@ -1516,7 +1516,7 @@ export class MyShellSqliteRepository {
 
   async listServiceConnections(
     userUid: string,
-    filters?: { deviceId?: string; kind?: string },
+    filters?: { deviceId?: string; kind?: string; appId?: string },
   ): Promise<ServiceConnectionRecord[]> {
     try {
       const conditions = [eq(serviceConnections.userUid, userUid)];
@@ -1525,6 +1525,9 @@ export class MyShellSqliteRepository {
       }
       if (filters?.kind && filters.kind !== "all") {
         conditions.push(eq(serviceConnections.kind, filters.kind));
+      }
+      if (filters?.appId && filters.appId !== "all") {
+        conditions.push(eq(serviceConnections.appId, filters.appId));
       }
       const rows = await db
         .select()
