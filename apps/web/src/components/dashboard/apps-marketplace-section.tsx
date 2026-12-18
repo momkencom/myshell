@@ -28,6 +28,7 @@ export function AppsMarketplaceSection() {
   const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
   const [query, setQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "installed" | "available">("all");
+  const [categoryFilter, setCategoryFilter] = React.useState("all");
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
   const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
@@ -75,16 +76,18 @@ export function AppsMarketplaceSection() {
     () => new Set(installations.filter((item) => item.enabled).map((item) => item.appId)),
     [installations],
   );
+  const categories = React.useMemo(() => [...new Set(apps.map((app) => app.category).filter(Boolean))].sort(), [apps]);
   const filteredApps = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
     return apps.filter((app) => {
       const installed = installedIds.has(app.id);
       const matchesStatus = statusFilter === "all" || (statusFilter === "installed" ? installed : !installed);
+      const matchesCategory = categoryFilter === "all" || app.category === categoryFilter;
       const matchesQuery = !needle || [app.name, app.publisher, app.category, app.description, ...app.capabilities]
         .join(" ").toLowerCase().includes(needle);
-      return matchesStatus && matchesQuery;
+      return matchesStatus && matchesCategory && matchesQuery;
     });
-  }, [apps, installedIds, query, statusFilter]);
+  }, [apps, categoryFilter, installedIds, query, statusFilter]);
 
   const toggleInstall = async (app: MarketplaceApp) => {
     setBusyAppId(app.id);
@@ -178,6 +181,21 @@ export function AppsMarketplaceSection() {
           {isAr ? `عرض ${filteredApps.length} من ${apps.length}` : `Showing ${filteredApps.length} of ${apps.length}`}
         </span>
       </div>
+
+      {categories.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={isAr ? "فئات التطبيقات" : "App categories"}>
+          <Button type="button" size="sm" variant={categoryFilter === "all" ? "secondary" : "ghost"}
+            aria-pressed={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>
+            {isAr ? "كل الفئات" : "All categories"}
+          </Button>
+          {categories.map((category) => (
+            <Button key={category} type="button" size="sm" variant={categoryFilter === category ? "secondary" : "ghost"}
+              aria-pressed={categoryFilter === category} onClick={() => setCategoryFilter(category)}>
+              {category}
+            </Button>
+          ))}
+        </div>
+      )}
 
       {loading ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
