@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPublicAddress, validateResolvedAddresses } from "./proxy-transport.js";
+import { isPublicAddress, validateDirectRequestInput, validateResolvedAddresses } from "./proxy-transport.js";
 
 describe("direct proxy DNS destination validation", () => {
   it("allows globally routable IPv4 and IPv6 addresses", () => {
@@ -32,5 +32,34 @@ describe("direct proxy DNS destination validation", () => {
     ])).toBe(false);
     expect(validateResolvedAddresses([{ address: "93.184.216.34", family: 4 }])).toBe(true);
     expect(validateResolvedAddresses([])).toBe(false);
+  });
+});
+
+
+describe("direct proxy request validation", () => {
+  it("allows supported methods and narrowly scoped service headers", () => {
+    expect(validateDirectRequestInput({ method: "POST", headers: { Authorization: "Bearer token", "Content-Type": "application/json", "X-API-Key": "secret" }, body: "{}" })).toBeNull();
+    expect(validateDirectRequestInput({ method: "GET", headers: {}, body: undefined })).toBeNull();
+  });
+
+  it("rejects unsupported and method-override requests", () => {
+    expect(validateDirectRequestInput({ method: "TRACE", headers: {}, body: undefined })).toBe("unsupported-upstream-method");
+    expect(validateDirectRequestInput({ method: "POST", headers: { "X-HTTP-Method-Override": "DELETE" }, body: "{}" })).toBe("unsupported-upstream-request-header");
+  });
+
+  it("rejects hop-by-hop, routing, cookie, and framing headers", () => {
+    for (const name of ["Host", "Connection", "Transfer-Encoding", "Content-Length", "Proxy-Authorization", "Cookie", "Expect"]) {
+      expect(validateDirectRequestInput({ method: "GET", headers: { [name]: "x" }, body: undefined }), name).toBe("unsafe-upstream-request-header");
+    }
+  });
+
+  it("rejects header injection and bodies on GET/HEAD", () => {
+    expect(validateDirectRequestInput({ method: "POST", headers: { "X-API-Key": "safe\r\nInjected: yes" }, body: "{}" })).toBe("unsafe-upstream-request-header");
+    expect(validateDirectRequestInput({ method: "GET", headers: {}, body: "unexpected" })).toBe("upstream-method-body-not-allowed");
+  });
+
+  it("bounds UTF-8 request bodies", () => {
+    expect(validateDirectRequestInput({ method: "POST", headers: {}, body: "x".repeat(256 * 1024) })).toBeNull();
+    expect(validateDirectRequestInput({ method: "POST", headers: {}, body: "x".repeat(256 * 1024 + 1) })).toBe("upstream-request-body-too-large");
   });
 });
