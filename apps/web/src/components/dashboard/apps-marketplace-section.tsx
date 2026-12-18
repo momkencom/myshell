@@ -1,0 +1,179 @@
+"use client";
+
+import * as React from "react";
+import type { AppInstallationRecord, AppManifestRecord } from "@myshell/contracts";
+import { ArrowUpRight, Check, Cloud, Container, Github, GitBranch, Network, Package, Search, Slack, Store, Unplug } from "lucide-react";
+import { toast } from "sonner";
+import { authFetch, useLocale } from "@/components/providers";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+
+type MarketplaceApp = AppManifestRecord & { installed: boolean };
+
+const APP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  github: Github,
+  coolify: Cloud,
+  docker: Container,
+  gitlab: GitBranch,
+  slack: Slack,
+  "generic-rest": Network,
+  "generic-mcp": Package,
+};
+
+export function AppsMarketplaceSection() {
+  const { locale } = useLocale();
+  const isAr = locale === "ar";
+  const [apps, setApps] = React.useState<MarketplaceApp[]>([]);
+  const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
+  const [query, setQuery] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
+  const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const [marketplaceRes, installedRes] = await Promise.all([
+        authFetch("/v1/apps/marketplace", { cache: "no-store" }),
+        authFetch("/v1/apps/installed", { cache: "no-store" }),
+      ]);
+      if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
+      const marketplace = await marketplaceRes.json() as { apps?: MarketplaceApp[] };
+      const installed = await installedRes.json() as { installations?: AppInstallationRecord[] };
+      setApps(Array.isArray(marketplace.apps) ? marketplace.apps : []);
+      setInstallations(Array.isArray(installed.installations) ? installed.installations : []);
+    } catch {
+      toast.error(isAr ? "تعذر تحميل سوق التطبيقات." : "Unable to load the apps marketplace.");
+    } finally {
+      setLoading(false);
+    }
+  }, [isAr]);
+
+  React.useEffect(() => { void load(); }, [load]);
+
+  const installedIds = React.useMemo(
+    () => new Set(installations.filter((item) => item.enabled).map((item) => item.appId)),
+    [installations],
+  );
+  const filteredApps = React.useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return apps.filter((app) => !needle || [
+      app.name, app.publisher, app.category, app.description, ...app.capabilities,
+    ].join(" ").toLowerCase().includes(needle));
+  }, [apps, query]);
+
+  const toggleInstall = async (app: MarketplaceApp) => {
+    setBusyAppId(app.id);
+    try {
+      const response = await authFetch(
+        app.installed ? `/v1/apps/${encodeURIComponent(app.id)}` : `/v1/apps/${encodeURIComponent(app.id)}/install`,
+        { method: app.installed ? "DELETE" : "POST" },
+      );
+      if (!response.ok) throw new Error("marketplace-action-failed");
+      toast.success(app.installed
+        ? (isAr ? "تمت إزالة التطبيق." : "App uninstalled.")
+        : (isAr ? "تم تثبيت التطبيق." : "App installed."));
+      await load();
+    } catch {
+      toast.error(isAr ? "تعذر تنفيذ العملية." : "The operation could not be completed.");
+    } finally {
+      setBusyAppId(null);
+    }
+  };
+
+  const installedCount = apps.filter((app) => installedIds.has(app.id)).length;
+
+  return (
+    <section className="space-y-5" dir={isAr ? "rtl" : "ltr"}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Store className="size-5 text-primary" aria-hidden="true" />
+            <h2 className="text-xl font-semibold">{isAr ? "سوق تطبيقات MyShell" : "MyShell Apps Marketplace"}</h2>
+          </div>
+          <p className="max-w-2xl text-sm text-muted-foreground">
+            {isAr
+              ? "ثبّت التطبيقات مرة واحدة، ثم أضف اتصالات وحسابات متعددة باستخدام API أو MCP وطرق المصادقة المناسبة."
+              : "Install apps once, then add multiple accounts and connections using API, MCP, and the authentication method each provider supports."}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm">
+          <Check className="size-4 text-emerald-600" />
+          <span>{isAr ? "التطبيقات المثبتة" : "Installed apps"}: <strong>{installedCount}</strong> / {apps.length}</span>
+        </div>
+      </div>
+
+      <div className="relative">
+        <Search className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input value={query} onChange={(event) => setQuery(event.target.value)}
+          placeholder={isAr ? "ابحث عن تطبيق أو قدرة..." : "Search apps or capabilities..."}
+          className="min-h-11 ps-9" />
+      </div>
+
+      {loading ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, index) => (
+            <div key={index} className="h-52 animate-pulse rounded-xl border bg-muted/30" />
+          ))}
+        </div>
+      ) : filteredApps.length === 0 ? (
+        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">
+          {isAr ? "لا توجد تطبيقات مطابقة لبحثك." : "No apps match your search."}
+        </div>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {filteredApps.map((app) => {
+            const Icon = APP_ICONS[app.id] ?? Package;
+            const installed = installedIds.has(app.id);
+            return (
+              <Card key={app.id} className="flex min-w-0 flex-col">
+                <CardHeader className="space-y-3 pb-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex size-11 items-center justify-center rounded-xl border bg-muted/40">
+                      <Icon className="size-6" aria-hidden="true" />
+                    </div>
+                    {installed && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                        <Check className="size-3" /> {isAr ? "مثبّت" : "Installed"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <CardTitle className="text-base">{app.name}</CardTitle>
+                    <CardDescription className="min-h-10 text-xs leading-5">{app.description}</CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="mt-auto space-y-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {app.protocols.map((protocol) => (
+                      <span key={protocol} className="rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase">{protocol}</span>
+                    ))}
+                    {app.authMethods.map((method) => (
+                      <span key={method} className="rounded-md bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                        {method === "bearer-token" ? "Token" : method === "api-key" ? "API Key" : method.toUpperCase()}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {app.capabilities.slice(0, 3).map((capability) => (
+                      <span key={capability} className="max-w-full truncate text-[10px] text-muted-foreground">{capability}</span>
+                    ))}
+                    {app.capabilities.length > 3 && <span className="text-[10px] text-muted-foreground">+{app.capabilities.length - 3}</span>}
+                  </div>
+                  <Button className="w-full" variant={installed ? "outline" : "default"}
+                    disabled={busyAppId === app.id} onClick={() => void toggleInstall(app)}>
+                    {busyAppId === app.id
+                      ? (isAr ? "جارٍ التنفيذ..." : "Working...")
+                      : installed
+                        ? <><Unplug className="me-2 size-4" />{isAr ? "إزالة التثبيت" : "Uninstall"}</>
+                        : <><ArrowUpRight className="me-2 size-4" />{isAr ? "تثبيت التطبيق" : "Install app"}</>}
+                  </Button>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
