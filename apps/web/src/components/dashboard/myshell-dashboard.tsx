@@ -403,6 +403,7 @@ export function MyShellDashboard() {
                     navigateTab(item.id);
                     closeDrawer?.();
                   }}
+                  aria-current={active ? "page" : undefined}
                   className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors min-h-[40px] whitespace-nowrap ${
                     active
                       ? "bg-primary text-primary-foreground"
@@ -688,9 +689,10 @@ export function MyShellDashboard() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col xl:flex-row">
+    <div className="min-h-dvh overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
+      <a href="#main-content" className="sr-only z-[100] rounded-md bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:start-4 focus:top-4">{locale === "ar" ? "تجاوز إلى المحتوى" : "Skip to content"}</a>
       {/* Desktop Sidebar (256px logical-start) */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-e bg-card">
         <div className="flex h-14 items-center gap-2.5 px-5 border-b shrink-0">
           <Shield className="size-5 shrink-0 text-primary" aria-hidden="true" />
           <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
@@ -824,7 +826,7 @@ export function MyShellDashboard() {
         </header>
 
         {/* Desktop Top Header */}
-        <header className="hidden xl:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
+        <header className="hidden lg:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
             <span aria-hidden="true">/</span>
@@ -874,7 +876,7 @@ export function MyShellDashboard() {
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-7 max-w-7xl w-full mx-auto space-y-6">
+        <main id="main-content" tabIndex={-1} className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-7 lg:pb-8 max-w-7xl w-full mx-auto space-y-6 outline-none">
           <div className="space-y-1">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
               {activeSectionMeta.title}
@@ -1000,7 +1002,7 @@ export function MyShellDashboard() {
       {/* Mobile Bottom Thumb-Zone Tab Bar (64px) — stays under 15% sticky budget */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md xl:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
       >
         <div className="grid h-full grid-cols-5 items-center">
           {mobileBottomNavItems.map((item) => {
@@ -1012,6 +1014,7 @@ export function MyShellDashboard() {
                 key={item.id}
                 type="button"
                 onClick={() => navigateTab(item.id)}
+                aria-current={active ? "page" : undefined}
                 className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
                   active ? "text-primary font-semibold" : "text-muted-foreground"
                 }`}
