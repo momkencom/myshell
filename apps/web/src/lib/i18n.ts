@@ -127,6 +127,7 @@ export const dictionaries = {
     },
     servicesHub: {
       addService: "إضافة خدمة / API / MCP",
+      appNotInstalled: "ثبّت التطبيق من سوق التطبيقات أولاً قبل إنشاء اتصال له.",
       editService: "تعديل اتصال الخدمة",
       searchPlaceholder: "ابحث باسم الخدمة أو الرابط أو النوع...",
       empty: "لا توجد خدمات مسجلة بعد. أضف خدمة Coolify أو Docker أو API أو MCP للبدء.",
@@ -747,6 +748,7 @@ export const dictionaries = {
     },
     servicesHub: {
       addService: "Register Service / API / MCP",
+      appNotInstalled: "Install this app from the Marketplace before creating a connection.",
       editService: "Edit Service Connection",
       searchPlaceholder: "Search service name, URL, or kind...",
       empty: "No services registered yet. Add Coolify, Docker, Database, REST API, or external MCP to start.",
