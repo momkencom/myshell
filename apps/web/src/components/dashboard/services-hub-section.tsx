@@ -66,6 +66,15 @@ const SERVICE_KINDS: ServiceConnectionKind[] = [
 
 const AUTH_TYPES: ServiceAuthType[] = ["none", "bearer", "api-key", "basic"];
 
+function isMcpEndpoint(kind: ServiceConnectionKind, endpointUrl: string): boolean {
+  if (kind === "mcp") return true;
+  try {
+    return /\/mcp(?:\/|$)/i.test(new URL(endpointUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 type DiscoveredMcpTool = {
   name: string;
   description?: string;
@@ -239,7 +248,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
         payload.vaultSecretId = null;
       }
       if (tokenInput.trim()) payload.token = tokenInput.trim();
-      if (kind === "mcp") {
+      if (isMcpEndpoint(kind, endpointUrl)) {
         const names = allowedToolsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
         if (names.length > 200 || names.some((value) => !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(value))) {
           toast.error(locale === "ar" ? "تحقق من أسماء الأدوات (حتى 200 أداة)." : "Check tool names (up to 200 tools).");
@@ -295,7 +304,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   };
 
   const handleDiscoverTools = async () => {
-    if (!editing || editing.kind !== "mcp") return;
+    if (!editing || !isMcpEndpoint(editing.kind, editing.endpointUrl)) return;
     setDiscoveringTools(true);
     setDiscoveryCompleted(false);
     try {
@@ -348,10 +357,10 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
   const openInvoke = (conn: ServiceConnectionRecord) => {
     setInvokeTarget(conn);
-    setInvokeMethod(conn.kind === "mcp" ? "POST" : "GET");
+    setInvokeMethod(isMcpEndpoint(conn.kind, conn.endpointUrl) ? "POST" : "GET");
     setInvokePath("");
-    setInvokeMcpTool(conn.kind === "mcp" ? conn.allowedTools?.[0] ?? "" : "");
-    setInvokeBody(conn.kind === "mcp" ? "{}" : "");
+    setInvokeMcpTool(isMcpEndpoint(conn.kind, conn.endpointUrl) ? conn.allowedTools?.[0] ?? "" : "");
+    setInvokeBody(isMcpEndpoint(conn.kind, conn.endpointUrl) ? "{}" : "");
     setInvokeOutput(null);
   };
 
@@ -372,7 +381,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
         method: invokeMethod,
         path: invokePath.trim(),
       };
-      if (invokeTarget.kind === "mcp" && invokeMcpTool.trim()) {
+      if (isMcpEndpoint(invokeTarget.kind, invokeTarget.endpointUrl) && invokeMcpTool.trim()) {
         const mcpArguments = parsedBody ?? {};
         if (typeof mcpArguments !== "object" || mcpArguments === null || Array.isArray(mcpArguments)) {
           toast.error(t.servicesHub.invalidMcpArguments);
@@ -517,7 +526,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{conn.aiEnabled ? t.servicesHub.aiReadyLabel : t.servicesHub.aiDisabledLabel}</span>
-                          {conn.kind === "mcp" && (
+                          {isMcpEndpoint(conn.kind, conn.endpointUrl) && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span>{t.servicesHub.allowedToolsCount.replace("{count}", String(conn.allowedTools?.length ?? 0))}</span>
@@ -784,7 +793,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
               </div>
             )}
 
-            {kind === "mcp" && (
+            {isMcpEndpoint(kind, endpointUrl) && (
               <div className="space-y-1.5">
                 <Label htmlFor="svc-allowed-tools" className="text-xs font-medium">
                   {locale === "ar" ? "الأدوات المسموح بها" : "Allowed MCP tools"}
@@ -940,7 +949,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
               </div>
             </div>
 
-            {invokeTarget?.kind === "mcp" && (
+            {invokeTarget && isMcpEndpoint(invokeTarget.kind, invokeTarget.endpointUrl) && (
               <div className="space-y-1.5">
                 <Label htmlFor="invoke-mcp-tool" className="text-xs font-medium">
                   {t.servicesHub.mcpToolNameLabel}
@@ -968,7 +977,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
             <div className="space-y-1.5">
               <Label htmlFor="invoke-body" className="text-xs font-medium">
-                {invokeTarget?.kind === "mcp" ? t.servicesHub.mcpArgumentsLabel : t.servicesHub.payloadBodyLabel}
+                {invokeTarget && isMcpEndpoint(invokeTarget.kind, invokeTarget.endpointUrl) ? t.servicesHub.mcpArgumentsLabel : t.servicesHub.payloadBodyLabel}
               </Label>
               <textarea
                 id="invoke-body"
@@ -983,7 +992,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
             <Button
               type="submit"
-              disabled={invoking || (invokeTarget?.kind === "mcp" && !invokeMcpTool.trim())}
+              disabled={invoking || (Boolean(invokeTarget && isMcpEndpoint(invokeTarget.kind, invokeTarget.endpointUrl)) && !invokeMcpTool.trim())}
               className="w-full min-h-[42px]"
             >
               <Terminal className="size-4" aria-hidden="true" />
