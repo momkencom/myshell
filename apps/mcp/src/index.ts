@@ -463,6 +463,35 @@ const TOOL_DEFINITIONS = [
   },
 ] as const;
 
+const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
+  devices_list: ["devices:read"],
+  files_list: ["files:read"],
+  files_read: ["files:read"],
+  files_search: ["files:read"],
+  files_write_patch: ["files:write"],
+  files_edit_block: ["files:write"],
+  processes_list: ["processes:read", "devices:read"],
+  process_start: ["terminal:exec"],
+  process_output: ["processes:read", "devices:read"],
+  process_terminate: ["terminal:exec"],
+  jobs_list: ["jobs:read", "devices:read"],
+  jobs_start: ["jobs:write"],
+  jobs_status: ["jobs:read", "devices:read"],
+  terminal_exec: ["terminal:exec"],
+  browser_navigate: ["browser:read", "browser:write"],
+  browser_extract: ["browser:read", "browser:write"],
+  browser_screenshot: ["browser:read", "browser:write"],
+  browser_click: ["browser:write"],
+  browser_type: ["browser:write"],
+  security_evaluate: ["security:read"],
+  services_list: ["services:read", "devices:read"],
+  services_invoke: ["services:invoke"],
+  env_list_scoped: ["env:read", "devices:read"],
+  docker_inspect: ["docker:read", "devices:read"],
+  nginx_status: ["nginx:read", "devices:read"],
+  systemctl_status: ["systemctl:read", "devices:read"],
+};
+
 function hasUnknownKeys(obj: Record<string, unknown>, allowedKeys: string[]): boolean {
   return Object.keys(obj).some((k) => !allowedKeys.includes(k));
 }
@@ -569,7 +598,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         res.status(200).json({
           jsonrpc: "2.0",
           id,
-          result: { tools: TOOL_DEFINITIONS },
+          result: { tools: TOOL_DEFINITIONS.filter((tool) => hasScope(verifiedToken, TOOL_REQUIRED_SCOPES[tool.name] ?? [])) },
         });
         return;
       }
@@ -1116,7 +1145,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
 
         if (toolName === "jobs_start") {
-          if (!hasScope(verifiedToken, ["jobs:write", "files:read"])) {
+          if (!hasScope(verifiedToken, ["jobs:write"])) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
@@ -1627,7 +1656,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
 
         if (toolName === "services_invoke") {
-          if (!hasScope(verifiedToken, ["devices:read", "services:invoke", "files:read"])) {
+          if (!hasScope(verifiedToken, ["services:invoke"])) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
@@ -1707,7 +1736,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
 
         if (toolName === "docker_inspect") {
-          if (!hasScope(verifiedToken, ["devices:read", "processes:read"])) {
+          if (!hasScope(verifiedToken, ["docker:read", "devices:read"])) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
@@ -1760,7 +1789,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
 
         if (toolName === "nginx_status") {
-          if (!hasScope(verifiedToken, ["devices:read"])) {
+          if (!hasScope(verifiedToken, ["nginx:read", "devices:read"])) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
@@ -1812,7 +1841,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
 
         if (toolName === "systemctl_status") {
-          if (!hasScope(verifiedToken, ["devices:read"])) {
+          if (!hasScope(verifiedToken, ["systemctl:read", "devices:read"])) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
