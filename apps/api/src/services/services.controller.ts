@@ -19,6 +19,7 @@ import type {
 } from "@myshell/contracts";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import { getAppManifest } from "./apps-marketplace.catalog.js";
 
 const VALID_KINDS = new Set<ServiceConnectionKind>([
   "coolify",
@@ -72,6 +73,7 @@ export class ServicesController {
     body: {
       name?: string;
       kind?: ServiceConnectionKind;
+      appId?: string;
       deviceId?: string;
       transport?: ServiceTransport;
       endpointUrl?: string;
@@ -104,6 +106,7 @@ export class ServicesController {
     const res = await this.store.createServiceConnection(uid, {
       name: body.name,
       kind,
+      ...(typeof body.appId === "string" && getAppManifest(body.appId) ? { appId: body.appId } : {}),
       transport,
       endpointUrl: body.endpointUrl,
       authType,
@@ -138,6 +141,7 @@ export class ServicesController {
     body: {
       name?: string;
       kind?: ServiceConnectionKind;
+      appId?: string | null;
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
@@ -155,6 +159,12 @@ export class ServicesController {
     const patch: Parameters<MyShellStore["updateServiceConnection"]>[2] = {};
     if (typeof body.name === "string") patch.name = body.name;
     if (body.kind && VALID_KINDS.has(body.kind)) patch.kind = body.kind;
+    if (body.appId !== undefined) {
+      if (body.appId !== null && (typeof body.appId !== "string" || !getAppManifest(body.appId))) {
+        throw new BadRequestException({ error: "app-not-found" });
+      }
+      patch.appId = body.appId;
+    }
     if (body.deviceId !== undefined) patch.deviceId = body.deviceId;
     if (body.transport && VALID_TRANSPORTS.has(body.transport)) patch.transport = body.transport;
     if (typeof body.endpointUrl === "string") patch.endpointUrl = body.endpointUrl;
