@@ -27,6 +27,7 @@ export function AppsMarketplaceSection() {
   const [apps, setApps] = React.useState<MarketplaceApp[]>([]);
   const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
   const [query, setQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "installed" | "available">("all");
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
   const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
@@ -76,10 +77,14 @@ export function AppsMarketplaceSection() {
   );
   const filteredApps = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return apps.filter((app) => !needle || [
-      app.name, app.publisher, app.category, app.description, ...app.capabilities,
-    ].join(" ").toLowerCase().includes(needle));
-  }, [apps, query]);
+    return apps.filter((app) => {
+      const installed = installedIds.has(app.id);
+      const matchesStatus = statusFilter === "all" || (statusFilter === "installed" ? installed : !installed);
+      const matchesQuery = !needle || [app.name, app.publisher, app.category, app.description, ...app.capabilities]
+        .join(" ").toLowerCase().includes(needle);
+      return matchesStatus && matchesQuery;
+    });
+  }, [apps, installedIds, query, statusFilter]);
 
   const toggleInstall = async (app: MarketplaceApp) => {
     setBusyAppId(app.id);
@@ -160,6 +165,18 @@ export function AppsMarketplaceSection() {
         <Input value={query} onChange={(event) => setQuery(event.target.value)}
           placeholder={isAr ? "ابحث عن تطبيق أو قدرة..." : "Search apps or capabilities..."}
           className="min-h-11 ps-9" />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={isAr ? "تصفية التطبيقات" : "Filter apps"}>
+        {([["all", isAr ? "الكل" : "All", apps.length], ["installed", isAr ? "مثبّتة" : "Installed", installedCount], ["available", isAr ? "غير مثبّتة" : "Available", apps.length - installedCount]] as const).map(([value, label, count]) => (
+          <Button key={value} type="button" size="sm" variant={statusFilter === value ? "default" : "outline"}
+            aria-pressed={statusFilter === value} onClick={() => setStatusFilter(value)}>
+            {label}<span className="ms-2 rounded-full bg-background/20 px-1.5 py-0.5 text-[10px] tabular-nums">{count}</span>
+          </Button>
+        ))}
+        <span className="ms-auto text-xs text-muted-foreground" aria-live="polite">
+          {isAr ? `عرض ${filteredApps.length} من ${apps.length}` : `Showing ${filteredApps.length} of ${apps.length}`}
+        </span>
       </div>
 
       {loading ? (
