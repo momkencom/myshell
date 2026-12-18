@@ -277,7 +277,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
       );
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        const reason = (t.reasons as Record<string, string>)[data.error ?? ""] ?? data.error ?? t.empty.error;
+        const reason = data.error === "app-not-installed"
+          ? t.servicesHub.appNotInstalled
+          : (t.reasons as Record<string, string>)[data.error ?? ""] ?? data.error ?? t.empty.error;
         toast.error(reason);
         return;
       }
