@@ -202,7 +202,7 @@ export function AppsMarketplaceSection() {
                               <span className="shrink-0 rounded-md border px-2 py-1">{connection.status}</span>
                             </div>
                           ))}
-                          <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => { window.location.href = "/services"; }}>
+                          <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => { window.location.href = `/services?appId=${encodeURIComponent(app.id)}`; }}>
                             {isAr ? "فتح مركز الخدمات" : "Open Services Hub"}
                           </Button>
                         </div>
