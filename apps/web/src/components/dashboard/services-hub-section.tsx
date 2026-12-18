@@ -148,7 +148,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   }, [devices, deviceId]);
 
   const selectedAllowedToolNames = React.useMemo(
-    () => new Set(allowedToolsText.split(/[\\n,]+/).map((value) => value.trim()).filter(Boolean)),
+    () => new Set(allowedToolsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean)),
     [allowedToolsText],
   );
 
@@ -325,7 +325,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
   const toggleAllowedTool = (toolName: string, checked: boolean) => {
     const next = new Set(
-      allowedToolsText.split(/[\\n,]+/).map((value) => value.trim()).filter(Boolean),
+      allowedToolsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean),
     );
     if (checked) next.add(toolName);
     else next.delete(toolName);
