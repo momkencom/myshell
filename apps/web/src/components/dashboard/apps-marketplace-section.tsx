@@ -33,6 +33,7 @@ export function AppsMarketplaceSection() {
   const [connectionDetails, setConnectionDetails] = React.useState<Record<string, Array<{ id: string; name: string; kind: string; status: string; endpointUrl: string }>>>({});
   const [expandedAppId, setExpandedAppId] = React.useState<string | null>(null);
   const [testingConnectionId, setTestingConnectionId] = React.useState<string | null>(null);
+  const [deletingConnectionId, setDeletingConnectionId] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -114,6 +115,24 @@ export function AppsMarketplaceSection() {
       setTestingConnectionId(null);
     }
   };
+  const deleteConnection = async (connection: { id: string; name: string }) => {
+    const confirmed = window.confirm(isAr
+      ? `هل تريد إزالة اتصال "${connection.name}"؟ لا يمكن التراجع عن هذا الإجراء.`
+      : `Remove the "${connection.name}" connection? This cannot be undone.`);
+    if (!confirmed) return;
+    setDeletingConnectionId(connection.id);
+    try {
+      const response = await authFetch(`/v1/services/${encodeURIComponent(connection.id)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("connection-delete-failed");
+      toast.success(isAr ? "تمت إزالة الاتصال." : "Connection removed.");
+      await load();
+    } catch {
+      toast.error(isAr ? "تعذر إزالة الاتصال." : "Unable to remove the connection.");
+    } finally {
+      setDeletingConnectionId(null);
+    }
+  };
+
   const installedCount = apps.filter((app) => installedIds.has(app.id)).length;
 
   return (
@@ -222,6 +241,11 @@ export function AppsMarketplaceSection() {
                                 </Button>
                                 <Button type="button" size="sm" variant="outline" onClick={() => { window.location.href = `/services?appId=${encodeURIComponent(app.id)}&edit=${encodeURIComponent(connection.id)}`; }}>
                                   {isAr ? "تعديل" : "Edit"}
+                                </Button>
+                                <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive"
+                                  disabled={deletingConnectionId === connection.id}
+                                  onClick={() => void deleteConnection(connection)}>
+                                  {deletingConnectionId === connection.id ? (isAr ? "إزالة..." : "Removing...") : (isAr ? "إزالة" : "Remove")}
                                 </Button>
                               </div>
                             </div>
