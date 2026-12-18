@@ -121,6 +121,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
   // Testing / Invoking state
   const [testingId, setTestingId] = React.useState<string | null>(null);
+  const [testFeedback, setTestFeedback] = React.useState<Record<string, { ok: boolean; message: string }>>({});
   const [invokeTarget, setInvokeTarget] = React.useState<ServiceConnectionRecord | null>(null);
   const [invokeMethod, setInvokeMethod] = React.useState<"GET" | "POST" | "PUT" | "PATCH" | "DELETE">("GET");
   const [invokePath, setInvokePath] = React.useState("");
@@ -303,18 +304,21 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
 
   const handleTest = async (conn: ServiceConnectionRecord) => {
     setTestingId(conn.id);
+    setTestFeedback((current) => { const next = { ...current }; delete next[conn.id]; return next; });
     try {
-      const res = await authFetch(`/v1/services/${encodeURIComponent(conn.id)}/test`, {
-        method: "POST",
-      });
-      if (!res.ok) throw new Error("Failed");
-      const data = (await res.json()) as { ok: boolean; status: string; message: string };
+      const res = await authFetch(`/v1/services/${encodeURIComponent(conn.id)}/test`, { method: "POST" });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; status?: string; message?: string; error?: string };
+      const message = data.message || data.error || (res.ok ? t.empty.error : `${res.status} ${res.statusText}`);
+      const ok = res.ok && data.ok === true;
+      setTestFeedback((current) => ({ ...current, [conn.id]: { ok, message } }));
       await loadData();
       await onUpdated();
-      if (data.ok) toast.success(`${conn.name}: ${data.message}`);
-      else toast.error(`${conn.name}: ${data.message}`);
+      if (ok) toast.success(`${conn.name}: ${message}`);
+      else toast.error(`${conn.name}: ${message}`);
     } catch {
-      toast.error(t.empty.error);
+      const message = locale === "ar" ? "تعذر الوصول إلى خدمة الاختبار. تحقق من الشبكة وحاول مجدداً." : "Could not reach the test service. Check the network and try again.";
+      setTestFeedback((current) => ({ ...current, [conn.id]: { ok: false, message } }));
+      toast.error(`${conn.name}: ${message}`);
     } finally {
       setTestingId(null);
     }
@@ -591,6 +595,12 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                       )}
                     </div>
                   </div>
+
+                  {testFeedback[conn.id] && (
+                    <p role="status" aria-live="polite" className={`rounded-md px-3 py-2 text-xs ${testFeedback[conn.id].ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive"}`}>
+                      {testFeedback[conn.id].message}
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-2">
