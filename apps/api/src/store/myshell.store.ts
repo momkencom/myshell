@@ -1699,6 +1699,17 @@ export class MyShellStore {
     return { installations, apps };
   }
 
+  async listAppConnections(userUid: string, appId: string): Promise<{
+    installed: boolean;
+    connections: ServiceConnectionRecord[];
+  }> {
+    const installations = await this.repo.listAppInstallations(userUid);
+    const installed = installations.some((item) => item.appId === appId && item.enabled);
+    if (!installed) return { installed: false, connections: [] };
+    const connections = await this.repo.listServiceConnections(userUid, { appId });
+    return { installed: true, connections };
+  }
+
   async installMarketplaceApp(userUid: string, appId: string): Promise<{
     installation?: AppInstallationRecord;
     error?: string;
