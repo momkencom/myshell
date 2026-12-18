@@ -88,6 +88,11 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState("");
   const [kindFilter, setKindFilter] = React.useState<"all" | ServiceConnectionKind>("all");
+  const [editConnectionId] = React.useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const value = new URLSearchParams(window.location.search).get("edit");
+    return value && /^[a-zA-Z0-9_-]{2,128}$/.test(value) ? value : null;
+  });
   const [appIdFilter] = React.useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const value = new URLSearchParams(window.location.search).get("appId");
@@ -219,6 +224,11 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setModalOpen(true);
   };
 
+  React.useEffect(() => {
+    if (!editConnectionId || !connections.length) return;
+    const target = connections.find((connection) => connection.id === editConnectionId);
+    if (target) openEdit(target);
+  }, [connections, editConnectionId]);
   const applyKindDefaultUrl = (nextKind: ServiceConnectionKind) => {
     setKind(nextKind);
     if (editing) return;
