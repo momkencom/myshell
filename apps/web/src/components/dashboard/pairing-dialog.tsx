@@ -32,7 +32,7 @@ interface PairingDialogProps {
 }
 
 export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const [label, setLabel] = React.useState("");
   const [platform, setPlatform] = React.useState<Platform>("linux");
   const [creating, setCreating] = React.useState(false);
@@ -216,6 +216,8 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
                 <span className="font-mono uppercase">{session.targetPlatform}</span>
                 <span aria-hidden="true">·</span>
                 <span>{t.modes["read-only"]}</span>
+                <span aria-hidden="true">·</span>
+                <span>{t.pairingDialog.expiresAtLabel}: {new Intl.DateTimeFormat(locale === "ar" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(session.expiresAt))}</span>
               </div>
             </div>
 
