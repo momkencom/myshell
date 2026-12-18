@@ -140,6 +140,68 @@ export interface JobRecord {
   output?: string;
 }
 
+export type SecretScope = "workspace" | "device" | "service";
+
+export interface SecretVaultRecord {
+  id: string;
+  name: string;
+  description: string;
+  scope: SecretScope;
+  deviceId?: string;
+  serviceId?: string;
+  version: number;
+  maskedHint: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EnvScope = "workspace" | "device" | "service" | "ai-readable";
+export type EnvSyncDirection = "two-way" | "push-only" | "pull-only";
+export type EnvSyncStatus = "synced" | "pending-push" | "pending-pull" | "conflict";
+
+export interface EnvVariableRecord {
+  id: string;
+  key: string;
+  value: string;
+  isSecret: boolean;
+  vaultSecretId?: string;
+  scope: EnvScope;
+  targetId?: string;
+  syncDirection: EnvSyncDirection;
+  syncStatus: EnvSyncStatus;
+  lastSyncedAt?: string;
+  updatedAt: string;
+}
+
+export type ServiceConnectionKind = "coolify" | "docker" | "database" | "nginx" | "api" | "mcp" | "other";
+export type ServiceTransport = "device-tunnel" | "direct-http";
+export type ServiceAuthType = "none" | "bearer" | "api-key" | "basic";
+export type ServiceConnectionStatus = "unknown" | "healthy" | "unreachable" | "error";
+
+export interface ServiceConnectionRecord {
+  id: string;
+  name: string;
+  kind: ServiceConnectionKind;
+  deviceId?: string;
+  transport: ServiceTransport;
+  endpointUrl: string;
+  host?: string;
+  port?: number;
+  authType: ServiceAuthType;
+  authHeaderName?: string;
+  vaultSecretId?: string;
+  hasToken: boolean;
+  tokenMasked?: string;
+  aiEnabled: boolean;
+  allowedTools: string[];
+  description?: string;
+  status: ServiceConnectionStatus;
+  lastCheckedAt?: string;
+  lastStatusMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PlatformOverviewResponse {
   totalDevices: number;
   onlineDevices: number;
@@ -149,6 +211,10 @@ export interface PlatformOverviewResponse {
   deniedOperations: number;
   pendingApprovals: number;
   runningJobs: number;
+  totalServices?: number;
+  healthyServices?: number;
+  totalVaultSecrets?: number;
+  totalEnvVars?: number;
   devices: DeviceRecord[];
   pairingSessions: PairingSessionRecord[];
   recentAuditEvents: AuditEventRecord[];

@@ -2,7 +2,16 @@ import type { DeviceRecord, OperationRisk, Platform } from "@myshell/contracts";
 
 export interface ConsoleToolSpec {
   toolName: string;
-  toolGroup: "files" | "processes" | "terminal" | "browser";
+  toolGroup:
+    | "files"
+    | "processes"
+    | "terminal"
+    | "browser"
+    | "docker"
+    | "nginx"
+    | "systemctl"
+    | "env"
+    | "proxy";
   risk: OperationRisk;
   createJob: boolean;
 }
@@ -37,6 +46,20 @@ const CONSOLE_TOOL_SPECS: Record<string, ConsoleToolSpec> = {
   "browser.screenshot": { toolName: "browser.screenshot", toolGroup: "browser", risk: "read", createJob: false },
   "browser.click": { toolName: "browser.click", toolGroup: "browser", risk: "write", createJob: true },
   "browser.type": { toolName: "browser.type", toolGroup: "browser", risk: "write", createJob: true },
+  "docker.ps": { toolName: "docker.ps", toolGroup: "docker", risk: "read", createJob: false },
+  "docker.images": { toolName: "docker.images", toolGroup: "docker", risk: "read", createJob: false },
+  "docker.logs": { toolName: "docker.logs", toolGroup: "docker", risk: "read", createJob: false },
+  "docker.action": { toolName: "docker.action", toolGroup: "docker", risk: "write", createJob: true },
+  "nginx.status": { toolName: "nginx.status", toolGroup: "nginx", risk: "read", createJob: false },
+  "nginx.sites": { toolName: "nginx.sites", toolGroup: "nginx", risk: "read", createJob: false },
+  "nginx.test": { toolName: "nginx.test", toolGroup: "nginx", risk: "read", createJob: false },
+  "nginx.reload": { toolName: "nginx.reload", toolGroup: "nginx", risk: "write", createJob: true },
+  "systemctl.list": { toolName: "systemctl.list", toolGroup: "systemctl", risk: "read", createJob: false },
+  "systemctl.status": { toolName: "systemctl.status", toolGroup: "systemctl", risk: "read", createJob: false },
+  "systemctl.action": { toolName: "systemctl.action", toolGroup: "systemctl", risk: "privileged", createJob: true },
+  "env.sync_pull": { toolName: "env.sync_pull", toolGroup: "env", risk: "read", createJob: false },
+  "env.sync_push": { toolName: "env.sync_push", toolGroup: "env", risk: "write", createJob: true },
+  "proxy.http_request": { toolName: "proxy.http_request", toolGroup: "proxy", risk: "read", createJob: false },
 };
 
 export function resolveConsoleToolSpec(toolName: string): ConsoleToolSpec | null {
@@ -139,6 +162,7 @@ export function buildSandboxPreviewOutput(
   args: {
     command?: string;
     path?: string;
+    target?: string;
     pattern?: string;
     query?: string;
     processId?: string;
@@ -178,7 +202,8 @@ export function buildSandboxPreviewOutput(
         `Policy: mode=${device.policy.mode} · shell=${device.policy.shellEnabled ? "enabled" : "disabled"}`,
         `PID 104  myshell-agent      0.4% CPU   38MB RSS`,
         `PID 219  node-worker        1.1% CPU   64MB RSS`,
-        `PID 308  playwright-daemon  0.0% CPU   12MB RSS`,
+        `PID 308  nginx-master       0.2% CPU   24MB RSS`,
+        `PID 412  dockerd            0.8% CPU  112MB RSS`,
         `(Connect live agent WebSocket tunnel for real host process metrics)`,
       ].join("\n");
     case "process.start":
@@ -195,6 +220,98 @@ export function buildSandboxPreviewOutput(
         status: "running",
         exitCode: null,
         output: "Worker listening (sandbox preview — connect live agent for real stdout/stderr)",
+      });
+    case "docker.ps":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        device: device.name,
+        containers: [
+          {
+            id: "c91f8e2a4b10",
+            name: "coolify-proxy",
+            image: "traefik:v3.1",
+            status: "Up 6 days (healthy)",
+            ports: "0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp",
+            state: "running",
+          },
+          {
+            id: "a48d2b1c903e",
+            name: "myshell-postgres",
+            image: "postgres:16-alpine",
+            status: "Up 6 days (healthy)",
+            ports: "127.0.0.1:5432->5432/tcp",
+            state: "running",
+          },
+          {
+            id: "f320a77e129c",
+            name: "redis-cache",
+            image: "redis:7-alpine",
+            status: "Up 2 days",
+            ports: "127.0.0.1:6379->6379/tcp",
+            state: "running",
+          },
+        ],
+      });
+    case "docker.images":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        images: [
+          { repository: "traefik", tag: "v3.1", id: "sha256:8c12a9", size: "152MB" },
+          { repository: "postgres", tag: "16-alpine", id: "sha256:41f0b2", size: "242MB" },
+          { repository: "ghcr.io/coollabsio/coolify", tag: "4.0", id: "sha256:93e411", size: "488MB" },
+        ],
+      });
+    case "docker.logs":
+      return `[sandbox-preview:${device.name}] Container logs for ${args.target ?? args.command ?? "container"}:\n${new Date().toISOString()} INFO Ready to accept connections\n${new Date().toISOString()} INFO Healthcheck passed (200 OK)`;
+    case "docker.action":
+      return `[sandbox-preview:${device.name}] Docker action '${args.command ?? "restart"}' completed cleanly.`;
+    case "nginx.status":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        service: "nginx",
+        activeState: "active (running)",
+        version: "nginx/1.26.2",
+        configTest: "syntax is ok / test is successful",
+        workerProcesses: 4,
+      });
+    case "nginx.sites":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        sites: [
+          { name: "app.myshell.local.conf", serverName: "app.internal", upstream: "127.0.0.1:3000", tls: true, enabled: true },
+          { name: "coolify.internal.conf", serverName: "coolify.internal", upstream: "127.0.0.1:8000", tls: true, enabled: true },
+          { name: "staging-api.conf", serverName: "staging.internal", upstream: "127.0.0.1:4100", tls: false, enabled: false },
+        ],
+      });
+    case "nginx.test":
+      return "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful";
+    case "nginx.reload":
+      return `[sandbox-preview:${device.name}] Reloaded nginx configuration cleanly.`;
+    case "systemctl.list":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        units: [
+          { unit: "nginx.service", load: "loaded", active: "active", sub: "running", description: "A high performance web server and reverse proxy" },
+          { unit: "docker.service", load: "loaded", active: "active", sub: "running", description: "Docker Application Container Engine" },
+          { unit: "postgresql.service", load: "loaded", active: "active", sub: "running", description: "PostgreSQL RDBMS cluster" },
+          { unit: "myshell-agent.service", load: "loaded", active: "active", sub: "running", description: "MyShell Outbound Tunnel Agent" },
+          { unit: "redis-server.service", load: "loaded", active: "active", sub: "running", description: "Advanced key-value store" },
+        ],
+      });
+    case "systemctl.status":
+      return `● ${args.command ?? "nginx.service"} - Active: active (running)\n   Main PID: 308 (nginx)\n   Memory: 24.0M\n   Sandbox preview — connect live agent for host journalctl.`;
+    case "systemctl.action":
+      return `[sandbox-preview:${device.name}] Executed systemctl ${args.command ?? "status"} cleanly.`;
+    case "env.sync_pull":
+      return JSON.stringify({ mode: "sandbox-preview", entries: [] });
+    case "env.sync_push":
+      return JSON.stringify({ mode: "sandbox-preview", written: 0 });
+    case "proxy.http_request":
+      return JSON.stringify({
+        mode: "sandbox-preview",
+        status: 200,
+        url: args.url ?? "https://example.com",
+        note: "Live local-network proxy execution uses the device agent WebSocket tunnel.",
       });
     case "terminal.exec":
       return `[sandbox-preview:${device.platform}] $ ${args.command ?? ""}\nCompleted cleanly on policy-verified host (${device.hostname}).`;

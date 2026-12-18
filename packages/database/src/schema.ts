@@ -174,3 +174,73 @@ export const oauthCodes = sqliteTable("oauth_codes", {
   expiresAt: text("expires_at").notNull(),
   used: integer("used", { mode: "boolean" }).notNull().default(false),
 });
+
+export const vaultSecrets = sqliteTable("vault_secrets", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  scope: text("scope").notNull(),
+  deviceId: text("device_id"),
+  serviceId: text("service_id"),
+  version: integer("version").notNull().default(1),
+  ciphertext: text("ciphertext").notNull(),
+  iv: text("iv").notNull(),
+  authTag: text("auth_tag").notNull(),
+  maskedHint: text("masked_hint").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_vault_secrets_user_uid").on(table.userUid),
+]);
+
+export const envVariables = sqliteTable("env_variables", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  key: text("key").notNull(),
+  value: text("value").notNull().default(""),
+  ciphertext: text("ciphertext"),
+  iv: text("iv"),
+  authTag: text("auth_tag"),
+  isSecret: integer("is_secret", { mode: "boolean" }).notNull().default(false),
+  vaultSecretId: text("vault_secret_id"),
+  scope: text("scope").notNull(),
+  targetId: text("target_id"),
+  syncDirection: text("sync_direction").notNull().default("two-way"),
+  syncStatus: text("sync_status").notNull().default("pending-push"),
+  lastSyncedAt: text("last_synced_at"),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_env_variables_user_uid").on(table.userUid),
+  index("idx_env_variables_key").on(table.userUid, table.key),
+]);
+
+export const serviceConnections = sqliteTable("service_connections", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  kind: text("kind").notNull(),
+  deviceId: text("device_id"),
+  transport: text("transport").notNull(),
+  endpointUrl: text("endpoint_url").notNull(),
+  host: text("host"),
+  port: integer("port"),
+  authType: text("auth_type").notNull().default("bearer"),
+  authHeaderName: text("auth_header_name"),
+  vaultSecretId: text("vault_secret_id"),
+  tokenCiphertext: text("token_ciphertext"),
+  tokenIv: text("token_iv"),
+  tokenAuthTag: text("token_auth_tag"),
+  tokenMasked: text("token_masked"),
+  aiEnabled: integer("ai_enabled", { mode: "boolean" }).notNull().default(true),
+  allowedTools: text("allowed_tools", { mode: "json" }).$type<string[]>().notNull(),
+  description: text("description"),
+  status: text("status").notNull().default("unknown"),
+  lastCheckedAt: text("last_checked_at"),
+  lastStatusMessage: text("last_status_message"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_service_connections_user_uid").on(table.userUid),
+]);
+

@@ -1,7 +1,18 @@
 "use client";
 
 import type { DeviceRecord, PlatformOverviewResponse } from "@myshell/contracts";
-import { KeyRound, Laptop, ShieldAlert, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  Boxes,
+  Cpu,
+  Globe,
+  Laptop,
+  Lock,
+  Network,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
@@ -10,7 +21,19 @@ import { SemanticStatus } from "./status-label";
 interface OverviewSectionProps {
   overview: PlatformOverviewResponse;
   onSelectDevice: (device: DeviceRecord) => void;
-  onNavigate: (tab: "devices" | "audit" | "mcp") => void;
+  onNavigate: (
+    tab:
+      | "devices"
+      | "audit"
+      | "mcp"
+      | "services"
+      | "vault"
+      | "env"
+      | "docker"
+      | "processes"
+      | "nginx"
+      | "systemctl",
+  ) => void;
   onOpenPairing: () => void;
 }
 
@@ -36,17 +59,27 @@ export function OverviewSection({
       icon: ShieldCheck,
     },
     {
-      label: t.kpis.activePairingCodes,
-      value: overview.activePairingCodes,
-      sub: t.kpis.shortLived,
-      icon: KeyRound,
+      label: t.kpis.registeredServices,
+      value: overview.totalServices ?? 0,
+      sub: `${overview.healthyServices ?? 0} ${t.kpis.healthyServices}`,
+      icon: Network,
     },
     {
-      label: t.kpis.blockedAttempts,
-      value: overview.deniedOperations,
-      sub: t.kpis.failClosed,
-      icon: ShieldAlert,
+      label: t.kpis.vaultSecrets,
+      value: overview.totalVaultSecrets ?? 0,
+      sub: `${overview.totalEnvVars ?? 0} ${t.kpis.envVariables}`,
+      icon: Lock,
     },
+  ];
+
+  const platformShortcuts = [
+    { id: "services" as const, label: t.nav.services, icon: Network },
+    { id: "vault" as const, label: t.nav.vault, icon: Lock },
+    { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
+    { id: "docker" as const, label: t.nav.docker, icon: Boxes },
+    { id: "processes" as const, label: t.nav.processes, icon: Activity },
+    { id: "nginx" as const, label: t.nav.nginx, icon: Globe },
+    { id: "systemctl" as const, label: t.nav.systemctl, icon: Cpu },
   ];
 
   const reasonText = (reason: string) => {
@@ -93,6 +126,26 @@ export function OverviewSection({
                 <div className="text-xs text-muted-foreground mt-0.5 tabular-nums">{item.sub}</div>
               </CardContent>
             </Card>
+          );
+        })}
+      </div>
+
+      {/* Quick Enterprise Module Navigation Strip */}
+      <div className="flex flex-wrap items-center gap-2">
+        {platformShortcuts.map((shortcut) => {
+          const Icon = shortcut.icon;
+          return (
+            <Button
+              key={shortcut.id}
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onNavigate(shortcut.id)}
+              className="min-h-[40px] gap-2 bg-card whitespace-nowrap"
+            >
+              <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+              <span>{shortcut.label}</span>
+            </Button>
           );
         })}
       </div>

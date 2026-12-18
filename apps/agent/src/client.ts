@@ -48,6 +48,20 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "browser.screenshot",
   "browser.click",
   "browser.type",
+  "docker.ps",
+  "docker.images",
+  "docker.logs",
+  "docker.action",
+  "nginx.status",
+  "nginx.sites",
+  "nginx.test",
+  "nginx.reload",
+  "systemctl.list",
+  "systemctl.status",
+  "systemctl.action",
+  "env.sync_pull",
+  "env.sync_push",
+  "proxy.http_request",
 ]);
 
 function boundedString(value: unknown, maxLength: number, required = false): value is string | undefined {

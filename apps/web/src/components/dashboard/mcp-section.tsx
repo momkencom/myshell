@@ -54,10 +54,22 @@ const AVAILABLE_SCOPES = [
   "jobs:write",
   "terminal:exec",
   "security:read",
+  "services:read",
+  "services:invoke",
+  "env:read",
+  "docker:read",
+  "nginx:read",
+  "systemctl:read",
 ] as const;
 
 type McpTesterTool =
   | "devices_list"
+  | "services_list"
+  | "services_invoke"
+  | "env_list_scoped"
+  | "docker_inspect"
+  | "nginx_status"
+  | "systemctl_status"
   | "files_list"
   | "files_read"
   | "files_search"
@@ -256,6 +268,18 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
         args = { deviceId: selectedDeviceId, toolName: "files.scan", path: argInput };
       } else if (selectedTool === "terminal_exec") {
         args = { deviceId: selectedDeviceId, command: argInput };
+      } else if (selectedTool === "services_list") {
+        args = {};
+      } else if (selectedTool === "services_invoke") {
+        args = { serviceId: argInput, method: "GET", path: secondaryArg || "" };
+      } else if (selectedTool === "env_list_scoped") {
+        args = { targetId: argInput || undefined };
+      } else if (selectedTool === "docker_inspect") {
+        args = { deviceId: selectedDeviceId, action: secondaryArg === "images" ? "images" : "ps" };
+      } else if (selectedTool === "nginx_status") {
+        args = { deviceId: selectedDeviceId, action: secondaryArg === "sites" ? "sites" : secondaryArg === "test" ? "test" : "status" };
+      } else if (selectedTool === "systemctl_status") {
+        args = { deviceId: selectedDeviceId, ...(argInput.trim() ? { unit: argInput.trim() } : {}) };
       } else if (selectedTool === "security_evaluate") {
         args = {
           deviceId: selectedDeviceId,
@@ -322,6 +346,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
 
   const needsArgInput =
     selectedTool !== "devices_list" &&
+    selectedTool !== "services_list" &&
     selectedTool !== "processes_list" &&
     selectedTool !== "jobs_list";
 
@@ -341,7 +366,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
   return (
     <section className="space-y-5">
       <Tabs defaultValue="groups" className="space-y-5">
-        <TabsList className="h-auto p-1 flex-wrap">
+        <TabsList className="group-data-[orientation=horizontal]/tabs:h-auto p-1 flex-wrap">
           <TabsTrigger value="groups" className="min-h-[38px] px-4">
             {t.tokens.tabGroups}
           </TabsTrigger>
@@ -636,6 +661,21 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                           setArgInput("/Users/dawood/workspace/note.md");
                           setSecondaryArg("status=pending");
                           setTertiaryArg("status=active");
+                        } else if (tool === "services_list") {
+                          setArgInput("");
+                        } else if (tool === "services_invoke") {
+                          setArgInput("svc-1");
+                          setSecondaryArg("/");
+                        } else if (tool === "env_list_scoped") {
+                          setArgInput("");
+                        } else if (tool === "docker_inspect") {
+                          setArgInput("");
+                          setSecondaryArg("ps");
+                        } else if (tool === "nginx_status") {
+                          setArgInput("");
+                          setSecondaryArg("status");
+                        } else if (tool === "systemctl_status") {
+                          setArgInput("nginx.service");
                         } else if (tool === "security_evaluate") {
                           setArgInput("/Users/dawood/workspace/note.md");
                           setSecondaryArg("write");
@@ -647,6 +687,12 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="devices_list">devices_list</SelectItem>
+                        <SelectItem value="services_list">services_list</SelectItem>
+                        <SelectItem value="services_invoke">services_invoke</SelectItem>
+                        <SelectItem value="env_list_scoped">env_list_scoped</SelectItem>
+                        <SelectItem value="docker_inspect">docker_inspect</SelectItem>
+                        <SelectItem value="nginx_status">nginx_status</SelectItem>
+                        <SelectItem value="systemctl_status">systemctl_status</SelectItem>
                         <SelectItem value="files_list">files_list</SelectItem>
                         <SelectItem value="files_read">files_read</SelectItem>
                         <SelectItem value="files_search">files_search</SelectItem>
@@ -673,7 +719,12 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                     <Label className="text-xs font-medium">{t.tokens.deviceLabel}</Label>
                     <Select
                       value={selectedDeviceId}
-                      disabled={selectedTool === "devices_list"}
+                      disabled={
+                        selectedTool === "devices_list" ||
+                        selectedTool === "services_list" ||
+                        selectedTool === "services_invoke" ||
+                        selectedTool === "env_list_scoped"
+                      }
                       onValueChange={setSelectedDeviceId}
                     >
                       <SelectTrigger className="min-h-[44px] w-full text-xs">

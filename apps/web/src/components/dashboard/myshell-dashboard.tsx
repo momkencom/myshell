@@ -3,9 +3,12 @@
 import * as React from "react";
 import type { DeviceRecord, PlatformOverviewResponse } from "@myshell/contracts";
 import {
+  Activity,
   AppWindow,
   ArrowRight,
   Blocks,
+  Boxes,
+  Cpu,
   FileCheck2,
   Globe,
   KeyRound,
@@ -14,17 +17,20 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Menu,
   Moon,
+  Network,
   Pause,
   Plus,
   Radio,
   RefreshCw,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Terminal,
-  Wifi,
   Users,
+  Wifi,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { usePathname, useRouter } from "next/navigation";
@@ -33,32 +39,107 @@ import Image from "next/image";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import { useAuth, useLocale } from "@/components/providers";
-import { authFetch } from "@/components/providers";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { authFetch, useAuth, useLocale } from "@/components/providers";
+import { AdminUsersSection } from "./admin-users-section";
 import { AuditSection } from "./audit-section";
+import { DeviceDetailSection } from "./device-detail-section";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { DevicesSection } from "./devices-section";
+import { DockerSection } from "./docker-section";
+import { EnvSection } from "./env-section";
 import { McpSection } from "./mcp-section";
+import { NginxSection } from "./nginx-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
-import { AdminUsersSection } from "./admin-users-section";
+import { ProcessesSection } from "./processes-section";
+import { ServicesHubSection } from "./services-hub-section";
+import { SystemctlSection } from "./systemctl-section";
+import { VaultSection } from "./vault-section";
 
-type NavTab = "overview" | "devices" | "audit" | "mcp" | "users";
+export type NavTab =
+  | "overview"
+  | "devices"
+  | "deviceDetail"
+  | "services"
+  | "docker"
+  | "processes"
+  | "nginx"
+  | "systemctl"
+  | "vault"
+  | "env"
+  | "audit"
+  | "mcp"
+  | "users";
+
+const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
+  overview: "/",
+  devices: "/devices",
+  services: "/services",
+  docker: "/docker",
+  processes: "/processes",
+  nginx: "/nginx",
+  systemctl: "/systemctl",
+  vault: "/vault",
+  env: "/env",
+  audit: "/audit",
+  mcp: "/mcp",
+  users: "/accounts",
+};
+
+function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: string } {
+  if (pathname.startsWith("/devices/")) {
+    const id = decodeURIComponent(pathname.slice("/devices/".length).split("/")[0] || "");
+    if (id) return { tab: "deviceDetail", deviceDetailId: id };
+  }
+  if (pathname === "/devices") return { tab: "devices" };
+  if (pathname === "/services") return { tab: "services" };
+  if (pathname === "/docker") return { tab: "docker" };
+  if (pathname === "/processes") return { tab: "processes" };
+  if (pathname === "/nginx") return { tab: "nginx" };
+  if (pathname === "/systemctl") return { tab: "systemctl" };
+  if (pathname === "/vault") return { tab: "vault" };
+  if (pathname === "/env") return { tab: "env" };
+  if (pathname === "/audit") return { tab: "audit" };
+  if (pathname === "/mcp") return { tab: "mcp" };
+  if (pathname === "/accounts") return { tab: "users" };
+  return { tab: "overview" };
+}
 
 export function MyShellDashboard() {
-  const { t, locale, toggleLocale } = useLocale();
+  const { t, locale, dir, toggleLocale } = useLocale();
   const { user, authLoading, signingIn, signIn, register, signOutUser } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
 
   const pathname = usePathname();
   const router = useRouter();
-  const activeTab: NavTab = pathname === "/devices" ? "devices" : pathname === "/audit" ? "audit" : pathname === "/mcp" ? "mcp" : pathname === "/accounts" ? "users" : "overview";
-  const setActiveTab = React.useCallback((tab: NavTab) => {
-    const routes: Record<NavTab, string> = { overview: "/", devices: "/devices", audit: "/audit", mcp: "/mcp", users: "/accounts" };
-    router.push(routes[tab]);
-  }, [router]);
+  const { tab: activeTab, deviceDetailId } = React.useMemo(
+    () => resolveTabFromPath(pathname),
+    [pathname],
+  );
+  const [queryDeviceId, setQueryDeviceId] = React.useState<string | undefined>(undefined);
+
+  React.useEffect(() => {
+    if (typeof window !== "undefined") {
+      const id = new URLSearchParams(window.location.search).get("deviceId") || undefined;
+      setQueryDeviceId(id);
+    }
+  }, [pathname]);
+
+  const navigateTab = React.useCallback(
+    (tab: Exclude<NavTab, "deviceDetail">) => {
+      router.push(TAB_ROUTES[tab]);
+    },
+    [router],
+  );
+
   const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -68,45 +149,51 @@ export function MyShellDashboard() {
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [pairingOpen, setPairingOpen] = React.useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [avatarFailed, setAvatarFailed] = React.useState(false);
   const [authEmail, setAuthEmail] = React.useState("");
   const [authPassword, setAuthPassword] = React.useState("");
   const [authDisplayName, setAuthDisplayName] = React.useState("");
   const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
   const [needsSetup, setNeedsSetup] = React.useState(false);
-  const [demoAccounts, setDemoAccounts] = React.useState<Array<{
-    email: string;
-    displayName: string;
-    role: "admin" | "member";
-    password: string;
-  }>>([]);
+  const [demoAccounts, setDemoAccounts] = React.useState<
+    Array<{
+      email: string;
+      displayName: string;
+      role: "admin" | "member";
+      password: string;
+    }>
+  >([]);
 
   React.useEffect(() => {
     setMounted(true);
   }, []);
 
-  const fetchOverview = React.useCallback(async (opts?: { silent?: boolean }) => {
-    if (!user) {
-      setOverview(null);
-      setLoading(false);
-      return;
-    }
-    const silent = Boolean(opts?.silent);
-    if (!silent) setRefreshing(true);
-    try {
-      if (!silent) setError(false);
-      const res = await authFetch("/v1/overview", { cache: "no-store" });
-      if (!res.ok) throw new Error("Failed");
-      const data = (await res.json()) as PlatformOverviewResponse;
-      setOverview(data);
-      setError(false);
-    } catch {
-      if (!silent) setError(true);
-    } finally {
-      setLoading(false);
-      if (!silent) setRefreshing(false);
-    }
-  }, [user]);
+  const fetchOverview = React.useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!user) {
+        setOverview(null);
+        setLoading(false);
+        return;
+      }
+      const silent = Boolean(opts?.silent);
+      if (!silent) setRefreshing(true);
+      try {
+        if (!silent) setError(false);
+        const res = await authFetch("/v1/overview", { cache: "no-store" });
+        if (!res.ok) throw new Error("Failed");
+        const data = (await res.json()) as PlatformOverviewResponse;
+        setOverview(data);
+        setError(false);
+      } catch {
+        if (!silent) setError(true);
+      } finally {
+        setLoading(false);
+        if (!silent) setRefreshing(false);
+      }
+    },
+    [user],
+  );
 
   React.useEffect(() => {
     if (!authLoading) {
@@ -128,14 +215,31 @@ export function MyShellDashboard() {
     if (authLoading || user) return;
     let active = true;
     void Promise.all([
-      authFetch("/v1/auth/demo-accounts", { cache: "no-store" }).then((r) => r.json() as Promise<{ enabled?: boolean; accounts?: Array<{ email: string; displayName: string; role: "admin" | "member"; password: string }> }>),
-      authFetch("/v1/auth/setup/status", { cache: "no-store" }).then((r) => r.json() as Promise<{ needsSetup?: boolean }>),
-    ]).then(([demoData, setupData]) => {
-      if (!active) return;
-      setDemoAccounts(demoData.enabled && Array.isArray(demoData.accounts) ? demoData.accounts : []);
-      setNeedsSetup(Boolean(setupData.needsSetup));
-    }).catch(() => {});
-    return () => { active = false; };
+      authFetch("/v1/auth/demo-accounts", { cache: "no-store" }).then(
+        (r) =>
+          r.json() as Promise<{
+            enabled?: boolean;
+            accounts?: Array<{
+              email: string;
+              displayName: string;
+              role: "admin" | "member";
+              password: string;
+            }>;
+          }>,
+      ),
+      authFetch("/v1/auth/setup/status", { cache: "no-store" }).then(
+        (r) => r.json() as Promise<{ needsSetup?: boolean }>,
+      ),
+    ])
+      .then(([demoData, setupData]) => {
+        if (!active) return;
+        setDemoAccounts(demoData.enabled && Array.isArray(demoData.accounts) ? demoData.accounts : []);
+        setNeedsSetup(Boolean(setupData.needsSetup));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [authLoading, user]);
 
   const handleSignIn = async () => {
@@ -163,19 +267,63 @@ export function MyShellDashboard() {
     return overview.devices.find((d) => d.id === selectedDeviceId) ?? null;
   }, [overview, selectedDeviceId]);
 
+  const detailDevice = React.useMemo<DeviceRecord | null>(() => {
+    if (!overview || !deviceDetailId) return null;
+    return overview.devices.find((d) => d.id === deviceDetailId) ?? null;
+  }, [overview, deviceDetailId]);
+
   const handleSelectDevice = (device: DeviceRecord) => {
     setSelectedDeviceId(device.id);
     setInspectorOpen(true);
   };
 
-  const navItems: { id: NavTab; label: string; mobileLabel: string; icon: typeof LayoutDashboard }[] = [
-    { id: "overview", label: t.nav.overview, mobileLabel: t.navMobile.overview, icon: LayoutDashboard },
-    { id: "devices", label: t.nav.devices, mobileLabel: t.navMobile.devices, icon: Laptop },
-    { id: "audit", label: t.nav.audit, mobileLabel: t.navMobile.audit, icon: FileCheck2 },
-    { id: "mcp", label: t.nav.mcp, mobileLabel: t.navMobile.mcp, icon: Blocks },
-    ...(user?.isAdmin
-      ? [{ id: "users" as const, label: locale === "ar" ? "الحسابات" : "Accounts", mobileLabel: t.navMobile.users, icon: Users }]
-      : []),
+  const navGroups: Array<{
+    groupLabel: string;
+    items: Array<{ id: Exclude<NavTab, "deviceDetail">; label: string; icon: typeof LayoutDashboard }>;
+  }> = [
+    {
+      groupLabel: t.navGroups.core,
+      items: [
+        { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
+        { id: "devices", label: t.nav.devices, icon: Laptop },
+      ],
+    },
+    {
+      groupLabel: t.navGroups.servicesAndRuntimes,
+      items: [
+        { id: "services", label: t.nav.services, icon: Network },
+        { id: "docker", label: t.nav.docker, icon: Boxes },
+        { id: "processes", label: t.nav.processes, icon: Activity },
+        { id: "nginx", label: t.nav.nginx, icon: Globe },
+        { id: "systemctl", label: t.nav.systemctl, icon: Cpu },
+      ],
+    },
+    {
+      groupLabel: t.navGroups.securityAndConfig,
+      items: [
+        { id: "vault", label: t.nav.vault, icon: Lock },
+        { id: "env", label: t.nav.env, icon: SlidersHorizontal },
+        { id: "audit", label: t.nav.audit, icon: FileCheck2 },
+      ],
+    },
+    {
+      groupLabel: t.navGroups.gateway,
+      items: [
+        { id: "mcp", label: t.nav.mcp, icon: Blocks },
+        ...(user?.isAdmin ? [{ id: "users" as const, label: t.nav.users, icon: Users }] : []),
+      ],
+    },
+  ];
+
+  const mobileBottomNavItems: Array<{
+    id: Exclude<NavTab, "deviceDetail">;
+    label: string;
+    icon: typeof LayoutDashboard;
+  }> = [
+    { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
+    { id: "services", label: t.navMobile.services, icon: Network },
+    { id: "devices", label: t.navMobile.devices, icon: Laptop },
+    { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -183,11 +331,25 @@ export function MyShellDashboard() {
   const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
+    deviceDetail: {
+      title: detailDevice ? `${detailDevice.name}` : t.sections.deviceDetailTitle,
+      desc: t.sections.deviceDetailDesc,
+    },
+    services: { title: t.sections.servicesTitle, desc: t.sections.servicesDesc },
+    docker: { title: t.sections.dockerTitle, desc: t.sections.dockerDesc },
+    processes: { title: t.sections.processesTitle, desc: t.sections.processesDesc },
+    nginx: { title: t.sections.nginxTitle, desc: t.sections.nginxDesc },
+    systemctl: { title: t.sections.systemctlTitle, desc: t.sections.systemctlDesc },
+    vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
+    env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
     users: {
       title: locale === "ar" ? "إدارة الحسابات" : "Account management",
-      desc: locale === "ar" ? "إدارة أعضاء مساحة العمل وصلاحيات المسؤولين." : "Manage workspace members and administrator access.",
+      desc:
+        locale === "ar"
+          ? "إدارة أعضاء مساحة العمل وصلاحيات المسؤولين."
+          : "Manage workspace members and administrator access.",
     },
   };
   const activeSectionMeta = sectionMeta[activeTab];
@@ -195,6 +357,60 @@ export function MyShellDashboard() {
   React.useEffect(() => {
     if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/");
   }, [activeTab, authLoading, router, user?.isAdmin]);
+
+  const renderSidebarNavContent = (closeDrawer?: () => void) => (
+    <div className="flex flex-col flex-1 overflow-y-auto">
+      <nav className="flex-1 space-y-4 p-3" aria-label="Main navigation">
+        {navGroups.map((group) => (
+          <div key={group.groupLabel} className="space-y-1">
+            <div className="px-3 pb-0.5 text-[11px] font-medium text-muted-foreground">
+              {group.groupLabel}
+            </div>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active =
+                activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
+              const badgeCount =
+                item.id === "audit" && overview && overview.pendingApprovals > 0
+                  ? overview.pendingApprovals
+                  : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    navigateTab(item.id);
+                    closeDrawer?.();
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors min-h-[40px] whitespace-nowrap ${
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {badgeCount > 0 && (
+                    <span
+                      className={`font-mono text-xs tabular-nums px-1.5 py-0.5 rounded ${
+                        active
+                          ? "bg-primary-foreground/20 text-primary-foreground"
+                          : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                      }`}
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+    </div>
+  );
 
   if (authLoading) {
     return (
@@ -209,26 +425,10 @@ export function MyShellDashboard() {
 
   if (!user) {
     const features = [
-      {
-        icon: Wifi,
-        title: t.auth.featureTunnelTitle,
-        desc: t.auth.featureTunnelDesc,
-      },
-      {
-        icon: Lock,
-        title: t.auth.featurePolicyTitle,
-        desc: t.auth.featurePolicyDesc,
-      },
-      {
-        icon: AppWindow,
-        title: t.auth.featureBrowserTitle,
-        desc: t.auth.featureBrowserDesc,
-      },
-      {
-        icon: KeyRound,
-        title: t.auth.featureOauthTitle,
-        desc: t.auth.featureOauthDesc,
-      },
+      { icon: Wifi, title: t.auth.featureTunnelTitle, desc: t.auth.featureTunnelDesc },
+      { icon: Lock, title: t.auth.featurePolicyTitle, desc: t.auth.featurePolicyDesc },
+      { icon: AppWindow, title: t.auth.featureBrowserTitle, desc: t.auth.featureBrowserDesc },
+      { icon: KeyRound, title: t.auth.featureOauthTitle, desc: t.auth.featureOauthDesc },
     ];
 
     return (
@@ -280,27 +480,78 @@ export function MyShellDashboard() {
 
               <form
                 className="max-w-md space-y-3 rounded-xl border bg-card p-4"
-                onSubmit={(event) => { event.preventDefault(); void handleSignIn(); }}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleSignIn();
+                }}
               >
                 {authMode === "register" && (
-                  <input value={authDisplayName} onChange={(event) => setAuthDisplayName(event.target.value)} placeholder={t.auth.displayNamePlaceholder} maxLength={100} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
+                  <input
+                    value={authDisplayName}
+                    onChange={(event) => setAuthDisplayName(event.target.value)}
+                    placeholder={t.auth.displayNamePlaceholder}
+                    maxLength={100}
+                    className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                  />
                 )}
-                <input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder={t.auth.emailPlaceholder} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
-                <input type="password" autoComplete={authMode === "register" ? "new-password" : "current-password"} required minLength={authMode === "register" ? 12 : 1} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} placeholder={authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder} className="h-11 w-full rounded-md border bg-background px-3 text-sm" />
-                <Button type="submit" size="lg" disabled={signingIn} className="min-h-[48px] w-full px-6 text-sm font-semibold">
+                <input
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={authEmail}
+                  onChange={(event) => setAuthEmail(event.target.value)}
+                  placeholder={t.auth.emailPlaceholder}
+                  className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                />
+                <input
+                  type="password"
+                  autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                  required
+                  minLength={authMode === "register" ? 12 : 1}
+                  value={authPassword}
+                  onChange={(event) => setAuthPassword(event.target.value)}
+                  placeholder={
+                    authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
+                  }
+                  className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                />
+                <Button
+                  type="submit"
+                  size="lg"
+                  disabled={signingIn}
+                  className="min-h-[48px] w-full px-6 text-sm font-semibold"
+                >
                   <LogIn className="size-4" aria-hidden="true" />
-                  <span>{signingIn ? t.auth.signingIn : authMode === "register" ? t.auth.createAccount : t.auth.signInButton}</span>
+                  <span>
+                    {signingIn
+                      ? t.auth.signingIn
+                      : authMode === "register"
+                        ? t.auth.createAccount
+                        : t.auth.signInButton}
+                  </span>
                 </Button>
                 {needsSetup && (
-                  <a href="/setup" className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline">{t.auth.setupPrompt}</a>
+                  <a
+                    href="/setup"
+                    className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                  >
+                    {t.auth.setupPrompt}
+                  </a>
                 )}
-                <button type="button" className="w-full text-sm text-primary underline-offset-4 hover:underline" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
+                <button
+                  type="button"
+                  className="w-full text-sm text-primary underline-offset-4 hover:underline"
+                  onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+                >
                   {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
                 </button>
               </form>
 
               {demoAccounts.length > 0 && (
-                <div className="max-w-md rounded-xl border bg-card p-4 space-y-3" data-testid="demo-accounts-card">
+                <div
+                  className="max-w-md rounded-xl border bg-card p-4 space-y-3"
+                  data-testid="demo-accounts-card"
+                >
                   <div className="space-y-0.5">
                     <div className="text-xs font-semibold text-foreground">{t.auth.demoTitle}</div>
                     <p className="text-xs text-muted-foreground">{t.auth.demoDesc}</p>
@@ -318,8 +569,12 @@ export function MyShellDashboard() {
                               {account.role === "admin" ? t.auth.demoRoleAdmin : t.auth.demoRoleMember}
                             </span>
                           </div>
-                          <div className="font-mono text-[11px] text-muted-foreground truncate">{account.email}</div>
-                          <div className="font-mono text-[11px] text-muted-foreground/80 truncate">{account.password}</div>
+                          <div className="font-mono text-[11px] text-muted-foreground truncate">
+                            {account.email}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground/80 truncate">
+                            {account.password}
+                          </div>
                         </div>
                         <Button
                           type="button"
@@ -341,10 +596,7 @@ export function MyShellDashboard() {
                 {features.map((feat) => {
                   const Icon = feat.icon;
                   return (
-                    <div
-                      key={feat.title}
-                      className="rounded-lg border bg-card p-3.5 space-y-1.5"
-                    >
+                    <div key={feat.title} className="rounded-lg border bg-card p-3.5 space-y-1.5">
                       <div className="flex items-center gap-2 text-xs font-semibold">
                         <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
                         <span>{feat.title}</span>
@@ -383,7 +635,7 @@ export function MyShellDashboard() {
                       <div>
                         <div className="text-xs font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
                         <div className="text-[11px] font-mono text-muted-foreground">
-                          19 MCP tools · SHA-256 token &amp; scope validation
+                          Proxy Hub · Vault · Scoped Env · 25 MCP tools
                         </div>
                       </div>
                     </div>
@@ -394,13 +646,16 @@ export function MyShellDashboard() {
                     <div className="flex items-center gap-3">
                       <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
                       <div>
-                        <div className="text-xs font-semibold">Device Agent (/ws/agent) &amp; Playwright</div>
+                        <div className="text-xs font-semibold">Device Agent (/ws/agent) &amp; Services</div>
                         <div className="text-[11px] font-mono text-muted-foreground">
-                          Local fail-closed policy · Read-only default · Chromium SSRF guard
+                          Docker · Nginx · Systemctl · Local API Proxy · 2-Way Env
                         </div>
                       </div>
                     </div>
-                    <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                    <ShieldCheck
+                      className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                      aria-hidden="true"
+                    />
                   </div>
                 </div>
               </div>
@@ -415,53 +670,16 @@ export function MyShellDashboard() {
     <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
       {/* Desktop Sidebar (256px logical-start) */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
-        <div className="flex h-14 items-center gap-2.5 px-5 border-b">
+        <div className="flex h-14 items-center gap-2.5 px-5 border-b shrink-0">
           <Shield className="size-5 shrink-0 text-primary" aria-hidden="true" />
           <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
             {t.brand}
           </span>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3" aria-label="Main navigation">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            const badgeCount =
-              item.id === "audit" && overview && overview.pendingApprovals > 0
-                ? overview.pendingApprovals
-                : 0;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap ${
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Icon className="size-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {badgeCount > 0 && (
-                  <span
-                    className={`font-mono text-xs tabular-nums px-1.5 py-0.5 rounded ${
-                      active
-                        ? "bg-primary-foreground/20 text-primary-foreground"
-                        : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                    }`}
-                  >
-                    {badgeCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        {renderSidebarNavContent()}
 
-        <div className="p-3 space-y-3 border-t">
+        <div className="p-3 space-y-3 border-t shrink-0">
           <div className="flex items-center gap-2">
             <Button
               type="button"
@@ -508,7 +726,7 @@ export function MyShellDashboard() {
                 <div className="text-xs font-semibold truncate">
                   {user.displayName ?? t.owner.name}
                 </div>
-                <div className="text-[11px] text-muted-foreground truncate">
+                <div dir="ltr" className="text-[11px] text-muted-foreground truncate rtl:text-right ltr:text-left">
                   {user.email ?? t.owner.role}
                 </div>
               </div>
@@ -533,6 +751,14 @@ export function MyShellDashboard() {
         {/* Mobile Top App Bar (56px sticky, overflow-safe at 360px+) */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b bg-background/95 px-2.5 sm:px-4 backdrop-blur-md lg:hidden">
           <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label={t.navMobile.menu}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md text-foreground hover:bg-muted shrink-0"
+            >
+              <Menu className="size-5" aria-hidden="true" />
+            </button>
             <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
           </div>
@@ -563,15 +789,6 @@ export function MyShellDashboard() {
               className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </button>
-            <PasswordChangeDialog />
-            <button
-              type="button"
-              onClick={() => void signOutUser()}
-              aria-label={t.auth.signOut}
-              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
-            >
-              <LogOut className="size-4" />
             </button>
             <Button
               type="button"
@@ -641,7 +858,7 @@ export function MyShellDashboard() {
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
               {activeSectionMeta.title}
             </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl">
+            <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
               {activeSectionMeta.desc}
             </p>
           </div>
@@ -649,10 +866,7 @@ export function MyShellDashboard() {
           {loading ? (
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
               {[0, 1, 2, 3].map((idx) => (
-                <div
-                  key={idx}
-                  className="h-24 rounded-xl border bg-muted/40 animate-pulse"
-                />
+                <div key={idx} className="h-24 rounded-xl border bg-muted/40 animate-pulse" />
               ))}
             </div>
           ) : error || !overview ? (
@@ -670,7 +884,7 @@ export function MyShellDashboard() {
           ) : (
             <AnimatePresence mode="wait">
               <motion.div
-                key={activeTab}
+                key={`${activeTab}:${deviceDetailId ?? ""}`}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
@@ -680,7 +894,7 @@ export function MyShellDashboard() {
                   <OverviewSection
                     overview={overview}
                     onSelectDevice={handleSelectDevice}
-                    onNavigate={setActiveTab}
+                    onNavigate={navigateTab}
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
@@ -690,6 +904,50 @@ export function MyShellDashboard() {
                     onSelectDevice={handleSelectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
                   />
+                )}
+                {activeTab === "deviceDetail" && (
+                  <DeviceDetailSection device={detailDevice} onUpdated={fetchOverview} />
+                )}
+                {activeTab === "services" && (
+                  <ServicesHubSection devices={overview.devices} onUpdated={fetchOverview} />
+                )}
+                {activeTab === "docker" && (
+                  <DockerSection
+                    devices={overview.devices}
+                    initialDeviceId={queryDeviceId}
+                    onOpenPairing={() => setPairingOpen(true)}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+                {activeTab === "processes" && (
+                  <ProcessesSection
+                    devices={overview.devices}
+                    initialDeviceId={queryDeviceId}
+                    onOpenPairing={() => setPairingOpen(true)}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+                {activeTab === "nginx" && (
+                  <NginxSection
+                    devices={overview.devices}
+                    initialDeviceId={queryDeviceId}
+                    onOpenPairing={() => setPairingOpen(true)}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+                {activeTab === "systemctl" && (
+                  <SystemctlSection
+                    devices={overview.devices}
+                    initialDeviceId={queryDeviceId}
+                    onOpenPairing={() => setPairingOpen(true)}
+                    onUpdated={fetchOverview}
+                  />
+                )}
+                {activeTab === "vault" && (
+                  <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
+                )}
+                {activeTab === "env" && (
+                  <EnvSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "audit" && (
                   <AuditSection
@@ -715,44 +973,69 @@ export function MyShellDashboard() {
         </main>
       </div>
 
-      {/* Mobile Bottom Thumb-Zone Tab Bar (64px) */}
+      {/* Mobile Bottom Thumb-Zone Tab Bar (64px) — stays under 15% sticky budget */}
       <nav
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
       >
-        <div className={`grid h-full ${user.isAdmin ? "grid-cols-5" : "grid-cols-4"} items-center`}>
-          {navItems.map((item) => {
+        <div className="grid h-full grid-cols-4 items-center">
+          {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
-            const active = activeTab === item.id;
-            const badgeCount =
-              item.id === "audit" && overview && overview.pendingApprovals > 0
-                ? overview.pendingApprovals
-                : 0;
+            const active =
+              activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => navigateTab(item.id)}
                 className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
                   active ? "text-primary font-semibold" : "text-muted-foreground"
                 }`}
               >
-                <span className="relative">
-                  <Icon className="size-5 shrink-0" aria-hidden="true" />
-                  {badgeCount > 0 && (
-                    <span className="absolute -top-1 -end-2.5 flex min-w-4 h-4 items-center justify-center rounded-full bg-amber-600 px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
-                      {badgeCount}
-                    </span>
-                  )}
-                </span>
-                <span className="text-[11px] leading-tight whitespace-nowrap">
-                  {item.mobileLabel}
-                </span>
+                <Icon className="size-5 shrink-0" aria-hidden="true" />
+                <span className="text-[11px] leading-tight whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
         </div>
       </nav>
+
+      {/* Mobile Full Platform Navigation Drawer */}
+      <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+        <SheetContent
+          side={dir === "rtl" ? "right" : "left"}
+          className="w-72 p-0 flex flex-col overflow-hidden"
+        >
+          <SheetHeader className="px-4 py-3.5 border-b text-start">
+            <SheetTitle className="flex items-center gap-2 text-base font-bold">
+              <Shield className="size-4 text-primary" aria-hidden="true" />
+              <span>{t.brand}</span>
+            </SheetTitle>
+          </SheetHeader>
+          {renderSidebarNavContent(() => setMobileMenuOpen(false))}
+          <div className="p-3 border-t flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold truncate">{user.displayName ?? t.owner.name}</div>
+              <div dir="ltr" className="text-[11px] text-muted-foreground truncate rtl:text-right ltr:text-left">{user.email}</div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <PasswordChangeDialog />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signOutUser();
+                }}
+                aria-label={t.auth.signOut}
+              >
+                <LogOut className="size-4" />
+              </Button>
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
 
       {/* Modals & Sheets */}
       <DeviceInspectorSheet

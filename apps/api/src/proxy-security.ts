@@ -1,0 +1,209 @@
+import type {
+  EnvVariableRecord,
+  ServiceAuthType,
+  ServiceTransport,
+} from "@myshell/contracts";
+
+function isPrivateOrLoopbackIpV4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^\d+$/.test(p) || Number(p) > 255)) {
+    return false;
+  }
+  const a = Number(parts[0]);
+  const b = Number(parts[1]);
+  if (a === 127 || a === 0) return true;
+  if (a === 10) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/**
+ * Validates proxy service URLs against SSRF:
+ * - Always rejects non-http/https schemes and cloud metadata IPs (169.254.169.254 / metadata.google.internal).
+ * - For `direct-http` (cloud backend fetches directly), rejects loopback & private RFC1918 addresses.
+ * - For `device-tunnel` (executed inside a paired device's local tunnel), allows localhost/private LAN services on that host.
+ */
+export function validateServiceEndpointUrl(
+  rawUrl: string,
+  transport: ServiceTransport,
+): { ok: true; url: URL } | { ok: false; error: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: "invalid-endpoint-url" };
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "unsupported-url-scheme" };
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) {
+    return { ok: false, error: "missing-endpoint-host" };
+  }
+
+  if (
+    host === "169.254.169.254" ||
+    host === "metadata.google.internal" ||
+    host.endsWith(".internal")
+  ) {
+    return { ok: false, error: "metadata-host-blocked" };
+  }
+
+  if (transport === "direct-http") {
+    if (
+      host === "localhost" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      isPrivateOrLoopbackIpV4(host)
+    ) {
+      return { ok: false, error: "private-host-requires-device-tunnel" };
+    }
+  }
+
+  return { ok: true, url: parsed };
+}
+
+export function buildAuthHeadersForService(
+  authType: ServiceAuthType,
+  token: string | undefined,
+  authHeaderName?: string,
+): Record<string, string> {
+  if (!token || authType === "none") return {};
+  if (authType === "bearer") {
+    return { Authorization: `Bearer ${token}` };
+  }
+  if (authType === "basic") {
+    const encoded = token.includes(":")
+      ? Buffer.from(token, "utf8").toString("base64")
+      : token;
+    return { Authorization: `Basic ${encoded}` };
+  }
+  const headerName =
+    authHeaderName && /^[a-zA-Z0-9-]+$/.test(authHeaderName.trim())
+      ? authHeaderName.trim()
+      : "X-API-Key";
+  return { [headerName]: token };
+}
+
+export interface PullEnvEntry {
+  key: string;
+  value: string;
+}
+
+export interface MergedEnvPlan {
+  toPush: Array<{ id: string; key: string; value: string }>;
+  toUpsertFromDevice: Array<{ key: string; value: string }>;
+  conflicts: Array<{ key: string; cloudValue: string; deviceValue: string }>;
+}
+
+/**
+ * Pure two-way environment synchronization planner between MyShell cloud records
+ * and a paired device's local .myshell/env.json entries.
+ */
+export function planTwoWayEnvSync(
+  cloudEntries: Array<{
+    id: string;
+    key: string;
+    value: string;
+    isSecret: boolean;
+    syncDirection: "two-way" | "push-only" | "pull-only";
+    syncStatus: string;
+  }>,
+  deviceEntries: PullEnvEntry[],
+  mode: "push" | "pull" | "two-way",
+): MergedEnvPlan {
+  const deviceMap = new Map<string, string>();
+  for (const item of deviceEntries) {
+    const cleanKey = item.key.trim().toUpperCase();
+    if (cleanKey) deviceMap.set(cleanKey, item.value);
+  }
+
+  const cloudByKey = new Map(cloudEntries.map((entry) => [entry.key, entry]));
+  const toPush: MergedEnvPlan["toPush"] = [];
+  const toUpsertFromDevice: MergedEnvPlan["toUpsertFromDevice"] = [];
+  const conflicts: MergedEnvPlan["conflicts"] = [];
+
+  for (const entry of cloudEntries) {
+    const remoteVal = deviceMap.get(entry.key);
+    if (mode === "push") {
+      if (entry.syncDirection !== "pull-only") {
+        toPush.push({ id: entry.id, key: entry.key, value: entry.value });
+      }
+      continue;
+    }
+    if (mode === "pull") {
+      if (
+        remoteVal !== undefined &&
+        entry.syncDirection !== "push-only" &&
+        !entry.isSecret &&
+        remoteVal !== entry.value
+      ) {
+        toUpsertFromDevice.push({ key: entry.key, value: remoteVal });
+      }
+      continue;
+    }
+    // two-way merge
+    if (remoteVal === undefined) {
+      if (entry.syncDirection !== "pull-only") {
+        toPush.push({ id: entry.id, key: entry.key, value: entry.value });
+      }
+    } else if (remoteVal !== entry.value) {
+      if (entry.syncDirection === "push-only") {
+        toPush.push({ id: entry.id, key: entry.key, value: entry.value });
+      } else if (entry.syncDirection === "pull-only" && !entry.isSecret) {
+        toUpsertFromDevice.push({ key: entry.key, value: remoteVal });
+      } else if (entry.syncStatus === "pending-push") {
+        toPush.push({ id: entry.id, key: entry.key, value: entry.value });
+      } else if (!entry.isSecret) {
+        conflicts.push({
+          key: entry.key,
+          cloudValue: entry.value,
+          deviceValue: remoteVal,
+        });
+        // Keep authoritative cloud push unless pulled explicitly
+        toPush.push({ id: entry.id, key: entry.key, value: entry.value });
+      }
+    }
+  }
+
+  if (mode === "pull" || mode === "two-way") {
+    for (const [key, val] of deviceMap) {
+      if (!cloudByKey.has(key)) {
+        toUpsertFromDevice.push({ key, value: val });
+      }
+    }
+  }
+
+  return { toPush, toUpsertFromDevice, conflicts };
+}
+
+export function filterAiReadableEnv(vars: EnvVariableRecord[]): Array<{
+  key: string;
+  value: string;
+  scope: string;
+  targetId?: string;
+  isSecret: boolean;
+}> {
+  return vars
+    .filter((item) => item.scope === "ai-readable" || (!item.isSecret && item.scope === "service"))
+    .map((item) => {
+      const out: {
+        key: string;
+        value: string;
+        scope: string;
+        targetId?: string;
+        isSecret: boolean;
+      } = {
+        key: item.key,
+        value: item.isSecret ? "[SECRET_REDACTED]" : item.value,
+        scope: item.scope,
+        isSecret: item.isSecret,
+      };
+      if (item.targetId) out.targetId = item.targetId;
+      return out;
+    });
+}

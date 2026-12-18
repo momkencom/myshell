@@ -1,0 +1,623 @@
+"use client";
+
+import * as React from "react";
+import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Boxes,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  Globe,
+  KeyRound,
+  Network,
+  Play,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
+import { authFetch, useLocale } from "@/components/providers";
+import { DeviceConsole } from "./device-console";
+import { SemanticStatus } from "./status-label";
+
+interface DeviceDetailSectionProps {
+  device: DeviceRecord | null;
+  onUpdated: () => Promise<void>;
+}
+
+const RISK_OPTIONS: OperationRisk[] = ["read", "write", "destructive", "privileged"];
+
+export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionProps) {
+  const { t, dir } = useLocale();
+  const router = useRouter();
+  const [activeTab, setActiveTab] = React.useState<"console" | "policy">("console");
+
+  const [mode, setMode] = React.useState<DeviceMode>("read-only");
+  const [shellEnabled, setShellEnabled] = React.useState(false);
+  const [allowedPathsText, setAllowedPathsText] = React.useState("");
+  const [blockedCommandsText, setBlockedCommandsText] = React.useState("");
+  const [requireApprovalFor, setRequireApprovalFor] = React.useState<OperationRisk[]>([
+    "write",
+    "destructive",
+    "privileged",
+  ]);
+  const [saving, setSaving] = React.useState(false);
+
+  const [simRisk, setSimRisk] = React.useState<OperationRisk>("write");
+  const [simCommand, setSimCommand] = React.useState("");
+  const [simPath, setSimPath] = React.useState("");
+  const [simApproval, setSimApproval] = React.useState(false);
+  const [simResult, setSimResult] = React.useState<{ allowed: boolean; reason: string } | null>(null);
+  const [evaluating, setEvaluating] = React.useState(false);
+
+  const [heartbeating, setHeartbeating] = React.useState(false);
+  const [rotatingToken, setRotatingToken] = React.useState(false);
+  const [rotatedToken, setRotatedToken] = React.useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = React.useState(false);
+  const [confirmingRevoke, setConfirmingRevoke] = React.useState(false);
+  const [revoking, setRevoking] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+
+  const lastDeviceIdRef = React.useRef<string | null>(null);
+  const lastPolicySigRef = React.useRef<string>("");
+
+  React.useEffect(() => {
+    if (!device) {
+      lastDeviceIdRef.current = null;
+      lastPolicySigRef.current = "";
+      return;
+    }
+    const isNew = lastDeviceIdRef.current !== device.id;
+    const nextSig = JSON.stringify(device.policy);
+    const changed = lastPolicySigRef.current !== nextSig;
+    lastDeviceIdRef.current = device.id;
+    if (isNew || changed) {
+      lastPolicySigRef.current = nextSig;
+      setMode(device.policy.mode);
+      setShellEnabled(device.policy.shellEnabled);
+      setAllowedPathsText(device.policy.allowedPaths.join("\n"));
+      setBlockedCommandsText(device.policy.blockedCommands.join(", "));
+      setRequireApprovalFor(device.policy.requireApprovalFor);
+    }
+    if (isNew) {
+      setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
+      setSimCommand("");
+      setSimResult(null);
+      setRotatedToken(null);
+      setConfirmingRevoke(false);
+    }
+  }, [device]);
+
+  const BackIcon = dir === "rtl" ? ArrowRight : ArrowLeft;
+
+  if (!device) {
+    return (
+      <div className="rounded-xl border bg-card p-8 text-center space-y-4">
+        <p className="text-sm text-muted-foreground">{t.deviceDetail.notFound}</p>
+        <Button type="button" variant="outline" onClick={() => router.push("/devices")} className="min-h-[42px]">
+          <BackIcon className="size-4" aria-hidden="true" />
+          <span>{t.actions.backToDevices}</span>
+        </Button>
+      </div>
+    );
+  }
+
+  const isRevoked = device.status === "revoked";
+  const reasonText = (reason: string) => (t.reasons as Record<string, string>)[reason] ?? reason;
+
+  const toggleRiskApproval = (risk: OperationRisk) => {
+    setRequireApprovalFor((prev) =>
+      prev.includes(risk) ? prev.filter((r) => r !== risk) : [...prev, risk],
+    );
+  };
+
+  const handleSavePolicy = async () => {
+    setSaving(true);
+    try {
+      const res = await authFetch(`/v1/policies/${encodeURIComponent(device.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          shellEnabled: mode === "read-only" ? false : shellEnabled,
+          allowedPaths: allowedPathsText.split("\n").map((s) => s.trim()).filter(Boolean),
+          blockedCommands: blockedCommandsText.split(",").map((s) => s.trim()).filter(Boolean),
+          requireApprovalFor,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(t.actions.savePolicy);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEvaluate = async () => {
+    setEvaluating(true);
+    try {
+      const res = await authFetch(`/v1/policies/${encodeURIComponent(device.id)}/evaluate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          risk: simRisk,
+          command: simCommand.trim() || undefined,
+          path: simPath.trim() || undefined,
+          approvalGranted: simApproval,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const data = (await res.json()) as { decision: { allowed: boolean; reason: string } };
+      setSimResult(data.decision);
+      await onUpdated();
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setEvaluating(false);
+    }
+  };
+
+  const handleHeartbeat = async () => {
+    setHeartbeating(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/heartbeat`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(t.actions.sendHeartbeat);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setHeartbeating(false);
+    }
+  };
+
+  const handleRotateToken = async () => {
+    setRotatingToken(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/rotate-token`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error("Failed");
+      const data = (await res.json()) as { agentToken?: string };
+      if (data.agentToken) setRotatedToken(data.agentToken);
+      await onUpdated();
+      toast.success(t.actions.rotateAgentToken);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setRotatingToken(false);
+    }
+  };
+
+  const handleRevoke = async () => {
+    setRevoking(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/revoke`, {
+        method: "POST",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      setConfirmingRevoke(false);
+      toast.success(t.actions.revokeDevice);
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(t.actions.deleteDevice);
+      router.push("/devices");
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const runtimeShortcuts = [
+    { href: `/docker?deviceId=${encodeURIComponent(device.id)}`, label: t.nav.docker, icon: Boxes },
+    { href: `/processes?deviceId=${encodeURIComponent(device.id)}`, label: t.nav.processes, icon: Activity },
+    { href: `/nginx?deviceId=${encodeURIComponent(device.id)}`, label: t.nav.nginx, icon: Globe },
+    { href: `/systemctl?deviceId=${encodeURIComponent(device.id)}`, label: t.nav.systemctl, icon: Cpu },
+    { href: `/services`, label: t.nav.services, icon: Network },
+    { href: `/env`, label: t.nav.env, icon: SlidersHorizontal },
+  ];
+
+  return (
+    <section className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button type="button" variant="outline" size="sm" onClick={() => router.push("/devices")} className="min-h-[38px]">
+          <BackIcon className="size-4" aria-hidden="true" />
+          <span>{t.actions.backToDevices}</span>
+        </Button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!isRevoked ? (
+            <>
+              <Button type="button" variant="outline" size="sm" disabled={heartbeating} onClick={() => void handleHeartbeat()} className="min-h-[38px]">
+                <Activity className="size-4" aria-hidden="true" />
+                <span>{t.actions.sendHeartbeat}</span>
+              </Button>
+              <Button type="button" variant="outline" size="sm" disabled={rotatingToken} onClick={() => void handleRotateToken()} className="min-h-[38px]">
+                <KeyRound className="size-4" aria-hidden="true" />
+                <span>{t.actions.rotateAgentToken}</span>
+              </Button>
+              {!confirmingRevoke ? (
+                <Button type="button" variant="outline" size="sm" onClick={() => setConfirmingRevoke(true)} className="min-h-[38px] text-destructive hover:text-destructive">
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  <span>{t.actions.revokeDevice}</span>
+                </Button>
+              ) : (
+                <>
+                  <Button type="button" variant="destructive" size="sm" disabled={revoking} onClick={() => void handleRevoke()} className="min-h-[38px]">
+                    {t.actions.confirmRevoke}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setConfirmingRevoke(false)} className="min-h-[38px]">
+                    {t.actions.cancel}
+                  </Button>
+                </>
+              )}
+            </>
+          ) : (
+            <Button type="button" variant="destructive" size="sm" disabled={deleting} onClick={() => void handleDelete()} className="min-h-[38px]">
+              <Trash2 className="size-4" aria-hidden="true" />
+              <span>{t.actions.deleteDevice}</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {rotatedToken && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2 dark:border-amber-900/60 dark:bg-amber-950/30">
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+            {t.deviceDetail.rotatedTokenBanner}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <code dir="ltr" className="font-mono text-xs break-all">{rotatedToken}</code>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                await navigator.clipboard.writeText(rotatedToken).catch(() => {});
+                setCopiedToken(true);
+                setTimeout(() => setCopiedToken(false), 1800);
+              }}
+              className="min-h-[36px]"
+            >
+              {copiedToken ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              <span>{copiedToken ? t.actions.copied : t.actions.copyCode}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Telemetry Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card className="gap-1 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0">
+            <span className="text-xs text-muted-foreground">{t.table.status}</span>
+          </CardHeader>
+          <CardContent className="px-4">
+            <SemanticStatus
+              tone={device.status === "online" ? "success" : device.status === "revoked" ? "danger" : "neutral"}
+              icon={device.status === "online" ? "check" : device.status === "revoked" ? "denied" : "offline"}
+              liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+              label={
+                device.status === "online" && device.liveTunnelConnected
+                  ? t.statusLabels.liveTunnel
+                  : t.statusLabels[device.status]
+              }
+            />
+          </CardContent>
+        </Card>
+
+        <Card className="gap-1 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0">
+            <span className="text-xs text-muted-foreground">{t.deviceDetail.hostnameLabel}</span>
+          </CardHeader>
+          <CardContent className="px-4">
+            <div dir="ltr" className="text-sm font-semibold font-mono truncate">{device.hostname}</div>
+          </CardContent>
+        </Card>
+
+        <Card className="gap-1 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0">
+            <span className="text-xs text-muted-foreground">{t.deviceDetail.policyModeLabel}</span>
+          </CardHeader>
+          <CardContent className="px-4">
+            <div className="text-sm font-semibold">{t.modes[device.policy.mode]}</div>
+          </CardContent>
+        </Card>
+
+        <Card className="gap-1 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0">
+            <span className="text-xs text-muted-foreground">{t.deviceDetail.agentVersionLabel}</span>
+          </CardHeader>
+          <CardContent className="px-4">
+            <div dir="ltr" className="text-sm font-semibold font-mono tabular-nums">
+              v{device.agentVersion} · {device.region}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Quick Runtime Shortcuts */}
+      <Card className="gap-3 py-4 shadow-none">
+        <CardHeader className="px-5 pb-0">
+          <CardTitle className="text-sm font-semibold">{t.deviceDetail.quickRuntimesTitle}</CardTitle>
+        </CardHeader>
+        <CardContent className="px-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {runtimeShortcuts.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Button
+                  key={item.href}
+                  type="button"
+                  variant="outline"
+                  onClick={() => router.push(item.href)}
+                  className="h-auto min-h-[44px] justify-start gap-2 px-3 py-2.5"
+                >
+                  <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+                  <span className="text-xs font-medium truncate">{item.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Console + Policy Workspace */}
+      <Card className="gap-4 py-5 shadow-none">
+        <CardContent className="px-5 space-y-4">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 max-w-md">
+            <button
+              type="button"
+              onClick={() => setActiveTab("console")}
+              className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === "console" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.console.tabConsole}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("policy")}
+              className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeTab === "policy" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.console.tabPolicy}
+            </button>
+          </div>
+
+          {activeTab === "console" ? (
+            <DeviceConsole
+              device={device}
+              onUpdated={onUpdated}
+              onSwitchToPolicy={() => setActiveTab("policy")}
+            />
+          ) : (
+            <div className="space-y-5 max-w-2xl">
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold">{t.inspector.title}</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t.inspector.subtitle}</p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="detail-policy-mode" className="text-xs font-medium">
+                      {t.inspector.modeLabel}
+                    </Label>
+                    <Select
+                      value={mode}
+                      disabled={isRevoked}
+                      onValueChange={(val) => {
+                        const nextMode = val as DeviceMode;
+                        setMode(nextMode);
+                        if (nextMode === "read-only") setShellEnabled(false);
+                      }}
+                    >
+                      <SelectTrigger id="detail-policy-mode" className="min-h-[42px] w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="read-only">{t.modes["read-only"]}</SelectItem>
+                        <SelectItem value="restricted">{t.modes.restricted}</SelectItem>
+                        <SelectItem value="full">{t.modes.full}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 min-h-[42px]">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="detail-shell-switch" className="text-xs font-medium cursor-pointer">
+                        {t.inspector.shellLabel}
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">{t.inspector.shellHint}</p>
+                    </div>
+                    <Switch
+                      id="detail-shell-switch"
+                      checked={mode === "read-only" ? false : shellEnabled}
+                      disabled={isRevoked || mode === "read-only"}
+                      onCheckedChange={setShellEnabled}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="detail-allowed-paths" className="text-xs font-medium">
+                    {t.inspector.allowedPathsLabel}
+                  </Label>
+                  <textarea
+                    id="detail-allowed-paths"
+                    rows={3}
+                    disabled={isRevoked}
+                    value={allowedPathsText}
+                    onChange={(e) => setAllowedPathsText(e.target.value)}
+                    dir="ltr"
+                    className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono shadow-xs outline-none focus-visible:border-ring"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="detail-blocked-cmds" className="text-xs font-medium">
+                    {t.inspector.blockedCommandsLabel}
+                  </Label>
+                  <Input
+                    id="detail-blocked-cmds"
+                    dir="ltr"
+                    disabled={isRevoked}
+                    value={blockedCommandsText}
+                    onChange={(e) => setBlockedCommandsText(e.target.value)}
+                    className="min-h-[42px] font-mono text-xs"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="text-xs font-medium">{t.inspector.approvalLabel}</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {RISK_OPTIONS.map((risk) => {
+                      const active = requireApprovalFor.includes(risk);
+                      return (
+                        <button
+                          key={risk}
+                          type="button"
+                          disabled={isRevoked}
+                          onClick={() => toggleRiskApproval(risk)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-medium transition-colors ${
+                            active
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-background text-muted-foreground hover:text-foreground border-input"
+                          }`}
+                        >
+                          {t.risks[risk]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Button type="button" onClick={() => void handleSavePolicy()} disabled={saving || isRevoked} className="min-h-[42px]">
+                  <ShieldCheck className="size-4" aria-hidden="true" />
+                  <span>{t.actions.savePolicy}</span>
+                </Button>
+              </div>
+
+              <Separator />
+
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold">{t.inspector.simulatorTitle}</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">{t.inspector.simulatorDesc}</p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Select value={simRisk} onValueChange={(v) => setSimRisk(v as OperationRisk)}>
+                    <SelectTrigger className="min-h-[42px] w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {RISK_OPTIONS.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {t.risks[r]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  <div className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 min-h-[42px]">
+                    <Label htmlFor="detail-sim-approval" className="text-xs font-medium cursor-pointer">
+                      {t.inspector.grantApproval}
+                    </Label>
+                    <Switch id="detail-sim-approval" checked={simApproval} onCheckedChange={setSimApproval} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    dir="ltr"
+                    value={simPath}
+                    onChange={(e) => setSimPath(e.target.value)}
+                    placeholder={t.inspector.pathPlaceholder}
+                    className="min-h-[42px] font-mono text-xs"
+                  />
+                  <Input
+                    dir="ltr"
+                    value={simCommand}
+                    onChange={(e) => setSimCommand(e.target.value)}
+                    placeholder={t.inspector.commandPlaceholder}
+                    className="min-h-[42px] font-mono text-xs"
+                  />
+                </div>
+
+                <Button type="button" variant="secondary" onClick={() => void handleEvaluate()} disabled={evaluating} className="min-h-[42px]">
+                  <Play className="size-4" aria-hidden="true" />
+                  <span>{t.actions.evaluateAction}</span>
+                </Button>
+
+                {simResult && (
+                  <div
+                    className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
+                      simResult.allowed
+                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+                        : "border-red-200 bg-red-50/70 text-red-900 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+                    }`}
+                  >
+                    {simResult.allowed ? <CheckCircle2 className="size-4 shrink-0 mt-0.5" /> : <AlertTriangle className="size-4 shrink-0 mt-0.5" />}
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">{simResult.allowed ? t.statusLabels.permitted : t.statusLabels.denied}</div>
+                      <div>{reasonText(simResult.reason)} (<code className="font-mono">{simResult.reason}</code>)</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {isRevoked && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+          <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
+          <span>{t.inspector.revokedBanner}</span>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -5,6 +5,7 @@ import type {
   McpClientTokenRecord,
   McpToolGroupRecord,
   OperationRisk,
+  ServiceConnectionRecord,
 } from "@myshell/contracts";
 
 export const MCP_TRANSPORT = "streamable-http" as const;
@@ -22,6 +23,38 @@ export interface McpGatewayBackend {
   ): Promise<JobRecord[]>;
   getJob(userUid: string, id: string): Promise<JobRecord | undefined>;
   listMcpToolGroups(userUid: string): Promise<McpToolGroupRecord[]>;
+  listServiceConnections(
+    userUid: string,
+    filters?: { deviceId?: string; kind?: string },
+  ): Promise<ServiceConnectionRecord[]>;
+  invokeServiceConnection(
+    userUid: string,
+    id: string,
+    input: {
+      actor: string;
+      method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+      path?: string;
+      mcpToolName?: string;
+      mcpArguments?: Record<string, unknown>;
+      body?: unknown;
+    },
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    httpStatus?: number;
+    output?: string;
+    redactedCount: number;
+  }>;
+  listAiReadableEnvVariables(userUid: string): Promise<
+    Array<{
+      key: string;
+      value: string;
+      scope: string;
+      targetId?: string;
+      isSecret: boolean;
+    }>
+  >;
   evaluateOperation(
     userUid: string,
     deviceId: string,
@@ -347,6 +380,84 @@ const TOOL_DEFINITIONS = [
         risk: { type: "string", enum: ["read", "write", "destructive", "privileged"] },
         command: { type: "string" },
         path: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "services_list",
+    description: "List AI-enabled API, MCP, Coolify, Docker, and database proxy connections registered in MyShell.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        deviceId: { type: "string" },
+        kind: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "services_invoke",
+    description: "Invoke an API endpoint or MCP tool through a registered MyShell proxy connection with server-side Vault auth injection.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["serviceId"],
+      properties: {
+        serviceId: { type: "string", minLength: 1 },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+        path: { type: "string", maxLength: 1024 },
+        mcpToolName: { type: "string", maxLength: 128 },
+        mcpArguments: { type: "object" },
+        body: {},
+      },
+    },
+  },
+  {
+    name: "env_list_scoped",
+    description: "Read workspace/device environment variables authorized for AI agent scope (secrets are strictly redacted).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+    },
+  },
+  {
+    name: "docker_inspect",
+    description: "Inspect Docker containers, images, or container logs on an enrolled device.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["deviceId", "action"],
+      properties: {
+        deviceId: { type: "string", minLength: 1 },
+        action: { type: "string", enum: ["ps", "images", "logs"] },
+        containerId: { type: "string", maxLength: 128 },
+      },
+    },
+  },
+  {
+    name: "nginx_status",
+    description: "Inspect Nginx service status, enabled vhosts, or configuration syntax test (`nginx -t`) on a device.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["deviceId", "action"],
+      properties: {
+        deviceId: { type: "string", minLength: 1 },
+        action: { type: "string", enum: ["status", "sites", "test"] },
+      },
+    },
+  },
+  {
+    name: "systemctl_status",
+    description: "List systemd service units or check a specific unit status on a device.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["deviceId"],
+      properties: {
+        deviceId: { type: "string", minLength: 1 },
+        unit: { type: "string", maxLength: 128 },
       },
     },
   },
@@ -1464,6 +1575,286 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                 },
               ],
               isError: !evalRes,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "services_list") {
+          if (!hasScope(verifiedToken, ["devices:read", "services:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read or services:read required" },
+            });
+            return;
+          }
+          if (hasUnknownKeys(args, ["deviceId", "kind"])) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for services_list" },
+            });
+            return;
+          }
+          const filters: { deviceId?: string; kind?: string } = {};
+          if (typeof args.deviceId === "string") filters.deviceId = args.deviceId;
+          if (typeof args.kind === "string") filters.kind = args.kind;
+          const all = await backend.listServiceConnections(userUid, filters);
+          const aiReady = all
+            .filter((s) => s.aiEnabled)
+            .map((s) => ({
+              id: s.id,
+              name: s.name,
+              kind: s.kind,
+              transport: s.transport,
+              deviceId: s.deviceId ?? null,
+              endpointUrl: s.endpointUrl,
+              authType: s.authType,
+              hasToken: s.hasToken,
+              status: s.status,
+              allowedTools: s.allowedTools,
+            }));
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(aiReady, null, 2) }],
+              isError: false,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "services_invoke") {
+          if (!hasScope(verifiedToken, ["devices:read", "services:invoke", "files:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope for services_invoke" },
+            });
+            return;
+          }
+          if (
+            hasUnknownKeys(args, ["serviceId", "method", "path", "mcpToolName", "mcpArguments", "body"]) ||
+            typeof args.serviceId !== "string"
+          ) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for services_invoke" },
+            });
+            return;
+          }
+          const invokeRes = await backend.invokeServiceConnection(userUid, args.serviceId, {
+            actor: verifiedToken.name,
+            ...(typeof args.method === "string"
+              ? { method: args.method as "GET" | "POST" | "PUT" | "PATCH" | "DELETE" }
+              : {}),
+            ...(typeof args.path === "string" ? { path: args.path } : {}),
+            ...(typeof args.mcpToolName === "string" ? { mcpToolName: args.mcpToolName } : {}),
+            ...(args.mcpArguments && typeof args.mcpArguments === "object"
+              ? { mcpArguments: args.mcpArguments as Record<string, unknown> }
+              : {}),
+            ...(args.body !== undefined ? { body: args.body } : {}),
+          });
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: invokeRes.allowed
+                    ? (invokeRes.output ?? `HTTP ${invokeRes.httpStatus ?? 200}`)
+                    : `Denied (${invokeRes.reason})`,
+                },
+              ],
+              isError: !invokeRes.allowed,
+              meta: invokeRes,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "env_list_scoped") {
+          if (!hasScope(verifiedToken, ["devices:read", "env:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read or env:read required" },
+            });
+            return;
+          }
+          if (hasUnknownKeys(args, [])) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for env_list_scoped" },
+            });
+            return;
+          }
+          const vars = await backend.listAiReadableEnvVariables(userUid);
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(vars, null, 2) }],
+              isError: false,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "docker_inspect") {
+          if (!hasScope(verifiedToken, ["devices:read", "processes:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read required" },
+            });
+            return;
+          }
+          if (
+            hasUnknownKeys(args, ["deviceId", "action", "containerId"]) ||
+            typeof args.deviceId !== "string" ||
+            typeof args.action !== "string"
+          ) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for docker_inspect" },
+            });
+            return;
+          }
+          const subTool =
+            args.action === "images"
+              ? "docker.images"
+              : args.action === "logs"
+                ? "docker.logs"
+                : "docker.ps";
+          const resExec = await backend.dispatchMcpToolCall(userUid, {
+            deviceId: args.deviceId,
+            toolName: subTool,
+            toolGroup: "docker",
+            risk: "read",
+            actor: verifiedToken.name,
+            ...(typeof args.containerId === "string" ? { command: args.containerId } : {}),
+            simulatedOutput: `Docker ${args.action} preview on ${args.deviceId}`,
+          });
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: resExec.allowed ? (resExec.output ?? "") : `Denied (${resExec.reason})`,
+                },
+              ],
+              isError: !resExec.allowed,
+              meta: resExec,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "nginx_status") {
+          if (!hasScope(verifiedToken, ["devices:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read required" },
+            });
+            return;
+          }
+          if (
+            hasUnknownKeys(args, ["deviceId", "action"]) ||
+            typeof args.deviceId !== "string" ||
+            typeof args.action !== "string"
+          ) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for nginx_status" },
+            });
+            return;
+          }
+          const subTool =
+            args.action === "sites"
+              ? "nginx.sites"
+              : args.action === "test"
+                ? "nginx.test"
+                : "nginx.status";
+          const resExec = await backend.dispatchMcpToolCall(userUid, {
+            deviceId: args.deviceId,
+            toolName: subTool,
+            toolGroup: "nginx",
+            risk: "read",
+            actor: verifiedToken.name,
+            simulatedOutput: `Nginx ${args.action} OK`,
+          });
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: resExec.allowed ? (resExec.output ?? "") : `Denied (${resExec.reason})`,
+                },
+              ],
+              isError: !resExec.allowed,
+              meta: resExec,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "systemctl_status") {
+          if (!hasScope(verifiedToken, ["devices:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read required" },
+            });
+            return;
+          }
+          if (
+            hasUnknownKeys(args, ["deviceId", "unit"]) ||
+            typeof args.deviceId !== "string"
+          ) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for systemctl_status" },
+            });
+            return;
+          }
+          const isUnit = typeof args.unit === "string" && args.unit.trim().length > 0;
+          const resExec = await backend.dispatchMcpToolCall(userUid, {
+            deviceId: args.deviceId,
+            toolName: isUnit ? "systemctl.status" : "systemctl.list",
+            toolGroup: "systemctl",
+            risk: "read",
+            actor: verifiedToken.name,
+            ...(isUnit ? { command: String(args.unit) } : {}),
+            simulatedOutput: isUnit
+              ? `● ${String(args.unit)} - Active: active (running)`
+              : "nginx.service active running\ndocker.service active running",
+          });
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: resExec.allowed ? (resExec.output ?? "") : `Denied (${resExec.reason})`,
+                },
+              ],
+              isError: !resExec.allowed,
+              meta: resExec,
             },
           });
           return;

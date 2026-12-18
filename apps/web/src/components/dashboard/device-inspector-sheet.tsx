@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
-import { Activity, AlertTriangle, CheckCircle2, Play, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Play, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,6 +45,7 @@ export function DeviceInspectorSheet({
   onUpdated,
 }: DeviceInspectorSheetProps) {
   const { t, dir } = useLocale();
+  const router = useRouter();
   const [isMobile, setIsMobile] = React.useState(false);
 
   const [mode, setMode] = React.useState<DeviceMode>("read-only");
@@ -281,6 +283,21 @@ export function DeviceInspectorSheet({
           <SheetDescription className="text-xs text-muted-foreground font-mono tabular-nums break-words">
             {device.hostname} · {device.platform} · v{device.agentVersion} · {device.region}
           </SheetDescription>
+          <div className="pt-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                onOpenChange(false);
+                router.push(`/devices/${encodeURIComponent(device.id)}`);
+              }}
+              className="min-h-[34px] text-xs whitespace-nowrap"
+            >
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+              <span>{t.actions.openDevicePage}</span>
+            </Button>
+          </div>
         </SheetHeader>
 
         {isRevoked && (

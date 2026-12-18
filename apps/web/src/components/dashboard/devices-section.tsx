@@ -13,6 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
 
@@ -38,6 +39,7 @@ export function DevicesSection({
   onOpenPairing,
 }: DevicesSectionProps) {
   const { t, locale, dir } = useLocale();
+  const router = useRouter();
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | DeviceStatus>("all");
   const [platformFilter, setPlatformFilter] = React.useState<"all" | Platform>("all");
@@ -286,18 +288,32 @@ export function DevicesSection({
                       {formatRelativeTime(device.lastHeartbeatAt, locale)}
                     </TableCell>
                     <TableCell className="text-end">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectDevice(device);
-                        }}
-                        className="whitespace-nowrap"
-                      >
-                        {t.actions.manageDevice}
-                      </Button>
+                      <div className="inline-flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            router.push(`/devices/${encodeURIComponent(device.id)}`);
+                          }}
+                          className="whitespace-nowrap"
+                        >
+                          {t.actions.openDevicePage}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectDevice(device);
+                          }}
+                          className="whitespace-nowrap"
+                        >
+                          {t.actions.manageDevice}
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

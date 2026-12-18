@@ -15,6 +15,9 @@ import { ApprovalsController } from "./approvals/approvals.controller.js";
 import { TokensController } from "./tokens/tokens.controller.js";
 import { JobsController } from "./jobs/jobs.controller.js";
 import { OAuthController } from "./oauth/oauth.controller.js";
+import { VaultController } from "./vault/vault.controller.js";
+import { EnvController } from "./env/env.controller.js";
+import { ServicesController } from "./services/services.controller.js";
 
 @Module({
   controllers: [
@@ -29,6 +32,9 @@ import { OAuthController } from "./oauth/oauth.controller.js";
     OAuthController,
     LocalAuthController,
     AdminUsersController,
+    VaultController,
+    EnvController,
+    ServicesController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],

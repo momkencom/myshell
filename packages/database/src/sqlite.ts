@@ -10,6 +10,10 @@ import type {
   DevicePolicyConfig,
   DeviceRecord,
   DeviceStatus,
+  EnvScope,
+  EnvSyncDirection,
+  EnvSyncStatus,
+  EnvVariableRecord,
   JobRecord,
   JobStatus,
   LifecycleState,
@@ -20,6 +24,13 @@ import type {
   PairingSessionRecord,
   PairingStatus,
   Platform,
+  SecretScope,
+  SecretVaultRecord,
+  ServiceAuthType,
+  ServiceConnectionKind,
+  ServiceConnectionRecord,
+  ServiceConnectionStatus,
+  ServiceTransport,
 } from "@myshell/contracts";
 import { db } from "./connection.js";
 import {
@@ -27,13 +38,17 @@ import {
   auditEvents,
   deviceCredentials,
   devices,
+  envVariables,
   jobs,
   mcpTokens,
   mcpToolGroups,
   oauthClients,
   oauthCodes,
   pairingSessions,
+  serviceConnections,
+  vaultSecrets,
 } from "./schema.js";
+import { decryptSecretValue, encryptSecretValue } from "./vault-crypto.js";
 import { getOrCreateUser } from "./users.js";
 
 function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
@@ -1011,6 +1026,632 @@ export class MyShellSqliteRepository {
       };
     } catch (error) {
       throwDbError("consumeOAuthCode failed", error);
+    }
+  }
+
+  // --- Secrets Vault (Write-only in API responses) ---
+
+  async listVaultSecrets(userUid: string): Promise<SecretVaultRecord[]> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecrets)
+        .where(eq(vaultSecrets.userUid, userUid))
+        .orderBy(desc(vaultSecrets.updatedAt));
+      return rows.map((row) => {
+        const rec: SecretVaultRecord = {
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          scope: row.scope as SecretScope,
+          version: row.version,
+          maskedHint: row.maskedHint,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        };
+        if (row.deviceId !== null) rec.deviceId = row.deviceId;
+        if (row.serviceId !== null) rec.serviceId = row.serviceId;
+        return rec;
+      });
+    } catch (error) {
+      throwDbError("listVaultSecrets failed", error);
+    }
+  }
+
+  async createVaultSecret(
+    userUid: string,
+    input: {
+      name: string;
+      description?: string;
+      scope: SecretScope;
+      deviceId?: string;
+      serviceId?: string;
+      plaintextValue: string;
+    },
+  ): Promise<SecretVaultRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `sec-${crypto.randomUUID().slice(0, 8)}`;
+      const encrypted = encryptSecretValue(input.plaintextValue);
+      await db.insert(vaultSecrets).values({
+        id,
+        userUid,
+        name: input.name.trim(),
+        description: (input.description ?? "").trim(),
+        scope: input.scope,
+        deviceId: input.deviceId?.trim() || null,
+        serviceId: input.serviceId?.trim() || null,
+        version: 1,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        authTag: encrypted.authTag,
+        maskedHint: encrypted.maskedHint,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const rec: SecretVaultRecord = {
+        id,
+        name: input.name.trim(),
+        description: (input.description ?? "").trim(),
+        scope: input.scope,
+        version: 1,
+        maskedHint: encrypted.maskedHint,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (input.deviceId?.trim()) rec.deviceId = input.deviceId.trim();
+      if (input.serviceId?.trim()) rec.serviceId = input.serviceId.trim();
+      return rec;
+    } catch (error) {
+      throwDbError("createVaultSecret failed", error);
+    }
+  }
+
+  async rotateVaultSecret(
+    userUid: string,
+    id: string,
+    plaintextValue: string,
+  ): Promise<SecretVaultRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
+        .limit(1);
+      const existing = rows[0];
+      if (!existing) return undefined;
+
+      const now = new Date().toISOString();
+      const encrypted = encryptSecretValue(plaintextValue);
+      const updatedRows = await db
+        .update(vaultSecrets)
+        .set({
+          version: existing.version + 1,
+          ciphertext: encrypted.ciphertext,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          maskedHint: encrypted.maskedHint,
+          updatedAt: now,
+        })
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
+        .returning();
+      const row = updatedRows[0];
+      if (!row) return undefined;
+      const rec: SecretVaultRecord = {
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        scope: row.scope as SecretScope,
+        version: row.version,
+        maskedHint: row.maskedHint,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      };
+      if (row.deviceId !== null) rec.deviceId = row.deviceId;
+      if (row.serviceId !== null) rec.serviceId = row.serviceId;
+      return rec;
+    } catch (error) {
+      throwDbError("rotateVaultSecret failed", error);
+    }
+  }
+
+  async deleteVaultSecret(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
+        .returning({ id: vaultSecrets.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteVaultSecret failed", error);
+    }
+  }
+
+  async resolveVaultSecretPlaintext(userUid: string, id: string): Promise<string | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return undefined;
+      return decryptSecretValue({
+        ciphertext: row.ciphertext,
+        iv: row.iv,
+        authTag: row.authTag,
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  // --- Environment Variables (2-Way Sync & Scope Binding) ---
+
+  private mapEnvRow(row: typeof envVariables.$inferSelect): EnvVariableRecord {
+    const rec: EnvVariableRecord = {
+      id: row.id,
+      key: row.key,
+      value: row.isSecret ? "••••••••" : row.value,
+      isSecret: row.isSecret,
+      scope: row.scope as EnvScope,
+      syncDirection: row.syncDirection as EnvSyncDirection,
+      syncStatus: row.syncStatus as EnvSyncStatus,
+      updatedAt: row.updatedAt,
+    };
+    if (row.vaultSecretId !== null) rec.vaultSecretId = row.vaultSecretId;
+    if (row.targetId !== null) rec.targetId = row.targetId;
+    if (row.lastSyncedAt !== null) rec.lastSyncedAt = row.lastSyncedAt;
+    return rec;
+  }
+
+  async listEnvVariables(
+    userUid: string,
+    filters?: { scope?: string; targetId?: string },
+  ): Promise<EnvVariableRecord[]> {
+    try {
+      const conditions = [eq(envVariables.userUid, userUid)];
+      if (filters?.scope && filters.scope !== "all") {
+        conditions.push(eq(envVariables.scope, filters.scope));
+      }
+      if (filters?.targetId && filters.targetId !== "all") {
+        conditions.push(eq(envVariables.targetId, filters.targetId));
+      }
+      const rows = await db
+        .select()
+        .from(envVariables)
+        .where(and(...conditions))
+        .orderBy(envVariables.key);
+      return rows.map((row) => this.mapEnvRow(row));
+    } catch (error) {
+      throwDbError("listEnvVariables failed", error);
+    }
+  }
+
+  async upsertEnvVariable(
+    userUid: string,
+    input: {
+      id?: string;
+      key: string;
+      value?: string;
+      isSecret: boolean;
+      vaultSecretId?: string;
+      scope: EnvScope;
+      targetId?: string;
+      syncDirection: EnvSyncDirection;
+      syncStatus?: EnvSyncStatus;
+      lastSyncedAt?: string;
+    },
+  ): Promise<EnvVariableRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = input.id ?? `env-${crypto.randomUUID().slice(0, 8)}`;
+      const cleanKey = input.key.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+      let plaintextStorage = input.value ?? "";
+      let ciphertext: string | null = null;
+      let iv: string | null = null;
+      let authTag: string | null = null;
+
+      if (input.isSecret && plaintextStorage.length > 0 && plaintextStorage !== "••••••••") {
+        const enc = encryptSecretValue(plaintextStorage);
+        ciphertext = enc.ciphertext;
+        iv = enc.iv;
+        authTag = enc.authTag;
+        plaintextStorage = "";
+      }
+
+      if (input.id) {
+        const existingRows = await db
+          .select()
+          .from(envVariables)
+          .where(and(eq(envVariables.userUid, userUid), eq(envVariables.id, input.id)))
+          .limit(1);
+        const existing = existingRows[0];
+        if (existing) {
+          const updateSet: Partial<typeof envVariables.$inferInsert> = {
+            key: cleanKey,
+            isSecret: input.isSecret,
+            vaultSecretId: input.vaultSecretId?.trim() || null,
+            scope: input.scope,
+            targetId: input.targetId?.trim() || null,
+            syncDirection: input.syncDirection,
+            syncStatus: input.syncStatus ?? "pending-push",
+            updatedAt: now,
+          };
+          if (input.lastSyncedAt !== undefined) updateSet.lastSyncedAt = input.lastSyncedAt;
+          if (!input.isSecret) {
+            updateSet.value = input.value ?? existing.value;
+            updateSet.ciphertext = null;
+            updateSet.iv = null;
+            updateSet.authTag = null;
+          } else if (ciphertext && iv && authTag) {
+            updateSet.value = "";
+            updateSet.ciphertext = ciphertext;
+            updateSet.iv = iv;
+            updateSet.authTag = authTag;
+          }
+          const updated = await db
+            .update(envVariables)
+            .set(updateSet)
+            .where(and(eq(envVariables.userUid, userUid), eq(envVariables.id, input.id)))
+            .returning();
+          return this.mapEnvRow(updated[0]!);
+        }
+      }
+
+      const inserted = await db
+        .insert(envVariables)
+        .values({
+          id,
+          userUid,
+          key: cleanKey,
+          value: plaintextStorage,
+          ciphertext,
+          iv,
+          authTag,
+          isSecret: input.isSecret,
+          vaultSecretId: input.vaultSecretId?.trim() || null,
+          scope: input.scope,
+          targetId: input.targetId?.trim() || null,
+          syncDirection: input.syncDirection,
+          syncStatus: input.syncStatus ?? "pending-push",
+          lastSyncedAt: input.lastSyncedAt ?? null,
+          updatedAt: now,
+        })
+        .returning();
+      return this.mapEnvRow(inserted[0]!);
+    } catch (error) {
+      throwDbError("upsertEnvVariable failed", error);
+    }
+  }
+
+  async deleteEnvVariable(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(envVariables)
+        .where(and(eq(envVariables.userUid, userUid), eq(envVariables.id, id)))
+        .returning({ id: envVariables.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteEnvVariable failed", error);
+    }
+  }
+
+  async resolveEnvMapForTarget(
+    userUid: string,
+    targetDeviceId: string,
+  ): Promise<Array<{ id: string; key: string; value: string; scope: EnvScope; syncDirection: EnvSyncDirection }>> {
+    try {
+      const rows = await db
+        .select()
+        .from(envVariables)
+        .where(eq(envVariables.userUid, userUid));
+      const resolved: Array<{
+        id: string;
+        key: string;
+        value: string;
+        scope: EnvScope;
+        syncDirection: EnvSyncDirection;
+      }> = [];
+      for (const row of rows) {
+        if (row.targetId && row.targetId !== targetDeviceId && row.scope === "device") continue;
+        if (row.syncDirection === "pull-only") continue;
+        let resolvedVal = row.value;
+        if (row.vaultSecretId) {
+          const fromVault = await this.resolveVaultSecretPlaintext(userUid, row.vaultSecretId);
+          if (fromVault !== undefined) resolvedVal = fromVault;
+        } else if (row.isSecret && row.ciphertext && row.iv && row.authTag) {
+          try {
+            resolvedVal = decryptSecretValue({
+              ciphertext: row.ciphertext,
+              iv: row.iv,
+              authTag: row.authTag,
+            });
+          } catch {
+            resolvedVal = "";
+          }
+        }
+        resolved.push({
+          id: row.id,
+          key: row.key,
+          value: resolvedVal,
+          scope: row.scope as EnvScope,
+          syncDirection: row.syncDirection as EnvSyncDirection,
+        });
+      }
+      return resolved;
+    } catch (error) {
+      throwDbError("resolveEnvMapForTarget failed", error);
+    }
+  }
+
+  async markEnvSynced(userUid: string, ids: string[], syncedAt: string): Promise<void> {
+    if (ids.length === 0) return;
+    try {
+      for (const id of ids) {
+        await db
+          .update(envVariables)
+          .set({ syncStatus: "synced", lastSyncedAt: syncedAt })
+          .where(and(eq(envVariables.userUid, userUid), eq(envVariables.id, id)));
+      }
+    } catch (error) {
+      throwDbError("markEnvSynced failed", error);
+    }
+  }
+
+  // --- Proxy Connection Hub (API & MCP Services) ---
+
+  private mapServiceConnectionRow(
+    row: typeof serviceConnections.$inferSelect,
+  ): ServiceConnectionRecord {
+    const rec: ServiceConnectionRecord = {
+      id: row.id,
+      name: row.name,
+      kind: row.kind as ServiceConnectionKind,
+      transport: row.transport as ServiceTransport,
+      endpointUrl: row.endpointUrl,
+      authType: row.authType as ServiceAuthType,
+      hasToken: Boolean(row.tokenCiphertext || row.vaultSecretId),
+      aiEnabled: row.aiEnabled,
+      allowedTools: row.allowedTools,
+      status: row.status as ServiceConnectionStatus,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+    if (row.deviceId !== null) rec.deviceId = row.deviceId;
+    if (row.host !== null) rec.host = row.host;
+    if (row.port !== null) rec.port = row.port;
+    if (row.authHeaderName !== null) rec.authHeaderName = row.authHeaderName;
+    if (row.vaultSecretId !== null) rec.vaultSecretId = row.vaultSecretId;
+    if (row.tokenMasked !== null) rec.tokenMasked = row.tokenMasked;
+    if (row.description !== null) rec.description = row.description;
+    if (row.lastCheckedAt !== null) rec.lastCheckedAt = row.lastCheckedAt;
+    if (row.lastStatusMessage !== null) rec.lastStatusMessage = row.lastStatusMessage;
+    return rec;
+  }
+
+  async listServiceConnections(
+    userUid: string,
+    filters?: { deviceId?: string; kind?: string },
+  ): Promise<ServiceConnectionRecord[]> {
+    try {
+      const conditions = [eq(serviceConnections.userUid, userUid)];
+      if (filters?.deviceId && filters.deviceId !== "all") {
+        conditions.push(eq(serviceConnections.deviceId, filters.deviceId));
+      }
+      if (filters?.kind && filters.kind !== "all") {
+        conditions.push(eq(serviceConnections.kind, filters.kind));
+      }
+      const rows = await db
+        .select()
+        .from(serviceConnections)
+        .where(and(...conditions))
+        .orderBy(desc(serviceConnections.updatedAt));
+      return rows.map((row) => this.mapServiceConnectionRow(row));
+    } catch (error) {
+      throwDbError("listServiceConnections failed", error);
+    }
+  }
+
+  async getServiceConnection(
+    userUid: string,
+    id: string,
+  ): Promise<ServiceConnectionRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(serviceConnections)
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .limit(1);
+      return rows[0] ? this.mapServiceConnectionRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getServiceConnection failed", error);
+    }
+  }
+
+  async createServiceConnection(
+    userUid: string,
+    input: {
+      name: string;
+      kind: ServiceConnectionKind;
+      deviceId?: string;
+      transport: ServiceTransport;
+      endpointUrl: string;
+      host?: string;
+      port?: number;
+      authType: ServiceAuthType;
+      authHeaderName?: string;
+      vaultSecretId?: string;
+      plaintextToken?: string;
+      aiEnabled: boolean;
+      allowedTools: string[];
+      description?: string;
+    },
+  ): Promise<ServiceConnectionRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `svc-${crypto.randomUUID().slice(0, 8)}`;
+      const enc =
+        input.plaintextToken && input.plaintextToken.trim().length > 0
+          ? encryptSecretValue(input.plaintextToken.trim())
+          : null;
+
+      const inserted = await db
+        .insert(serviceConnections)
+        .values({
+          id,
+          userUid,
+          name: input.name.trim(),
+          kind: input.kind,
+          deviceId: input.deviceId?.trim() || null,
+          transport: input.transport,
+          endpointUrl: input.endpointUrl.trim(),
+          host: input.host?.trim() || null,
+          port: input.port ?? null,
+          authType: input.authType,
+          authHeaderName: input.authHeaderName?.trim() || null,
+          vaultSecretId: input.vaultSecretId?.trim() || null,
+          tokenCiphertext: enc?.ciphertext ?? null,
+          tokenIv: enc?.iv ?? null,
+          tokenAuthTag: enc?.authTag ?? null,
+          tokenMasked: enc?.maskedHint ?? (input.vaultSecretId ? "vault-linked" : null),
+          aiEnabled: input.aiEnabled,
+          allowedTools: input.allowedTools,
+          description: input.description?.trim() || null,
+          status: "unknown",
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      return this.mapServiceConnectionRow(inserted[0]!);
+    } catch (error) {
+      throwDbError("createServiceConnection failed", error);
+    }
+  }
+
+  async updateServiceConnection(
+    userUid: string,
+    id: string,
+    patch: {
+      name?: string;
+      kind?: ServiceConnectionKind;
+      deviceId?: string | null;
+      transport?: ServiceTransport;
+      endpointUrl?: string;
+      host?: string | null;
+      port?: number | null;
+      authType?: ServiceAuthType;
+      authHeaderName?: string | null;
+      vaultSecretId?: string | null;
+      plaintextToken?: string;
+      aiEnabled?: boolean;
+      allowedTools?: string[];
+      description?: string | null;
+    },
+  ): Promise<ServiceConnectionRecord | undefined> {
+    try {
+      const existingRows = await db
+        .select()
+        .from(serviceConnections)
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .limit(1);
+      const existing = existingRows[0];
+      if (!existing) return undefined;
+
+      const setData: Partial<typeof serviceConnections.$inferInsert> = {
+        updatedAt: new Date().toISOString(),
+      };
+      if (patch.name !== undefined) setData.name = patch.name.trim();
+      if (patch.kind !== undefined) setData.kind = patch.kind;
+      if (patch.deviceId !== undefined) setData.deviceId = patch.deviceId?.trim() || null;
+      if (patch.transport !== undefined) setData.transport = patch.transport;
+      if (patch.endpointUrl !== undefined) setData.endpointUrl = patch.endpointUrl.trim();
+      if (patch.host !== undefined) setData.host = patch.host?.trim() || null;
+      if (patch.port !== undefined) setData.port = patch.port;
+      if (patch.authType !== undefined) setData.authType = patch.authType;
+      if (patch.authHeaderName !== undefined) setData.authHeaderName = patch.authHeaderName?.trim() || null;
+      if (patch.vaultSecretId !== undefined) setData.vaultSecretId = patch.vaultSecretId?.trim() || null;
+      if (patch.aiEnabled !== undefined) setData.aiEnabled = patch.aiEnabled;
+      if (patch.allowedTools !== undefined) setData.allowedTools = patch.allowedTools;
+      if (patch.description !== undefined) setData.description = patch.description?.trim() || null;
+      if (patch.plaintextToken !== undefined && patch.plaintextToken.trim().length > 0) {
+        const enc = encryptSecretValue(patch.plaintextToken.trim());
+        setData.tokenCiphertext = enc.ciphertext;
+        setData.tokenIv = enc.iv;
+        setData.tokenAuthTag = enc.authTag;
+        setData.tokenMasked = enc.maskedHint;
+      }
+
+      const updated = await db
+        .update(serviceConnections)
+        .set(setData)
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .returning();
+      return updated[0] ? this.mapServiceConnectionRow(updated[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateServiceConnection failed", error);
+    }
+  }
+
+  async updateServiceConnectionStatus(
+    userUid: string,
+    id: string,
+    status: ServiceConnectionStatus,
+    message: string,
+  ): Promise<ServiceConnectionRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const updated = await db
+        .update(serviceConnections)
+        .set({
+          status,
+          lastCheckedAt: now,
+          lastStatusMessage: message.slice(0, 300),
+          updatedAt: now,
+        })
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .returning();
+      return updated[0] ? this.mapServiceConnectionRow(updated[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateServiceConnectionStatus failed", error);
+    }
+  }
+
+  async deleteServiceConnection(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(serviceConnections)
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .returning({ id: serviceConnections.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteServiceConnection failed", error);
+    }
+  }
+
+  async resolveServiceAuthToken(userUid: string, id: string): Promise<string | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(serviceConnections)
+        .where(and(eq(serviceConnections.userUid, userUid), eq(serviceConnections.id, id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return undefined;
+      if (row.vaultSecretId) {
+        const fromVault = await this.resolveVaultSecretPlaintext(userUid, row.vaultSecretId);
+        if (fromVault !== undefined) return fromVault;
+      }
+      if (row.tokenCiphertext && row.tokenIv && row.tokenAuthTag) {
+        return decryptSecretValue({
+          ciphertext: row.tokenCiphertext,
+          iv: row.tokenIv,
+          authTag: row.tokenAuthTag,
+        });
+      }
+      return undefined;
+    } catch {
+      return undefined;
     }
   }
 }

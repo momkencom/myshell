@@ -419,6 +419,253 @@ export async function executeLocalOsOperation(
         return await executePlaywrightOperation(browserInput);
       }
 
+      case "docker.ps": {
+        const { stdout } = await execFileAsync(
+          "docker",
+          ["ps", "-a", "--format", "{{json .}}"],
+          { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        const containers = stdout
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            try {
+              const parsed = JSON.parse(line) as Record<string, string>;
+              return {
+                id: parsed["ID"] ?? "",
+                name: parsed["Names"] ?? "",
+                image: parsed["Image"] ?? "",
+                status: parsed["Status"] ?? "",
+                ports: parsed["Ports"] ?? "",
+                state: (parsed["State"] ?? "").toLowerCase(),
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        rawOutput = JSON.stringify({ mode: "live-tunnel", containers });
+        break;
+      }
+
+      case "docker.images": {
+        const { stdout } = await execFileAsync(
+          "docker",
+          ["images", "--format", "{{json .}}"],
+          { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        const images = stdout
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            try {
+              const parsed = JSON.parse(line) as Record<string, string>;
+              return {
+                repository: parsed["Repository"] ?? "",
+                tag: parsed["Tag"] ?? "",
+                id: parsed["ID"] ?? "",
+                size: parsed["Size"] ?? "",
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        rawOutput = JSON.stringify({ mode: "live-tunnel", images });
+        break;
+      }
+
+      case "docker.logs": {
+        const containerId = (input.command ?? input.pattern ?? "").trim();
+        if (!/^[a-zA-Z0-9_.-]+$/.test(containerId)) {
+          return { allowed: false, reason: "invalid-container-id", redactedCount: 0, truncated: false };
+        }
+        const { stdout, stderr } = await execFileAsync(
+          "docker",
+          ["logs", "--tail", "120", containerId],
+          { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n") || "(no logs)";
+        break;
+      }
+
+      case "docker.action": {
+        const parts = (input.command ?? "").trim().split(/\s+/);
+        const action = parts[0];
+        const containerId = parts[1];
+        if (
+          !action ||
+          !containerId ||
+          !["start", "stop", "restart"].includes(action) ||
+          !/^[a-zA-Z0-9_.-]+$/.test(containerId)
+        ) {
+          return { allowed: false, reason: "invalid-docker-action", redactedCount: 0, truncated: false };
+        }
+        const { stdout, stderr } = await execFileAsync(
+          "docker",
+          [action, containerId],
+          { timeout: 15_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n") || `docker ${action} ${containerId} succeeded`;
+        break;
+      }
+
+      case "nginx.status": {
+        let testOutput = "";
+        try {
+          const res = await execFileAsync("nginx", ["-t"], { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES });
+          testOutput = [res.stdout, res.stderr].filter(Boolean).join("\n");
+        } catch (e) {
+          testOutput = e instanceof Error ? e.message : "nginx -t unavailable";
+        }
+        rawOutput = JSON.stringify({
+          mode: "live-tunnel",
+          service: "nginx",
+          configTest: testOutput,
+        });
+        break;
+      }
+
+      case "nginx.sites": {
+        const sitesDir = "/etc/nginx/sites-enabled";
+        const files = await fs.readdir(sitesDir).catch(() => []);
+        rawOutput = JSON.stringify({
+          mode: "live-tunnel",
+          sites: files.map((name) => ({ name, serverName: name, upstream: "-", tls: false, enabled: true })),
+        });
+        break;
+      }
+
+      case "nginx.test": {
+        const { stdout, stderr } = await execFileAsync("nginx", ["-t"], { timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES });
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n");
+        break;
+      }
+
+      case "nginx.reload": {
+        const { stdout, stderr } = await execFileAsync("nginx", ["-s", "reload"], { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES });
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n") || "nginx reloaded cleanly";
+        break;
+      }
+
+      case "systemctl.list": {
+        const { stdout } = await execFileAsync(
+          "systemctl",
+          ["list-units", "--type=service", "--no-pager", "--no-legend", "--plain"],
+          { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        const units = stdout
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 60)
+          .map((line) => {
+            const cols = line.split(/\s+/);
+            return {
+              unit: cols[0] ?? "",
+              load: cols[1] ?? "",
+              active: cols[2] ?? "",
+              sub: cols[3] ?? "",
+              description: cols.slice(4).join(" "),
+            };
+          });
+        rawOutput = JSON.stringify({ mode: "live-tunnel", units });
+        break;
+      }
+
+      case "systemctl.status": {
+        const unit = (input.command ?? "").trim();
+        if (!/^[a-zA-Z0-9@._-]+$/.test(unit)) {
+          return { allowed: false, reason: "invalid-systemd-unit", redactedCount: 0, truncated: false };
+        }
+        const { stdout, stderr } = await execFileAsync(
+          "systemctl",
+          ["status", unit, "--no-pager"],
+          { timeout: 8_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n");
+        break;
+      }
+
+      case "systemctl.action": {
+        const parts = (input.command ?? "").trim().split(/\s+/);
+        const action = parts[0];
+        const unit = parts[1];
+        if (
+          !action ||
+          !unit ||
+          !["start", "stop", "restart", "reload"].includes(action) ||
+          !/^[a-zA-Z0-9@._-]+$/.test(unit)
+        ) {
+          return { allowed: false, reason: "invalid-systemd-action", redactedCount: 0, truncated: false };
+        }
+        const { stdout, stderr } = await execFileAsync(
+          "systemctl",
+          [action, unit],
+          { timeout: 15_000, maxBuffer: MAX_OUTPUT_BYTES },
+        );
+        rawOutput = [stdout, stderr].filter(Boolean).join("\n") || `systemctl ${action} ${unit} succeeded`;
+        break;
+      }
+
+      case "env.sync_pull": {
+        const configDir = process.env["MYSHELL_CONFIG_DIR"] ?? path.join(os.homedir(), ".myshell");
+        const envFile = path.join(configDir, "env.json");
+        const content = await fs.readFile(envFile, "utf8").catch(() => "[]");
+        rawOutput = JSON.stringify({ mode: "live-tunnel", entries: JSON.parse(content) });
+        break;
+      }
+
+      case "env.sync_push": {
+        const configDir = process.env["MYSHELL_CONFIG_DIR"] ?? path.join(os.homedir(), ".myshell");
+        await fs.mkdir(configDir, { recursive: true });
+        const envJsonFile = path.join(configDir, "env.json");
+        const dotenvFile = path.join(configDir, ".env");
+        const parsed = input.content ? (JSON.parse(input.content) as Array<{ key: string; value: string }>) : [];
+        await fs.writeFile(envJsonFile, JSON.stringify(parsed, null, 2), { mode: 0o600 });
+        const dotenvBody = parsed
+          .map((e) => `${e.key}=${JSON.stringify(e.value)}`)
+          .join("\n");
+        await fs.writeFile(dotenvFile, dotenvBody + "\n", { mode: 0o600 });
+        rawOutput = JSON.stringify({ mode: "live-tunnel", written: parsed.length, path: dotenvFile });
+        break;
+      }
+
+      case "proxy.http_request": {
+        if (!input.url) {
+          return { allowed: false, reason: "url-required", redactedCount: 0, truncated: false };
+        }
+        const parsedUrl = new URL(input.url);
+        if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+          return { allowed: false, reason: "unsupported-url-scheme", redactedCount: 0, truncated: false };
+        }
+        if (parsedUrl.hostname === "169.254.169.254") {
+          return { allowed: false, reason: "metadata-host-blocked", redactedCount: 0, truncated: false };
+        }
+        const reqMeta = input.content ? (JSON.parse(input.content) as {
+          method?: string;
+          headers?: Record<string, string>;
+          body?: string;
+        }) : {};
+        const method = (reqMeta.method ?? "GET").toUpperCase();
+        const res = await fetch(parsedUrl.toString(), {
+          method,
+          headers: reqMeta.headers ?? {},
+          ...(reqMeta.body && !["GET", "HEAD"].includes(method) ? { body: reqMeta.body } : {}),
+          signal: AbortSignal.timeout(10_000),
+        });
+        const textBody = await res.text();
+        rawOutput = JSON.stringify({
+          mode: "live-tunnel",
+          status: res.status,
+          ok: res.ok,
+          body: textBody.slice(0, 12_000),
+        });
+        break;
+      }
+
       default:
         rawOutput = `Executed ${input.toolName}`;
         break;

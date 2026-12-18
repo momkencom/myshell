@@ -8,6 +8,9 @@ import type {
   DeviceMode,
   DevicePolicyConfig,
   DeviceRecord,
+  EnvScope,
+  EnvSyncDirection,
+  EnvVariableRecord,
   JobRecord,
   McpClientTokenRecord,
   McpGroupStatus,
@@ -16,11 +19,24 @@ import type {
   PairingSessionRecord,
   Platform,
   PlatformOverviewResponse,
+  SecretScope,
+  SecretVaultRecord,
+  ServiceAuthType,
+  ServiceConnectionKind,
+  ServiceConnectionRecord,
+  ServiceTransport,
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
-import { evaluateDevicePolicy, type PolicyDecision } from "@myshell/security";
+import { evaluateDevicePolicy, redactSensitiveOutput, type PolicyDecision } from "@myshell/security";
 import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
+import {
+  buildAuthHeadersForService,
+  filterAiReadableEnv,
+  planTwoWayEnvSync,
+  validateServiceEndpointUrl,
+  type PullEnvEntry,
+} from "../proxy-security.js";
 
 function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
@@ -57,6 +73,9 @@ export class MyShellStore {
       mcpToolGroups,
       jobs,
       totalAuditEvents,
+      services,
+      vaultSecrets,
+      envVars,
     ] = await Promise.all([
       this.repo.listDevices(userUid),
       this.repo.listPairingSessions(userUid),
@@ -67,6 +86,9 @@ export class MyShellStore {
       this.repo.listToolGroups(userUid),
       this.repo.listJobs(userUid),
       this.repo.countAuditEvents(userUid),
+      this.repo.listServiceConnections(userUid),
+      this.repo.listVaultSecrets(userUid),
+      this.repo.listEnvVariables(userUid),
     ]);
 
     return {
@@ -78,6 +100,10 @@ export class MyShellStore {
       deniedOperations: allDenied.length,
       pendingApprovals: approvalRequests.filter((a) => a.status === "pending").length,
       runningJobs: jobs.filter((j) => j.status === "running" || j.status === "queued").length,
+      totalServices: services.length,
+      healthyServices: services.filter((s) => s.status === "healthy").length,
+      totalVaultSecrets: vaultSecrets.length,
+      totalEnvVars: envVars.length,
       devices: devices.map((d) => this.withLiveFlag(d)),
       pairingSessions,
       recentAuditEvents,
@@ -1303,6 +1329,569 @@ export class MyShellStore {
       expires_in: 2_592_000,
       scope: saved.scopes.join(" "),
     };
+  }
+
+  // --- Secrets Vault ---
+
+  async listVaultSecrets(userUid: string): Promise<SecretVaultRecord[]> {
+    return this.repo.listVaultSecrets(userUid);
+  }
+
+  async createVaultSecret(
+    userUid: string,
+    input: {
+      name: string;
+      description?: string;
+      scope: SecretScope;
+      deviceId?: string;
+      serviceId?: string;
+      plaintextValue: string;
+    },
+  ): Promise<SecretVaultRecord> {
+    const created = await this.repo.createVaultSecret(userUid, input);
+    await this.appendAudit(userUid, {
+      deviceId: input.deviceId?.trim() || "vault-store",
+      deviceName: "secrets-vault",
+      toolGroup: "security",
+      action: "vault.secret_create",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `stored-write-only:${created.name}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return created;
+  }
+
+  async rotateVaultSecret(
+    userUid: string,
+    id: string,
+    plaintextValue: string,
+  ): Promise<SecretVaultRecord | undefined> {
+    const rotated = await this.repo.rotateVaultSecret(userUid, id, plaintextValue);
+    if (!rotated) return undefined;
+    await this.appendAudit(userUid, {
+      deviceId: rotated.deviceId ?? "vault-store",
+      deviceName: "secrets-vault",
+      toolGroup: "security",
+      action: "vault.secret_rotate",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `rotated:${rotated.name}:v${rotated.version}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return rotated;
+  }
+
+  async deleteVaultSecret(userUid: string, id: string): Promise<boolean> {
+    const deleted = await this.repo.deleteVaultSecret(userUid, id);
+    if (deleted) {
+      await this.appendAudit(userUid, {
+        deviceId: "vault-store",
+        deviceName: "secrets-vault",
+        toolGroup: "security",
+        action: "vault.secret_delete",
+        risk: "destructive",
+        decision: "permitted",
+        reason: `deleted:${id}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return deleted;
+  }
+
+  // --- Environment Variables & Two-Way Sync ---
+
+  async listEnvVariables(
+    userUid: string,
+    filters?: { scope?: string; targetId?: string },
+  ): Promise<EnvVariableRecord[]> {
+    return this.repo.listEnvVariables(userUid, filters);
+  }
+
+  async listAiReadableEnvVariables(userUid: string) {
+    const all = await this.repo.listEnvVariables(userUid);
+    return filterAiReadableEnv(all);
+  }
+
+  async upsertEnvVariable(
+    userUid: string,
+    input: {
+      id?: string;
+      key: string;
+      value?: string;
+      isSecret: boolean;
+      vaultSecretId?: string;
+      scope: EnvScope;
+      targetId?: string;
+      syncDirection: EnvSyncDirection;
+    },
+  ): Promise<EnvVariableRecord> {
+    const saved = await this.repo.upsertEnvVariable(userUid, {
+      ...input,
+      syncStatus: "pending-push",
+    });
+    await this.appendAudit(userUid, {
+      deviceId: saved.targetId ?? "env-store",
+      deviceName: "env-manager",
+      toolGroup: "env",
+      action: "env.upsert",
+      risk: "write",
+      decision: "permitted",
+      reason: `scope=${saved.scope};direction=${saved.syncDirection}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return saved;
+  }
+
+  async deleteEnvVariable(userUid: string, id: string): Promise<boolean> {
+    return this.repo.deleteEnvVariable(userUid, id);
+  }
+
+  async syncEnvWithDevice(
+    userUid: string,
+    deviceId: string,
+    mode: "push" | "pull" | "two-way",
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    transportMode?: "live-tunnel" | "sandbox-preview";
+    pushedCount: number;
+    pulledCount: number;
+    conflicts: Array<{ key: string; cloudValue: string; deviceValue: string }>;
+    variables: EnvVariableRecord[];
+  }> {
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return {
+        ok: false,
+        error: "device-not-found",
+        pushedCount: 0,
+        pulledCount: 0,
+        conflicts: [],
+        variables: [],
+      };
+    }
+
+    const isLive = this.relay.hasLiveAgent(deviceId);
+    let deviceEntries: PullEnvEntry[] = [];
+    if (isLive && (mode === "pull" || mode === "two-way")) {
+      const pullRes = await this.dispatchMcpToolCall(userUid, {
+        deviceId,
+        toolName: "env.sync_pull",
+        toolGroup: "env",
+        risk: "read",
+        actor: "env-two-way-sync",
+      });
+      if (pullRes.allowed && pullRes.output) {
+        try {
+          const parsed = JSON.parse(pullRes.output) as { entries?: PullEnvEntry[] };
+          if (Array.isArray(parsed.entries)) {
+            deviceEntries = parsed.entries.filter(
+              (item) => typeof item?.key === "string" && typeof item?.value === "string",
+            );
+          }
+        } catch {
+          // Ignore malformed agent env cache
+        }
+      }
+    }
+
+    const cloudVars = await this.repo.listEnvVariables(userUid);
+    const resolvedForTarget = await this.repo.resolveEnvMapForTarget(userUid, deviceId);
+    const resolvedValueById = new Map(resolvedForTarget.map((r) => [r.id, r.value]));
+
+    const plan = planTwoWayEnvSync(
+      cloudVars
+        .filter((v) => !v.targetId || v.targetId === deviceId || v.scope !== "device")
+        .map((v) => ({
+          id: v.id,
+          key: v.key,
+          value: resolvedValueById.get(v.id) ?? v.value,
+          isSecret: v.isSecret,
+          syncDirection: v.syncDirection,
+          syncStatus: v.syncStatus,
+        })),
+      deviceEntries,
+      mode,
+    );
+
+    const now = new Date().toISOString();
+    let pushedCount = 0;
+    let pulledCount = 0;
+
+    if (plan.toUpsertFromDevice.length > 0) {
+      for (const pulled of plan.toUpsertFromDevice) {
+        const existing = cloudVars.find((v) => v.key === pulled.key);
+        await this.repo.upsertEnvVariable(userUid, {
+          ...(existing ? { id: existing.id } : {}),
+          key: pulled.key,
+          value: pulled.value,
+          isSecret: existing?.isSecret ?? false,
+          ...(existing?.vaultSecretId ? { vaultSecretId: existing.vaultSecretId } : {}),
+          scope: existing?.scope ?? "device",
+          targetId: existing?.targetId ?? deviceId,
+          syncDirection: existing?.syncDirection ?? "two-way",
+          syncStatus: "synced",
+          lastSyncedAt: now,
+        });
+        pulledCount += 1;
+      }
+    }
+
+    if (plan.toPush.length > 0) {
+      if (isLive) {
+        const pushRes = await this.dispatchMcpToolCall(userUid, {
+          deviceId,
+          toolName: "env.sync_push",
+          toolGroup: "env",
+          risk: "write",
+          actor: "env-two-way-sync",
+          content: JSON.stringify(plan.toPush.map((p) => ({ key: p.key, value: p.value }))),
+          approvalGranted: true,
+          createJob: true,
+        });
+        if (pushRes.allowed) {
+          pushedCount = plan.toPush.length;
+          await this.repo.markEnvSynced(
+            userUid,
+            plan.toPush.map((p) => p.id),
+            now,
+          );
+        }
+      } else {
+        pushedCount = plan.toPush.length;
+        await this.repo.markEnvSynced(
+          userUid,
+          plan.toPush.map((p) => p.id),
+          now,
+        );
+      }
+    }
+
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "env",
+      action: `env.sync_${mode}`,
+      risk: mode === "pull" ? "read" : "write",
+      decision: "permitted",
+      reason: `pushed=${pushedCount};pulled=${pulledCount}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+
+    return {
+      ok: true,
+      transportMode: isLive ? "live-tunnel" : "sandbox-preview",
+      pushedCount,
+      pulledCount,
+      conflicts: plan.conflicts,
+      variables: await this.repo.listEnvVariables(userUid),
+    };
+  }
+
+  // --- Proxy Connection Hub (API & MCP Services) ---
+
+  async listServiceConnections(
+    userUid: string,
+    filters?: { deviceId?: string; kind?: string },
+  ): Promise<ServiceConnectionRecord[]> {
+    return this.repo.listServiceConnections(userUid, filters);
+  }
+
+  async getServiceConnection(
+    userUid: string,
+    id: string,
+  ): Promise<ServiceConnectionRecord | undefined> {
+    return this.repo.getServiceConnection(userUid, id);
+  }
+
+  async createServiceConnection(
+    userUid: string,
+    input: {
+      name: string;
+      kind: ServiceConnectionKind;
+      deviceId?: string;
+      transport: ServiceTransport;
+      endpointUrl: string;
+      host?: string;
+      port?: number;
+      authType: ServiceAuthType;
+      authHeaderName?: string;
+      vaultSecretId?: string;
+      plaintextToken?: string;
+      aiEnabled: boolean;
+      allowedTools: string[];
+      description?: string;
+    },
+  ): Promise<{ connection?: ServiceConnectionRecord; error?: string }> {
+    const urlCheck = validateServiceEndpointUrl(input.endpointUrl, input.transport);
+    if (!urlCheck.ok) {
+      return { error: urlCheck.error };
+    }
+    if (input.deviceId) {
+      const dev = await this.repo.getDevice(userUid, input.deviceId);
+      if (!dev) return { error: "device-not-found" };
+    }
+    const created = await this.repo.createServiceConnection(userUid, input);
+    await this.appendAudit(userUid, {
+      deviceId: created.deviceId ?? "proxy-hub",
+      deviceName: created.name,
+      toolGroup: "proxy",
+      action: "service.register",
+      risk: "write",
+      decision: "permitted",
+      reason: `kind=${created.kind};transport=${created.transport}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return { connection: created };
+  }
+
+  async updateServiceConnection(
+    userUid: string,
+    id: string,
+    patch: {
+      name?: string;
+      kind?: ServiceConnectionKind;
+      deviceId?: string | null;
+      transport?: ServiceTransport;
+      endpointUrl?: string;
+      host?: string | null;
+      port?: number | null;
+      authType?: ServiceAuthType;
+      authHeaderName?: string | null;
+      vaultSecretId?: string | null;
+      plaintextToken?: string;
+      aiEnabled?: boolean;
+      allowedTools?: string[];
+      description?: string | null;
+    },
+  ): Promise<{ connection?: ServiceConnectionRecord; error?: string }> {
+    const existing = await this.repo.getServiceConnection(userUid, id);
+    if (!existing) return { error: "service-not-found" };
+    const nextTransport = patch.transport ?? existing.transport;
+    const nextUrl = patch.endpointUrl ?? existing.endpointUrl;
+    const urlCheck = validateServiceEndpointUrl(nextUrl, nextTransport);
+    if (!urlCheck.ok) return { error: urlCheck.error };
+
+    const updated = await this.repo.updateServiceConnection(userUid, id, patch);
+    return updated ? { connection: updated } : { error: "service-not-found" };
+  }
+
+  async deleteServiceConnection(userUid: string, id: string): Promise<boolean> {
+    return this.repo.deleteServiceConnection(userUid, id);
+  }
+
+  async testServiceConnection(
+    userUid: string,
+    id: string,
+  ): Promise<{
+    ok: boolean;
+    status: "healthy" | "unreachable" | "error";
+    message: string;
+    connection?: ServiceConnectionRecord;
+  }> {
+    const invokeRes = await this.invokeServiceConnection(userUid, id, {
+      actor: "connection-probe",
+      method: "GET",
+      path: "",
+    });
+    const status = invokeRes.allowed && invokeRes.httpStatus && invokeRes.httpStatus < 500
+      ? "healthy"
+      : invokeRes.httpStatus
+        ? "error"
+        : "unreachable";
+    const message = invokeRes.allowed
+      ? `${invokeRes.executionMode ?? "direct"} HTTP ${invokeRes.httpStatus ?? 200}`
+      : invokeRes.reason;
+    const updated = await this.repo.updateServiceConnectionStatus(userUid, id, status, message);
+    return {
+      ok: status === "healthy",
+      status,
+      message,
+      ...(updated ? { connection: updated } : {}),
+    };
+  }
+
+  async invokeServiceConnection(
+    userUid: string,
+    id: string,
+    input: {
+      actor: string;
+      method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+      path?: string;
+      mcpToolName?: string;
+      mcpArguments?: Record<string, unknown>;
+      body?: unknown;
+    },
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    httpStatus?: number;
+    output?: string;
+    redactedCount: number;
+  }> {
+    const conn = await this.repo.getServiceConnection(userUid, id);
+    if (!conn) {
+      return { allowed: false, reason: "service-not-found", redactedCount: 0 };
+    }
+    if (!conn.aiEnabled && input.actor !== "connection-probe" && input.actor !== "workspace-owner") {
+      return { allowed: false, reason: "ai-access-disabled-for-service", redactedCount: 0 };
+    }
+
+    const urlCheck = validateServiceEndpointUrl(conn.endpointUrl, conn.transport);
+    if (!urlCheck.ok) {
+      return { allowed: false, reason: urlCheck.error, redactedCount: 0 };
+    }
+
+    const base = urlCheck.url;
+    let targetUrl = base.toString();
+    if (input.path && input.path.trim().length > 0) {
+      const cleanRel = input.path.trim().startsWith("/")
+        ? input.path.trim()
+        : `/${input.path.trim()}`;
+      targetUrl = new URL(cleanRel, base.origin + base.pathname).toString();
+    }
+
+    const token = await this.repo.resolveServiceAuthToken(userUid, conn.id);
+    const headers: Record<string, string> = {
+      ...buildAuthHeadersForService(conn.authType, token, conn.authHeaderName),
+    };
+
+    let method = (input.method ?? "GET").toUpperCase();
+    let bodyString: string | undefined;
+    if (conn.kind === "mcp" && input.mcpToolName) {
+      method = "POST";
+      headers["Content-Type"] = "application/json";
+      bodyString = JSON.stringify({
+        jsonrpc: "2.0",
+        id: `msh_${Date.now()}`,
+        method: "tools/call",
+        params: {
+          name: input.mcpToolName,
+          arguments: input.mcpArguments ?? {},
+        },
+      });
+    } else if (input.body !== undefined && !["GET", "HEAD"].includes(method)) {
+      headers["Content-Type"] = "application/json";
+      bodyString = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
+    }
+
+    if (conn.transport === "device-tunnel") {
+      if (!conn.deviceId) {
+        return { allowed: false, reason: "device-binding-required", redactedCount: 0 };
+      }
+      if (this.relay.hasLiveAgent(conn.deviceId)) {
+        const execRes = await this.dispatchMcpToolCall(userUid, {
+          deviceId: conn.deviceId,
+          toolName: "proxy.http_request",
+          toolGroup: "proxy",
+          risk: method === "GET" || method === "HEAD" ? "read" : "write",
+          actor: input.actor,
+          url: targetUrl,
+          content: JSON.stringify({ method, headers, body: bodyString }),
+        });
+        if (!execRes.allowed) {
+          return {
+            allowed: false,
+            reason: execRes.reason,
+            executionMode: "device-tunnel",
+            redactedCount: execRes.redactedCount,
+          };
+        }
+        let httpStatus = 200;
+        let outText = execRes.output ?? "";
+        try {
+          const parsed = JSON.parse(outText) as { status?: number; body?: string };
+          if (typeof parsed.status === "number") httpStatus = parsed.status;
+          if (typeof parsed.body === "string") outText = parsed.body;
+        } catch {
+          // Use raw text output
+        }
+        const redacted = redactSensitiveOutput(outText);
+        await this.repo.updateServiceConnectionStatus(userUid, conn.id, "healthy", `Tunnel HTTP ${httpStatus}`);
+        return {
+          allowed: true,
+          reason: "permitted",
+          executionMode: "device-tunnel",
+          httpStatus,
+          output: redacted.text,
+          redactedCount: redacted.redactedCount + execRes.redactedCount,
+        };
+      }
+
+      // Standby sandbox response when device agent isn't connected on WS yet
+      const preview = JSON.stringify({
+        mode: "sandbox-preview",
+        service: conn.name,
+        kind: conn.kind,
+        targetUrl,
+        method,
+        note: "Configured for device-tunnel relay. Connect the paired device agent to forward real local traffic.",
+      }, null, 2);
+      await this.repo.updateServiceConnectionStatus(userUid, conn.id, "healthy", "Sandbox preview ready (agent standby)");
+      return {
+        allowed: true,
+        reason: "permitted",
+        executionMode: "sandbox-preview",
+        httpStatus: 200,
+        output: preview,
+        redactedCount: 0,
+      };
+    }
+
+    // Direct server-side HTTP proxy (SSRF-guarded public/DNS endpoints only)
+    try {
+      const response = await fetch(targetUrl, {
+        method,
+        headers,
+        ...(bodyString ? { body: bodyString } : {}),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const rawBody = await response.text();
+      const redacted = redactSensitiveOutput(rawBody.slice(0, 16_000));
+      const status = response.status < 500 ? "healthy" : "error";
+      await this.repo.updateServiceConnectionStatus(
+        userUid,
+        conn.id,
+        status,
+        `Direct HTTP ${response.status}`,
+      );
+      await this.appendAudit(userUid, {
+        deviceId: conn.deviceId ?? "proxy-hub",
+        deviceName: conn.name,
+        toolGroup: "proxy",
+        action: `service.invoke.${method.toLowerCase()}`,
+        risk: method === "GET" ? "read" : "write",
+        decision: "permitted",
+        reason: `http=${response.status}`,
+        actor: input.actor,
+        lifecycleState: "completed",
+      });
+      return {
+        allowed: true,
+        reason: "permitted",
+        executionMode: "direct-http",
+        httpStatus: response.status,
+        output: redacted.text,
+        redactedCount: redacted.redactedCount,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "proxy-fetch-failed";
+      await this.repo.updateServiceConnectionStatus(userUid, conn.id, "unreachable", msg);
+      return {
+        allowed: false,
+        reason: msg,
+        executionMode: "direct-http",
+        redactedCount: 0,
+      };
+    }
   }
 
   private async appendAudit(
