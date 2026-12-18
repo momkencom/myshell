@@ -65,6 +65,7 @@ describe("Agent filesystem boundary", () => {
 
     expect(result.allowed).toBe(true);
     expect(result.output).toContain("[truncated at 64000 bytes]");
+    expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.output ?? "", "utf8")).toBeLessThan(65_000);
   });
 

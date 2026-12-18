@@ -181,6 +181,7 @@ export async function executeLocalOsOperation(
   }
 
   let rawOutput = "";
+  let operationTruncated = false;
 
   try {
     switch (input.toolName) {
@@ -216,10 +217,10 @@ export async function executeLocalOsOperation(
           }
           const buf = Buffer.alloc(MAX_FILE_READ_BYTES);
           const { bytesRead } = await fd.read(buf, 0, MAX_FILE_READ_BYTES, 0);
-          const wasTruncated = stat.size > bytesRead;
+          operationTruncated = stat.size > bytesRead;
           rawOutput =
             buf.subarray(0, bytesRead).toString("utf8") +
-            (wasTruncated ? "\n[truncated at 64000 bytes]" : "");
+            (operationTruncated ? "\n[truncated at 64000 bytes]" : "");
         } finally {
           await fd.close();
         }
@@ -705,12 +706,12 @@ export async function executeLocalOsOperation(
     };
   }
 
-  const redacted = redactSensitiveOutput(rawOutput);
+  const redacted = redactSensitiveOutput(rawOutput, MAX_FILE_READ_BYTES + 128);
   return {
     allowed: true,
     reason: "permitted",
     output: redacted.text,
     redactedCount: redacted.redactedCount,
-    truncated: redacted.truncated,
+    truncated: redacted.truncated || operationTruncated,
   };
 }
