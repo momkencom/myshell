@@ -45,6 +45,74 @@ function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
 }
 
+type DiscoveredMcpTool = {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseMcpToolsListResponse(
+  output: string,
+): { ok: true; tools: DiscoveredMcpTool[] } | { ok: false; reason: string } {
+  const candidates = output
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean)
+    .reverse();
+  candidates.push(output.trim());
+
+  let rpc: Record<string, unknown> | undefined;
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isRecord(parsed)) {
+        rpc = parsed;
+        break;
+      }
+    } catch {
+      // Try the next SSE frame or the complete JSON response.
+    }
+  }
+
+  if (!rpc) return { ok: false, reason: "invalid-mcp-tools-list-response" };
+  if (isRecord(rpc.error)) return { ok: false, reason: "mcp-tools-list-failed" };
+  const result = rpc.result;
+  if (!isRecord(result) || !Array.isArray(result.tools)) {
+    return { ok: false, reason: "invalid-mcp-tools-list-response" };
+  }
+
+  const tools: DiscoveredMcpTool[] = [];
+  const seen = new Set<string>();
+  for (const value of result.tools.slice(0, 200)) {
+    if (!isRecord(value) || typeof value.name !== "string") continue;
+    const name = value.name.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+
+    const tool: DiscoveredMcpTool = { name };
+    if (typeof value.description === "string") {
+      tool.description = value.description.slice(0, 2_000);
+    }
+    if (isRecord(value.inputSchema)) {
+      try {
+        if (JSON.stringify(value.inputSchema).length <= 16_384) {
+          tool.inputSchema = value.inputSchema;
+        }
+      } catch {
+        // Ignore schemas that cannot be safely serialized.
+      }
+    }
+    tools.push(tool);
+  }
+
+  return { ok: true, tools };
+}
+
 @Injectable()
 export class MyShellStore {
   private readonly repo = new MyShellSqliteRepository();
@@ -1690,6 +1758,95 @@ export class MyShellStore {
     return this.repo.deleteServiceConnection(userUid, id);
   }
 
+  async discoverMcpTools(
+    userUid: string,
+    id: string,
+  ): Promise<{
+    ok: boolean;
+    message: string;
+    tools: DiscoveredMcpTool[];
+    allowedTools: string[];
+  }> {
+    const conn = await this.repo.getServiceConnection(userUid, id);
+    if (!conn) {
+      return { ok: false, message: "service-not-found", tools: [], allowedTools: [] };
+    }
+    if (conn.kind !== "mcp") {
+      return { ok: false, message: "service-is-not-mcp", tools: [], allowedTools: [] };
+    }
+
+    const invokeRes = await this.invokeServiceConnection(userUid, id, {
+      actor: "workspace-owner",
+      method: "POST",
+      path: "",
+      body: {
+        jsonrpc: "2.0",
+        id: "myshell-tools-discovery",
+        method: "tools/list",
+        params: {},
+      },
+    });
+
+    if (!invokeRes.allowed) {
+      const status = invokeRes.httpStatus ? "error" : "unreachable";
+      await this.repo.updateServiceConnectionStatus(userUid, id, status, invokeRes.reason);
+      return {
+        ok: false,
+        message: invokeRes.reason,
+        tools: [],
+        allowedTools: conn.allowedTools,
+      };
+    }
+    if (invokeRes.executionMode === "sandbox-preview") {
+      await this.repo.updateServiceConnectionStatus(
+        userUid,
+        id,
+        "unreachable",
+        "device-agent-offline",
+      );
+      return {
+        ok: false,
+        message: "device-agent-offline",
+        tools: [],
+        allowedTools: conn.allowedTools,
+      };
+    }
+    if (typeof invokeRes.httpStatus === "number" && invokeRes.httpStatus >= 400) {
+      await this.repo.updateServiceConnectionStatus(
+        userUid,
+        id,
+        "error",
+        `mcp-http-${invokeRes.httpStatus}`,
+      );
+      return {
+        ok: false,
+        message: `mcp-http-${invokeRes.httpStatus}`,
+        tools: [],
+        allowedTools: conn.allowedTools,
+      };
+    }
+
+    const parsed = parseMcpToolsListResponse(invokeRes.output ?? "");
+    if (!parsed.ok) {
+      await this.repo.updateServiceConnectionStatus(userUid, id, "error", parsed.reason);
+      return {
+        ok: false,
+        message: parsed.reason,
+        tools: [],
+        allowedTools: conn.allowedTools,
+      };
+    }
+
+    const message = `discovered-${parsed.tools.length}-mcp-tools`;
+    await this.repo.updateServiceConnectionStatus(userUid, id, "healthy", message);
+    return {
+      ok: true,
+      message,
+      tools: parsed.tools,
+      allowedTools: conn.allowedTools,
+    };
+  }
+
   async testServiceConnection(
     userUid: string,
     id: string,
@@ -1699,6 +1856,30 @@ export class MyShellStore {
     message: string;
     connection?: ServiceConnectionRecord;
   }> {
+    const existing = await this.repo.getServiceConnection(userUid, id);
+    if (!existing) {
+      return { ok: false, status: "unreachable", message: "service-not-found" };
+    }
+
+    if (existing.kind === "mcp") {
+      const discovery = await this.discoverMcpTools(userUid, id);
+      const status = discovery.ok
+        ? "healthy"
+        : discovery.message === "device-agent-offline"
+          ? "unreachable"
+          : "error";
+      const message = discovery.ok
+        ? `MCP tools discovered: ${discovery.tools.length}`
+        : discovery.message;
+      const updated = await this.repo.updateServiceConnectionStatus(userUid, id, status, message);
+      return {
+        ok: discovery.ok,
+        status,
+        message,
+        ...(updated ? { connection: updated } : {}),
+      };
+    }
+
     const invokeRes = await this.invokeServiceConnection(userUid, id, {
       actor: "connection-probe",
       method: "GET",
