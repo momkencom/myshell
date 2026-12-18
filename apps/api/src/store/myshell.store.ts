@@ -1744,7 +1744,7 @@ export class MyShellStore {
 
   async listServiceConnections(
     userUid: string,
-    filters?: { deviceId?: string; kind?: string },
+    filters?: { deviceId?: string; kind?: string; appId?: string },
   ): Promise<ServiceConnectionRecord[]> {
     return this.repo.listServiceConnections(userUid, filters);
   }
