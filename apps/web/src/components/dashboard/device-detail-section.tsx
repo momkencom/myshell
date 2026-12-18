@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
+import type { AuditEventRecord, DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
 import {
   Activity,
   CalendarDays,
@@ -55,6 +55,11 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   const { t, dir, locale } = useLocale();
   const router = useRouter();
   const [activeTab, setActiveTab] = React.useState<"console" | "policy">("console");
+  const [auditEvents, setAuditEvents] = React.useState<AuditEventRecord[]>([]);
+  const [auditLoading, setAuditLoading] = React.useState(false);
+  const [auditError, setAuditError] = React.useState(false);
+  const [auditRisk, setAuditRisk] = React.useState<"all" | OperationRisk>("all");
+  const [auditDecision, setAuditDecision] = React.useState<"all" | "permitted" | "denied">("all");
 
   const [mode, setMode] = React.useState<DeviceMode>("read-only");
   const [shellEnabled, setShellEnabled] = React.useState(false);
@@ -86,6 +91,32 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
 
   const lastDeviceIdRef = React.useRef<string | null>(null);
   const lastPolicySigRef = React.useRef<string>("");
+
+  React.useEffect(() => {
+    if (!device) {
+      setAuditEvents([]);
+      return;
+    }
+    let active = true;
+    setAuditLoading(true);
+    setAuditError(false);
+    authFetch(`/v1/audit-events?deviceId=${encodeURIComponent(device.id)}`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Audit request failed");
+        const data = (await response.json()) as { auditEvents?: AuditEventRecord[] };
+        if (active) setAuditEvents(Array.isArray(data.auditEvents) ? data.auditEvents : []);
+      })
+      .catch(() => {
+        if (active) {
+          setAuditEvents([]);
+          setAuditError(true);
+        }
+      })
+      .finally(() => {
+        if (active) setAuditLoading(false);
+      });
+    return () => { active = false; };
+  }, [device?.id]);
 
   React.useEffect(() => {
     if (!device) {
@@ -458,6 +489,38 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
           </CardContent>
         </Card>
       </div>
+
+      <Card className="gap-4 py-4 shadow-none">
+        <CardHeader className="px-5 pb-0">
+          <CardTitle className="flex items-center gap-2 text-sm font-semibold"><Activity className="size-4 text-primary" aria-hidden="true" />{t.deviceDetail.activityTitle}</CardTitle>
+          <p className="text-xs text-muted-foreground">{t.deviceDetail.activityDescription}</p>
+        </CardHeader>
+        <CardContent className="space-y-4 px-5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1"><Label htmlFor="device-audit-risk" className="text-xs">{t.filters.riskFilterLabel}</Label>
+              <Select value={auditRisk} onValueChange={(value) => setAuditRisk(value as typeof auditRisk)}><SelectTrigger id="device-audit-risk" className="min-h-[40px]"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t.filters.all}</SelectItem>{RISK_OPTIONS.map((risk) => <SelectItem key={risk} value={risk}>{t.risks[risk]}</SelectItem>)}</SelectContent></Select>
+            </div>
+            <div className="space-y-1"><Label htmlFor="device-audit-decision" className="text-xs">{t.filters.decisionFilterLabel}</Label>
+              <Select value={auditDecision} onValueChange={(value) => setAuditDecision(value as typeof auditDecision)}><SelectTrigger id="device-audit-decision" className="min-h-[40px]"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">{t.filters.all}</SelectItem><SelectItem value="permitted">{t.statusLabels.permitted}</SelectItem><SelectItem value="denied">{t.statusLabels.denied}</SelectItem></SelectContent></Select>
+            </div>
+          </div>
+          {auditLoading ? <p role="status" className="py-5 text-center text-sm text-muted-foreground">{t.deviceDetail.activityLoading}</p> : auditError ? <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-muted-foreground">{t.deviceDetail.activityError}</div> : auditEvents.filter((event) => (auditRisk === "all" || event.risk === auditRisk) && (auditDecision === "all" || event.decision === auditDecision)).length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">{t.deviceDetail.activityEmpty}</p> : (
+            <ol className="space-y-3">{auditEvents.filter((event) => (auditRisk === "all" || event.risk === auditRisk) && (auditDecision === "all" || event.decision === auditDecision)).map((event) => (
+              <li key={event.id} className="rounded-lg border p-3">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0 space-y-1"><div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold">{event.action}</span><span className={"rounded-full px-2 py-0.5 text-[10px] font-semibold " + (event.decision === "permitted" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive")}>{t.statusLabels[event.decision]}</span></div><p className="text-xs text-muted-foreground">{event.toolGroup} · {t.risks[event.risk]} · {event.actor}</p></div>
+                  <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={event.timestamp}>{Number.isFinite(Date.parse(event.timestamp)) ? new Date(event.timestamp).toLocaleString(locale === "ar" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" }) : event.timestamp}</time>
+                </div>
+                <details className="mt-3 border-t pt-2 text-xs"><summary className="min-h-[32px] cursor-pointer py-1 font-medium">{t.deviceDetail.activityDetails}</summary><dl className="grid grid-cols-1 gap-2 pt-2 sm:grid-cols-2">
+                  <div><dt className="text-muted-foreground">{t.table.reason}</dt><dd className="mt-0.5 break-words">{(t.reasons as Record<string, string>)[event.reason] ?? event.reason}</dd></div>
+                  <div><dt className="text-muted-foreground">{t.deviceDetail.activityLifecycle}</dt><dd className="mt-0.5">{event.lifecycleState}</dd></div>
+                  {event.command && <div className="sm:col-span-2"><dt className="text-muted-foreground">{t.deviceDetail.activityCommand}</dt><dd dir="ltr" className="mt-0.5 break-all rounded bg-muted p-2 font-mono">{event.command}</dd></div>}
+                  {event.path && <div className="sm:col-span-2"><dt className="text-muted-foreground">{t.deviceDetail.activityPath}</dt><dd dir="ltr" className="mt-0.5 break-all rounded bg-muted p-2 font-mono">{event.path}</dd></div>}
+                </dl></details>
+              </li>
+            ))}</ol>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Quick Runtime Shortcuts */}
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label={locale === "ar" ? "معلومات الاتصال والتشغيل" : "Connection and runtime details"}>
