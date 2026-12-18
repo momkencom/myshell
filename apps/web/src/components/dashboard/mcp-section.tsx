@@ -614,8 +614,9 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
               </CardHeader>
               <CardContent className="px-5 space-y-3">
                 <div className="space-y-1.5">
-                  <Label className="text-xs font-medium">Bearer Token</Label>
+                  <Label htmlFor="mcp-bearer-token" className="text-xs font-medium">Bearer Token</Label>
                   <Input
+                    id="mcp-bearer-token"
                     dir="ltr"
                     value={bearerInput}
                     onChange={(e) => setBearerInput(e.target.value)}
@@ -626,7 +627,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">{t.tokens.toolLabel}</Label>
+                    <Label htmlFor="mcp-tester-tool" className="text-xs font-medium">{t.tokens.toolLabel}</Label>
                     <Select
                       value={selectedTool}
                       onValueChange={(v) => {
@@ -682,7 +683,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                         }
                       }}
                     >
-                      <SelectTrigger className="min-h-[44px] w-full font-mono text-xs">
+                      <SelectTrigger id="mcp-tester-tool" className="min-h-[44px] w-full font-mono text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -716,7 +717,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-medium">{t.tokens.deviceLabel}</Label>
+                    <Label htmlFor="mcp-tester-device" className="text-xs font-medium">{t.tokens.deviceLabel}</Label>
                     <Select
                       value={selectedDeviceId}
                       disabled={
@@ -727,7 +728,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                       }
                       onValueChange={setSelectedDeviceId}
                     >
-                      <SelectTrigger className="min-h-[44px] w-full text-xs">
+                      <SelectTrigger id="mcp-tester-device" className="min-h-[44px] w-full text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -782,6 +783,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
                   type="button"
                   onClick={() => void handleRunMcpCall()}
                   disabled={callingMcp}
+                  aria-busy={callingMcp}
                   className="w-full min-h-[44px]"
                 >
                   <Play className="size-4" aria-hidden="true" />

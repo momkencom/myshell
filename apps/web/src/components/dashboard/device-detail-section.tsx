@@ -112,7 +112,7 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
 
   if (!device) {
     return (
-      <div className="rounded-xl border bg-card p-8 text-center space-y-4">
+      <div role="alert" className="rounded-xl border bg-card p-8 text-center space-y-4">
         <p className="text-sm text-muted-foreground">{t.deviceDetail.notFound}</p>
         <Button type="button" variant="outline" onClick={() => router.push("/devices")} className="min-h-[42px]">
           <BackIcon className="size-4" aria-hidden="true" />
@@ -301,7 +301,7 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       </div>
 
       {rotatedToken && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2 dark:border-amber-900/60 dark:bg-amber-950/30">
+        <div role="status" aria-live="polite" className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2 dark:border-amber-900/60 dark:bg-amber-950/30">
           <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
             {t.deviceDetail.rotatedTokenBanner}
           </div>
@@ -326,7 +326,7 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       )}
 
       {/* Telemetry Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div aria-label={t.deviceDetailTitle} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card className="gap-1 py-4 shadow-none">
           <CardHeader className="px-4 pb-0">
             <span className="text-xs text-muted-foreground">{t.table.status}</span>
