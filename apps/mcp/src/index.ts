@@ -1149,7 +1149,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
-              error: { code: -32003, message: "Insufficient scope: jobs:write or files:read required" },
+              error: { code: -32003, message: "Insufficient scope: jobs:write required" },
             });
             return;
           }
@@ -1740,7 +1740,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
-              error: { code: -32003, message: "Insufficient scope: devices:read required" },
+              error: { code: -32003, message: "Insufficient scope: docker:read required" },
             });
             return;
           }
@@ -1793,7 +1793,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             res.status(403).json({
               jsonrpc: "2.0",
               id,
-              error: { code: -32003, message: "Insufficient scope: devices:read required" },
+              error: { code: -32003, message: "Insufficient scope: nginx:read required" },
             });
             return;
           }
