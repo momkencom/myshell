@@ -32,6 +32,13 @@ const VALID_KINDS = new Set<ServiceConnectionKind>([
 const VALID_TRANSPORTS = new Set<ServiceTransport>(["device-tunnel", "direct-http"]);
 const VALID_AUTH_TYPES = new Set<ServiceAuthType>(["none", "bearer", "api-key", "basic"]);
 
+function normalizeAllowedTools(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > 200) return undefined;
+  const names = value.map((entry) => typeof entry === "string" ? entry.trim() : "");
+  if (names.some((name) => !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(name))) return undefined;
+  return [...new Set(names)];
+}
+
 @Controller("v1/services")
 @UseGuards(LocalSessionGuard)
 export class ServicesController {
@@ -83,6 +90,8 @@ export class ServicesController {
     const authType: ServiceAuthType =
       body.authType && VALID_AUTH_TYPES.has(body.authType) ? body.authType : "bearer";
 
+    const allowedTools = normalizeAllowedTools(body.allowedTools ?? []);
+    if (!allowedTools) throw new BadRequestException({ error: "invalid-allowed-tools" });
     const res = await this.store.createServiceConnection(uid, {
       name: body.name,
       kind,
@@ -90,7 +99,7 @@ export class ServicesController {
       endpointUrl: body.endpointUrl,
       authType,
       aiEnabled: body.aiEnabled ?? true,
-      allowedTools: Array.isArray(body.allowedTools) ? body.allowedTools : [],
+      allowedTools,
       ...(typeof body.deviceId === "string" && body.deviceId.trim() ? { deviceId: body.deviceId } : {}),
       ...(typeof body.host === "string" && body.host.trim() ? { host: body.host } : {}),
       ...(typeof body.port === "number" && Number.isFinite(body.port) ? { port: body.port } : {}),
@@ -147,7 +156,11 @@ export class ServicesController {
     if (body.vaultSecretId !== undefined) patch.vaultSecretId = body.vaultSecretId;
     if (typeof body.token === "string" && body.token.trim()) patch.plaintextToken = body.token;
     if (typeof body.aiEnabled === "boolean") patch.aiEnabled = body.aiEnabled;
-    if (Array.isArray(body.allowedTools)) patch.allowedTools = body.allowedTools;
+    if (body.allowedTools !== undefined) {
+      const allowedTools = normalizeAllowedTools(body.allowedTools);
+      if (!allowedTools) throw new BadRequestException({ error: "invalid-allowed-tools" });
+      patch.allowedTools = allowedTools;
+    }
     if (body.description !== undefined) patch.description = body.description;
 
     const res = await this.store.updateServiceConnection(uid, id, patch);
