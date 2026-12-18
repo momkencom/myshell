@@ -197,7 +197,7 @@ export function AppsMarketplaceSection() {
                             <div key={connection.id} className="flex min-w-0 items-center justify-between gap-2 text-xs">
                               <div className="min-w-0">
                                 <p className="truncate font-medium">{connection.name}</p>
-                                <p className="truncate text-muted-foreground">{connection.kind} · {connection.endpointUrl}</p>
+                                <p className="truncate text-muted-foreground">{connection.kind}</p>
                               </div>
                               <span className="shrink-0 rounded-md border px-2 py-1">{connection.status}</span>
                             </div>
