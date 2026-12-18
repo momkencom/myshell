@@ -73,18 +73,20 @@ export function DevicesSection({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.filters.searchPlaceholder}
+            aria-label={t.filters.searchPlaceholder}
             className="min-h-[44px] ps-9"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {/* Status filter segmented control */}
-          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+          <div role="group" aria-label={t.filters.statusFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "online", "offline", "revoked"] as const).map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => setStatusFilter(s)}
+                aria-pressed={statusFilter === s}
                 className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   statusFilter === s
                     ? "bg-background text-foreground shadow-xs"
@@ -97,12 +99,13 @@ export function DevicesSection({
           </div>
 
           {/* Platform filter segmented control */}
-          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+          <div role="group" aria-label={t.filters.platformFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "linux", "darwin", "windows"] as const).map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => setPlatformFilter(p)}
+                aria-pressed={platformFilter === p}
                 className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   platformFilter === p
                     ? "bg-background text-foreground shadow-xs"
@@ -115,12 +118,13 @@ export function DevicesSection({
           </div>
 
           {/* Mode filter segmented control */}
-          <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+          <div role="group" aria-label={t.filters.modeFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
             {(["all", "read-only", "restricted", "full"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setModeFilter(m)}
+                aria-pressed={modeFilter === m}
                 className={`min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   modeFilter === m
                     ? "bg-background text-foreground shadow-xs"
@@ -137,6 +141,10 @@ export function DevicesSection({
           </div>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
+        {filtered.length} / {devices.length} {t.filters.results}
+      </p>
 
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center">
@@ -229,11 +237,7 @@ export function DevicesSection({
               </TableHeader>
               <TableBody>
                 {filtered.map((device) => (
-                  <TableRow
-                    key={device.id}
-                    onClick={() => onSelectDevice(device)}
-                    className="cursor-pointer h-12"
-                  >
+                  <TableRow key={device.id} className="h-12">
                     <TableCell>
                       <div className="font-medium text-sm">{device.name}</div>
                       <div className="text-xs text-muted-foreground font-mono">

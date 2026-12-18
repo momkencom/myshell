@@ -337,6 +337,10 @@ export const dictionaries = {
       full: "كامل",
       permitted: "مسموح",
       denied: "مرفوض",
+      results: "نتيجة مطابقة",
+      statusFilterLabel: "تصفية حسب الحالة",
+      platformFilterLabel: "تصفية حسب النظام",
+      modeFilterLabel: "تصفية حسب السياسة",
     },
     table: {
       device: "الجهاز",
@@ -953,6 +957,10 @@ export const dictionaries = {
       full: "Full",
       permitted: "Permitted",
       denied: "Denied",
+      results: "matching devices",
+      statusFilterLabel: "Filter by status",
+      platformFilterLabel: "Filter by platform",
+      modeFilterLabel: "Filter by policy mode",
     },
     table: {
       device: "Device",
