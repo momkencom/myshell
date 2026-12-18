@@ -16,6 +16,8 @@ const MAX_SEARCH_RESULTS = 50;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
 const MAX_FILE_WRITE_BYTES = 256_000;
 const MAX_EDIT_BLOCK_BYTES = 64_000;
+const MAX_PROXY_REQUEST_BODY_BYTES = 256_000;
+const MAX_PROXY_RESPONSE_BODY_BYTES = 64_000;
 
 export interface LocalAgentExecutionInput {
   toolName: string;
@@ -163,6 +165,33 @@ async function createPreChangeBackup(targetPath: string): Promise<string | null>
   const backupPath = `${targetPath}.myshell.${Date.now()}.bak`;
   await fs.copyFile(targetPath, backupPath, fsConstants.COPYFILE_EXCL);
   return backupPath;
+}
+
+async function readResponseTextLimited(response: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+  if (!response.body) return { text: "", truncated: false };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let remaining = maxBytes;
+  let text = "";
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: true });
+        truncated = true;
+        try { await reader.cancel(); } catch { /* The upstream may already have closed. */ }
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+      remaining -= value.byteLength;
+    }
+    if (!truncated) text += decoder.decode();
+    return { text, truncated };
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function executeLocalOsOperation(
@@ -717,24 +746,54 @@ export async function executeLocalOsOperation(
         if (parsedUrl.hostname === "169.254.169.254") {
           return { allowed: false, reason: "metadata-host-blocked", redactedCount: 0, truncated: false };
         }
+        if (input.content && Buffer.byteLength(input.content, "utf8") > MAX_PROXY_REQUEST_BODY_BYTES + 16_384) {
+          return { allowed: false, reason: "upstream-request-payload-too-large", redactedCount: 0, truncated: false };
+        }
         const reqMeta = input.content ? (JSON.parse(input.content) as {
           method?: string;
           headers?: Record<string, string>;
           body?: string;
         }) : {};
         const method = (reqMeta.method ?? "GET").toUpperCase();
-        const res = await fetch(parsedUrl.toString(), {
-          method,
-          headers: reqMeta.headers ?? {},
-          ...(reqMeta.body && !["GET", "HEAD"].includes(method) ? { body: reqMeta.body } : {}),
-          signal: AbortSignal.timeout(10_000),
-        });
-        const textBody = await res.text();
+        if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+          return { allowed: false, reason: "unsupported-upstream-method", redactedCount: 0, truncated: false };
+        }
+        if (reqMeta.body !== undefined && Buffer.byteLength(reqMeta.body, "utf8") > MAX_PROXY_REQUEST_BODY_BYTES) {
+          return { allowed: false, reason: "upstream-request-body-too-large", redactedCount: 0, truncated: false };
+        }
+        if ((method === "GET" || method === "HEAD") && reqMeta.body !== undefined) {
+          return { allowed: false, reason: "upstream-method-body-not-allowed", redactedCount: 0, truncated: false };
+        }
+        const requestHeaders = reqMeta.headers ?? {};
+        const blockedHeaders = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "cookie", "cookie2", "expect"]);
+        for (const [name, value] of Object.entries(requestHeaders)) {
+          const lower = name.toLowerCase();
+          if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(name) || blockedHeaders.has(lower) || /\r|\n|\u0000/.test(value)) {
+            return { allowed: false, reason: "unsafe-upstream-request-header", redactedCount: 0, truncated: false };
+          }
+          if (lower !== "authorization" && lower !== "content-type" && (!lower.startsWith("x-") || lower.startsWith("x-forwarded-") || lower === "x-real-ip")) {
+            return { allowed: false, reason: "unsupported-upstream-request-header", redactedCount: 0, truncated: false };
+          }
+        }
+        let res: Response;
+        try {
+          res = await fetch(parsedUrl.toString(), {
+            method,
+            headers: requestHeaders,
+            ...(reqMeta.body !== undefined ? { body: reqMeta.body } : {}),
+            signal: AbortSignal.timeout(10_000),
+            redirect: "error",
+          });
+        } catch {
+          return { allowed: false, reason: "upstream-request-failed-or-timed-out", redactedCount: 0, truncated: false };
+        }
+        const limitedBody = await readResponseTextLimited(res, MAX_PROXY_RESPONSE_BODY_BYTES);
+        operationTruncated = limitedBody.truncated;
         rawOutput = JSON.stringify({
           mode: "live-tunnel",
           status: res.status,
           ok: res.ok,
-          body: textBody.slice(0, 12_000),
+          body: limitedBody.text + (limitedBody.truncated ? "\n[upstream response truncated at 64000 bytes]" : ""),
         });
         break;
       }
