@@ -5,6 +5,7 @@ import {
   filterAiReadableEnv,
   planTwoWayEnvSync,
   validateServiceEndpointUrl,
+  resolveServiceTargetUrl,
 } from "./proxy-security.js";
 import { resolveConsoleToolSpec } from "./device-console-tools.js";
 
@@ -36,6 +37,33 @@ describe("proxy-security and runtime console specs", () => {
 
     const directPublic = validateServiceEndpointUrl("https://api.coolify.example.com", "direct-http");
     expect(directPublic.ok).toBe(true);
+  });
+
+  it("keeps service request paths on the configured origin", () => {
+    const base = new URL("https://api.example.com/v1/");
+    expect(resolveServiceTargetUrl(base, "health")).toEqual({
+      ok: true,
+      url: new URL("https://api.example.com/v1/health"),
+    });
+    expect(resolveServiceTargetUrl(base, "/health")).toEqual({
+      ok: true,
+      url: new URL("https://api.example.com/health"),
+    });
+    expect(resolveServiceTargetUrl(base, "//attacker.example/collect")).toEqual({
+      ok: false,
+      error: "cross-origin-service-path-blocked",
+    });
+    expect(resolveServiceTargetUrl(base, "\\\\attacker.example\\collect")).toEqual({
+      ok: false,
+      error: "invalid-service-path",
+    });
+  });
+
+  it("rejects endpoint URLs containing embedded credentials", () => {
+    expect(validateServiceEndpointUrl("https://user:pass@api.example.com", "direct-http")).toEqual({
+      ok: false,
+      error: "endpoint-credentials-not-allowed",
+    });
   });
 
   it("constructs auth headers cleanly for bearer, api-key, basic, and none", () => {

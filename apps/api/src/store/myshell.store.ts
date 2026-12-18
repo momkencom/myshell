@@ -35,6 +35,7 @@ import {
   filterAiReadableEnv,
   planTwoWayEnvSync,
   validateServiceEndpointUrl,
+  resolveServiceTargetUrl,
   type PullEnvEntry,
 } from "../proxy-security.js";
 
@@ -1751,13 +1752,11 @@ export class MyShellStore {
     }
 
     const base = urlCheck.url;
-    let targetUrl = base.toString();
-    if (input.path && input.path.trim().length > 0) {
-      const cleanRel = input.path.trim().startsWith("/")
-        ? input.path.trim()
-        : `/${input.path.trim()}`;
-      targetUrl = new URL(cleanRel, base.origin + base.pathname).toString();
+    const targetCheck = resolveServiceTargetUrl(base, input.path);
+    if (!targetCheck.ok) {
+      return { allowed: false, reason: targetCheck.error, redactedCount: 0 };
     }
+    const targetUrl = targetCheck.url.toString();
 
     const token = await this.repo.resolveServiceAuthToken(userUid, conn.id);
     const headers: Record<string, string> = {
@@ -1851,6 +1850,7 @@ export class MyShellStore {
       const response = await fetch(targetUrl, {
         method,
         headers,
+        redirect: "error",
         ...(bodyString ? { body: bodyString } : {}),
         signal: AbortSignal.timeout(10_000),
       });
