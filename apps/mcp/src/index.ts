@@ -652,7 +652,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: `[dir] config\n[file] access.log\n[file] error.log`,
+            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device filesystem was accessed]\n[dir] config\n[file] access.log\n[file] error.log",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -699,7 +699,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: `GET ${args.path}\n200 OK upstream=10.0.4.12 latency_ms=14\nAUTHORIZATION=Bearer secret_should_redact_123456`,
+            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device file was read]\nSample file content for " + args.path + "\nAUTHORIZATION=Bearer preview-secret-123456",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -748,7 +748,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: `${args.path}/service.log:14\n${args.path}/worker.conf:4`,
+            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device search was performed]\n" + args.path + "/service.log:14\n" + args.path + "/worker.conf:4",
           };
           if (typeof args.pattern === "string") searchPayload.pattern = args.pattern;
           if (typeof args.query === "string") searchPayload.query = args.query;
