@@ -18,7 +18,6 @@ function isBlockedIpv4(address: string): boolean {
   if (a === 192 && ((b === 0 && (c === 0 || c === 2)) || b === 168 || (b === 88 && c === 99))) return true;
   if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
   if (a === 203 && b === 0 && c === 113) return true;
-  if (a === 255 && b === 255 && b === 255) return true;
   return false;
 }
 
