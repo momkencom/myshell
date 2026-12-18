@@ -88,6 +88,11 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState("");
   const [kindFilter, setKindFilter] = React.useState<"all" | ServiceConnectionKind>("all");
+  const [appIdFilter] = React.useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const value = new URLSearchParams(window.location.search).get("appId");
+    return value && /^[a-z0-9-]{2,64}$/i.test(value) ? value : null;
+  });
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = React.useState(false);
@@ -128,7 +133,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const loadData = React.useCallback(async () => {
     try {
       const [svcRes, vaultRes] = await Promise.all([
-        authFetch("/v1/services", { cache: "no-store" }),
+        authFetch(`/v1/services${appIdFilter ? `?appId=${encodeURIComponent(appIdFilter)}` : ""}`, { cache: "no-store" }),
         authFetch("/v1/vault", { cache: "no-store" }),
       ]);
       if (svcRes.ok) {
@@ -144,7 +149,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     } finally {
       setLoading(false);
     }
-  }, [t.empty.error]);
+  }, [t.empty.error, appIdFilter]);
 
   React.useEffect(() => {
     void loadData();
@@ -171,7 +176,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
       }
       return true;
     });
-  }, [connections, search, kindFilter]);
+  }, [connections, search, kindFilter, appIdFilter]);
 
   const openCreate = () => {
     setEditing(null);
@@ -444,7 +449,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
             <p className="text-xs sm:text-sm text-foreground font-medium">
               {t.servicesHub.mcpSnippetHint}
             </p>
-            <p className="text-xs text-muted-foreground">{t.servicesHub.writeOnlyBanner}</p>
+            <p className="text-xs text-muted-foreground">{t.servicesHub.writeOnlyBanner}</p>\n            {appIdFilter && <p className="text-xs font-medium text-primary">{locale === "ar" ? `تصفية حسب التطبيق: ${appIdFilter}` : `App scope: ${appIdFilter}`}</p>}
           </div>
         </div>
         <Button type="button" onClick={openCreate} className="min-h-[40px] whitespace-nowrap shrink-0">
