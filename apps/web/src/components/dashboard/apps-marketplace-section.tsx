@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { AppInstallationRecord, AppManifestRecord } from "@myshell/contracts";
-import { ArrowUpRight, Check, Cloud, Container, Github, GitBranch, Network, Package, Search, Slack, Store, Unplug } from "lucide-react";
+import { ArrowUpRight, Boxes, Check, Cloud, Github, GitBranch, MessageSquare, Network, Package, Search, Store, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,9 @@ type MarketplaceApp = AppManifestRecord & { installed: boolean };
 const APP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   github: Github,
   coolify: Cloud,
-  docker: Container,
+  docker: Boxes,
   gitlab: GitBranch,
-  slack: Slack,
+  slack: MessageSquare,
   "generic-rest": Network,
   "generic-mcp": Package,
 };
