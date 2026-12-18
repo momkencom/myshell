@@ -159,6 +159,56 @@ describe("AgentWebSocketClient", () => {
     });
   });
 
+  it("ignores credential reads from a previous start/stop generation", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("test-server-address-unavailable");
+
+    let resolveFirstCredential: ((token: string) => void) | undefined;
+    let credentialReads = 0;
+    let connectionCount = 0;
+    const heartbeat = new Promise<void>((resolve) => {
+      server!.on("connection", (socket) => {
+        connectionCount += 1;
+        socket.on("message", (raw) => {
+          const message = JSON.parse(raw.toString()) as { type?: string };
+          if (message.type === "heartbeat") resolve();
+        });
+      });
+    });
+    const firstCredential = new Promise<string>((resolve) => {
+      resolveFirstCredential = resolve;
+    });
+
+    client = new AgentWebSocketClient({
+      url: `ws://127.0.0.1:${address.port}/ws/agent`,
+      deviceId: "device-test",
+      getToken: () => {
+        credentialReads += 1;
+        return credentialReads === 1 ? firstCredential : Promise.resolve("msh_dev_test-token");
+      },
+      getPolicy: async () => ({
+        mode: "read-only",
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      }),
+      reconnectMinDelayMs: 10,
+      reconnectMaxDelayMs: 50,
+    });
+
+    client.start();
+    client.stop();
+    client.start();
+    await heartbeat;
+
+    resolveFirstCredential?.("msh_dev_stale-token");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(connectionCount).toBe(1);
+  });
+
   it("rejects non-TLS remote endpoints", () => {
     expect(() => new AgentWebSocketClient({
       url: "ws://example.com/ws/agent",
