@@ -106,7 +106,8 @@ export function DeviceInspectorSheet({
       setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
       setSimCommand("");
       setSimResult(null);
-      setConfirmingRevoke(false);\n      setConfirmingDelete(false);
+      setConfirmingRevoke(false);
+      setConfirmingDelete(false);
     }
   }, [device]);
 
@@ -330,7 +331,8 @@ export function DeviceInspectorSheet({
           </div>
         </section>
 
-\n        <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
           <button
             type="button"
             onClick={() => setActiveSheetTab("console")}
