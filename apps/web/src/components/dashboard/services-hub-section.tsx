@@ -169,6 +169,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return connections.filter((conn) => {
+      if (appIdFilter && conn.appId !== appIdFilter) return false;
       if (kindFilter !== "all" && conn.kind !== kindFilter) return false;
       if (q) {
         const hay = `${conn.name} ${conn.endpointUrl} ${conn.kind} ${conn.description ?? ""}`.toLowerCase();
@@ -236,6 +237,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
       const payload: Record<string, unknown> = {
         name: name.trim(),
         kind,
+        ...(appIdFilter ? { appId: appIdFilter } : editing?.appId ? { appId: editing.appId } : {}),
         transport,
         endpointUrl: endpointUrl.trim(),
         authType,
