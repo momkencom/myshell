@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +13,7 @@ const MAX_OUTPUT_BYTES = 48_000;
 const MAX_FILE_READ_BYTES = 64_000;
 const MAX_LIST_ENTRIES = 200;
 const MAX_SEARCH_RESULTS = 50;
+const MAX_SEARCH_FILE_BYTES = 1_000_000;
 
 export interface LocalAgentExecutionInput {
   toolName: string;
@@ -203,11 +205,21 @@ export async function executeLocalOsOperation(
         }
         const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
-        const fd = await fs.open(check.resolved, "r");
+        const fd = await fs.open(
+          check.resolved,
+          fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+        );
         try {
+          const stat = await fd.stat();
+          if (!stat.isFile()) {
+            return { allowed: false, reason: "file-not-regular", redactedCount: 0, truncated: false };
+          }
           const buf = Buffer.alloc(MAX_FILE_READ_BYTES);
           const { bytesRead } = await fd.read(buf, 0, MAX_FILE_READ_BYTES, 0);
-          rawOutput = buf.subarray(0, bytesRead).toString("utf8");
+          const wasTruncated = stat.size > bytesRead;
+          rawOutput =
+            buf.subarray(0, bytesRead).toString("utf8") +
+            (wasTruncated ? "\n[truncated at 64000 bytes]" : "");
         } finally {
           await fd.close();
         }
@@ -237,11 +249,24 @@ export async function executeLocalOsOperation(
               const nameMatch = !patternLower || item.name.toLowerCase().includes(patternLower);
               if (!nameMatch) continue;
               if (queryLower) {
-                const text = await fs.readFile(full, "utf8").catch(() => "");
-                const idx = text.toLowerCase().indexOf(queryLower);
-                if (idx !== -1) {
-                  const lineNum = text.slice(0, idx).split("\n").length;
-                  matches.push(`${full}:${lineNum}`);
+                const fileHandle = await fs.open(
+                  full,
+                  fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0),
+                ).catch(() => undefined);
+                if (!fileHandle) continue;
+                try {
+                  const stat = await fileHandle.stat();
+                  if (!stat.isFile() || stat.size > MAX_SEARCH_FILE_BYTES) continue;
+                  const buffer = Buffer.alloc(stat.size);
+                  const { bytesRead } = await fileHandle.read(buffer, 0, buffer.length, 0);
+                  const text = buffer.subarray(0, bytesRead).toString("utf8");
+                  const idx = text.toLowerCase().indexOf(queryLower);
+                  if (idx !== -1) {
+                    const lineNum = text.slice(0, idx).split("\n").length;
+                    matches.push(full + ":" + lineNum);
+                  }
+                } finally {
+                  await fileHandle.close();
                 }
               } else {
                 matches.push(full);
