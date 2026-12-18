@@ -14,6 +14,8 @@ const MAX_FILE_READ_BYTES = 64_000;
 const MAX_LIST_ENTRIES = 200;
 const MAX_SEARCH_RESULTS = 50;
 const MAX_SEARCH_FILE_BYTES = 1_000_000;
+const MAX_FILE_WRITE_BYTES = 256_000;
+const MAX_EDIT_BLOCK_BYTES = 64_000;
 
 export interface LocalAgentExecutionInput {
   toolName: string;
@@ -146,15 +148,21 @@ function parseSafeCommandArgs(rawCommand: string): { ok: true; bin: string; args
 }
 
 async function createPreChangeBackup(targetPath: string): Promise<string | null> {
+  let stat;
   try {
-    const stat = await fs.stat(targetPath);
-    if (!stat.isFile()) return null;
-    const backupPath = `${targetPath}.myshell.${Date.now()}.bak`;
-    await fs.copyFile(targetPath, backupPath);
-    return backupPath;
-  } catch {
-    return null;
+    stat = await fs.lstat(targetPath);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
   }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error("file-not-regular");
+  }
+  const backupPath = `${targetPath}.myshell.${Date.now()}.bak`;
+  await fs.copyFile(targetPath, backupPath, fsConstants.COPYFILE_EXCL);
+  return backupPath;
 }
 
 export async function executeLocalOsOperation(
@@ -284,11 +292,23 @@ export async function executeLocalOsOperation(
         if (!input.path || input.content === undefined) {
           return { allowed: false, reason: "path-and-content-required", redactedCount: 0, truncated: false };
         }
+        if (Buffer.byteLength(input.content, "utf8") > MAX_FILE_WRITE_BYTES) {
+          return { allowed: false, reason: "content-too-large", redactedCount: 0, truncated: false };
+        }
         const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         await fs.mkdir(path.dirname(check.resolved), { recursive: true });
         const backup = await createPreChangeBackup(check.resolved);
-        await fs.writeFile(check.resolved, input.content, "utf8");
+        const fd = await fs.open(
+          check.resolved,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW ?? 0),
+          0o600,
+        );
+        try {
+          await fd.writeFile(input.content, "utf8");
+        } finally {
+          await fd.close();
+        }
         rawOutput = `Wrote ${Buffer.byteLength(input.content, "utf8")} bytes to ${check.resolved}${backup ? ` (backup: ${backup})` : ""}`;
         break;
       }
@@ -297,16 +317,43 @@ export async function executeLocalOsOperation(
         if (!input.path || input.oldText === undefined || input.newText === undefined) {
           return { allowed: false, reason: "edit-block-args-required", redactedCount: 0, truncated: false };
         }
+        if (
+          Buffer.byteLength(input.oldText, "utf8") > MAX_EDIT_BLOCK_BYTES ||
+          Buffer.byteLength(input.newText, "utf8") > MAX_EDIT_BLOCK_BYTES
+        ) {
+          return { allowed: false, reason: "edit-block-too-large", redactedCount: 0, truncated: false };
+        }
         const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
-        const existing = await fs.readFile(check.resolved, "utf8");
-        if (!existing.includes(input.oldText)) {
-          return { allowed: false, reason: "old-text-not-found", redactedCount: 0, truncated: false };
+        const fd = await fs.open(
+          check.resolved,
+          fsConstants.O_RDWR | (fsConstants.O_NOFOLLOW ?? 0),
+        );
+        try {
+          const stat = await fd.stat();
+          if (!stat.isFile()) {
+            return { allowed: false, reason: "file-not-regular", redactedCount: 0, truncated: false };
+          }
+          if (stat.size > MAX_SEARCH_FILE_BYTES) {
+            return { allowed: false, reason: "file-too-large-to-edit", redactedCount: 0, truncated: false };
+          }
+          const buffer = Buffer.alloc(stat.size);
+          const { bytesRead } = await fd.read(buffer, 0, buffer.length, 0);
+          const existing = buffer.subarray(0, bytesRead).toString("utf8");
+          if (!existing.includes(input.oldText)) {
+            return { allowed: false, reason: "old-text-not-found", redactedCount: 0, truncated: false };
+          }
+          const updated = existing.replace(input.oldText, input.newText);
+          if (Buffer.byteLength(updated, "utf8") > MAX_FILE_WRITE_BYTES) {
+            return { allowed: false, reason: "updated-content-too-large", redactedCount: 0, truncated: false };
+          }
+          const backup = await createPreChangeBackup(check.resolved);
+          await fd.truncate(0);
+          await fd.write(updated, 0, "utf8");
+          rawOutput = `Updated block in ${check.resolved}${backup ? ` (backup: ${backup})` : ""}`;
+        } finally {
+          await fd.close();
         }
-        const backup = await createPreChangeBackup(check.resolved);
-        const updated = existing.replace(input.oldText, input.newText);
-        await fs.writeFile(check.resolved, updated, "utf8");
-        rawOutput = `Updated block in ${check.resolved}${backup ? ` (backup: ${backup})` : ""}`;
         break;
       }
 

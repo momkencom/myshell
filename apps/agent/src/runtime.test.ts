@@ -69,6 +69,76 @@ describe("Agent filesystem boundary", () => {
     expect(Buffer.byteLength(result.output ?? "", "utf8")).toBeLessThan(65_000);
   });
 
+  it("rejects oversized write payloads at the agent runtime boundary", async () => {
+    root = await mkdtemp(join(tmpdir(), "myshell-agent-write-limit-"));
+    const allowed = join(root, "allowed");
+    await mkdir(allowed);
+    const target = join(allowed, "target.txt");
+
+    const result = await executeLocalOsOperation({
+      toolName: "files.write_patch",
+      toolGroup: "files",
+      risk: "write",
+      path: target,
+      content: "x".repeat(256_001),
+      approvalGranted: true,
+      policy: {
+        mode: "full",
+        shellEnabled: false,
+        allowedPaths: [allowed],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      },
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("content-too-large");
+  });
+
+  it("rejects oversized edit blocks and refuses to follow a final symlink", async () => {
+    if (process.platform === "win32") return;
+    root = await mkdtemp(join(tmpdir(), "myshell-agent-edit-guard-"));
+    const allowed = join(root, "allowed");
+    const outside = join(root, "outside.txt");
+    await mkdir(allowed);
+    await writeFile(outside, "protected", "utf8");
+    const linked = join(allowed, "linked.txt");
+    await symlink(outside, linked);
+
+    const policy = {
+      mode: "full" as const,
+      shellEnabled: false,
+      allowedPaths: [allowed],
+      blockedCommands: [],
+      requireApprovalFor: [],
+    };
+    const oversized = await executeLocalOsOperation({
+      toolName: "files.edit_block",
+      toolGroup: "files",
+      risk: "write",
+      path: outside,
+      oldText: "a".repeat(64_001),
+      newText: "b",
+      approvalGranted: true,
+      policy: { ...policy, allowedPaths: [root] },
+    });
+    expect(oversized.allowed).toBe(false);
+    expect(oversized.reason).toBe("edit-block-too-large");
+
+    const symlinkResult = await executeLocalOsOperation({
+      toolName: "files.edit_block",
+      toolGroup: "files",
+      risk: "write",
+      path: linked,
+      oldText: "protected",
+      newText: "changed",
+      approvalGranted: true,
+      policy,
+    });
+    expect(symlinkResult.allowed).toBe(false);
+    expect(await (await import("node:fs/promises")).readFile(outside, "utf8")).toBe("protected");
+  });
+
   it("skips oversized files during content search instead of loading them into memory", async () => {
     root = await mkdtemp(join(tmpdir(), "myshell-agent-search-"));
     const allowed = join(root, "allowed");
