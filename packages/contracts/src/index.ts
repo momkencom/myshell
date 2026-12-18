@@ -80,6 +80,22 @@ export interface McpToolGroupRecord {
 
 export type ApprovalStatus = "pending" | "approved" | "rejected";
 
+export interface ApprovalExecutionPayload {
+  command?: string;
+  path?: string;
+  content?: string;
+  oldText?: string;
+  newText?: string;
+  query?: string;
+  pattern?: string;
+  processId?: string;
+  url?: string;
+  selector?: string;
+  text?: string;
+  sessionId?: string;
+  fullPage?: boolean;
+}
+
 export interface ApprovalRequestRecord {
   id: string;
   createdAt: string;
@@ -90,6 +106,8 @@ export interface ApprovalRequestRecord {
   risk: OperationRisk;
   command?: string;
   path?: string;
+  jobId?: string;
+  payload?: ApprovalExecutionPayload;
   requestedBy: string;
   status: ApprovalStatus;
   reason: string;

@@ -15,6 +15,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -49,6 +56,7 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
   const [expandedJobId, setExpandedJobId] = React.useState<string | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [runningDiag, setRunningDiag] = React.useState(false);
+  const [diagPreset, setDiagPreset] = React.useState<"snapshot" | "logs" | "disk">("snapshot");
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -75,8 +83,18 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
         method: "POST",
       });
       if (!res.ok) throw new Error("Failed");
+      const data = (await res.json()) as { job?: JobRecord };
       await onUpdated();
-      toast.success(action === "approve" ? t.statusLabels.approved : t.statusLabels.rejected);
+      if (data.job) {
+        setExpandedJobId(data.job.id);
+      }
+      toast.success(
+        data.job
+          ? `${action === "approve" ? t.statusLabels.approved : t.statusLabels.rejected} · ${t.statusLabels[data.job.status]}`
+          : action === "approve"
+            ? t.statusLabels.approved
+            : t.statusLabels.rejected,
+      );
     } catch {
       toast.error(t.empty.error);
     } finally {
@@ -93,15 +111,34 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
     if (!target) return;
     setRunningDiag(true);
     try {
+      const bodyPayload =
+        diagPreset === "logs"
+          ? {
+              deviceId: target.id,
+              toolName: "files.list",
+              risk: "read" as OperationRisk,
+              path: target.policy.allowedPaths[0] ?? "/var/log",
+              summary: `Inspect allowed logs on ${target.name}`,
+            }
+          : diagPreset === "disk"
+            ? {
+                deviceId: target.id,
+                toolName: "terminal.exec",
+                risk: "privileged" as OperationRisk,
+                command: target.platform === "windows" ? "whoami" : "df -h",
+                summary: `Preset host check on ${target.name}`,
+              }
+            : {
+                deviceId: target.id,
+                toolName: "processes.snapshot",
+                risk: "read" as OperationRisk,
+                summary: `Diagnostic snapshot on ${target.name}`,
+              };
+
       const res = await authFetch("/v1/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          deviceId: target.id,
-          toolName: "processes.snapshot",
-          risk: "read",
-          summary: `Diagnostic snapshot on ${target.name}`,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
@@ -110,7 +147,9 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
         toast.error(message);
         return;
       }
+      const created = (await res.json()) as { job?: JobRecord };
       await onUpdated();
+      if (created.job) setExpandedJobId(created.job.id);
       toast.success(t.actions.runDiagnosticJob);
     } catch {
       toast.error(t.empty.error);
@@ -226,17 +265,35 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
                 </CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">{t.jobs.desc}</p>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={runningDiag || devices.length === 0}
-                onClick={() => void handleRunDiagnosticJob()}
-                className="min-h-[38px] whitespace-nowrap shrink-0"
-              >
-                <Play className="size-3.5" aria-hidden="true" />
-                <span>{t.actions.runDiagnosticJob}</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Select
+                  value={diagPreset}
+                  onValueChange={(v) => setDiagPreset(v as "snapshot" | "logs" | "disk")}
+                >
+                  <SelectTrigger
+                    aria-label={t.presets.presetSelectorLabel}
+                    className="h-9 min-w-[140px] text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="snapshot">{t.console.snapshotBtn}</SelectItem>
+                    <SelectItem value="logs">{t.console.filesTab}</SelectItem>
+                    <SelectItem value="disk">{t.console.terminalTab}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={runningDiag || devices.length === 0}
+                  onClick={() => void handleRunDiagnosticJob()}
+                  className="min-h-[38px] whitespace-nowrap shrink-0"
+                >
+                  <Play className="size-3.5" aria-hidden="true" />
+                  <span>{t.actions.runDiagnosticJob}</span>
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="px-0">

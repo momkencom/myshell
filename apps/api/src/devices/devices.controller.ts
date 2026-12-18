@@ -18,7 +18,8 @@ import {
 import type { Platform } from "@myshell/contracts";
 import type { Request } from "express";
 import { resolveLocalSession } from "../auth/local-auth.js";
-import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { getDevicePresets } from "../device-console-tools.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 const enrollmentAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -77,6 +78,73 @@ export class DevicesController {
     const device = await this.store.getDevice(uid, id);
     if (!device) throw new NotFoundException({ error: "device-not-found", id });
     return { device };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Get("devices/:id/presets")
+  async getPresets(@CurrentUid() uid: string, @Param("id") id: string) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    return { presets: getDevicePresets(device.platform) };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/execute")
+  async executeConsoleTool(
+    @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; email: string; name?: string | null; isAdmin: boolean },
+    @Param("id") id: string,
+    @Body()
+    body: {
+      toolName?: string;
+      command?: string;
+      path?: string;
+      content?: string;
+      oldText?: string;
+      newText?: string;
+      query?: string;
+      pattern?: string;
+      processId?: string;
+      url?: string;
+      selector?: string;
+      text?: string;
+      sessionId?: string;
+      fullPage?: boolean;
+      approvalGranted?: boolean;
+      createJob?: boolean;
+    },
+  ) {
+    if (!body?.toolName || typeof body.toolName !== "string") {
+      throw new BadRequestException({ error: "toolName-required" });
+    }
+    const actor = user.email || user.uid;
+    const actionPayload: Parameters<MyShellStore["executeDeviceConsoleAction"]>[3] = {
+      toolName: body.toolName,
+    };
+    if (typeof body.command === "string") actionPayload.command = body.command;
+    if (typeof body.path === "string") actionPayload.path = body.path;
+    if (typeof body.content === "string") actionPayload.content = body.content;
+    if (typeof body.oldText === "string") actionPayload.oldText = body.oldText;
+    if (typeof body.newText === "string") actionPayload.newText = body.newText;
+    if (typeof body.query === "string") actionPayload.query = body.query;
+    if (typeof body.pattern === "string") actionPayload.pattern = body.pattern;
+    if (typeof body.processId === "string") actionPayload.processId = body.processId;
+    if (typeof body.url === "string") actionPayload.url = body.url;
+    if (typeof body.selector === "string") actionPayload.selector = body.selector;
+    if (typeof body.text === "string") actionPayload.text = body.text;
+    if (typeof body.sessionId === "string") actionPayload.sessionId = body.sessionId;
+    if (typeof body.fullPage === "boolean") actionPayload.fullPage = body.fullPage;
+    if (typeof body.approvalGranted === "boolean") actionPayload.approvalGranted = body.approvalGranted;
+    if (typeof body.createJob === "boolean") actionPayload.createJob = body.createJob;
+
+    const result = await this.store.executeDeviceConsoleAction(uid, id, actor, actionPayload);
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
+    }
+    if (result.error) {
+      throw new BadRequestException({ error: result.error });
+    }
+    return result;
   }
 
   @UseGuards(LocalSessionGuard)

@@ -48,6 +48,12 @@ export const CurrentUid = createParamDecorator((_data: unknown, ctx: ExecutionCo
   return req.user.uid;
 });
 
+export const CurrentUser = createParamDecorator((_data: unknown, ctx: ExecutionContext) => {
+  const req = ctx.switchToHttp().getRequest<AuthenticatedExpressRequest>();
+  if (!req.user?.uid) throw new UnauthorizedException({ error: "unauthorized-missing-user" });
+  return req.user;
+});
+
 
 @Injectable()
 export class AdminSessionGuard extends LocalSessionGuard {

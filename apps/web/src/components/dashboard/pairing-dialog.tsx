@@ -124,20 +124,20 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
 
   const getCommands = (code: string) => ({
     curl: `curl -fsSL ${origin}/install.sh | bash -s -- --code ${code}`,
-    npx: `npx tsx apps/agent/src/cli.ts --server ${origin} --code ${code}`,
-    ps: `irm ${origin}/install.ps1 | iex; & myshell-agent -Code ${code}`,
-    docker: `docker run -d --restart=unless-stopped --name myshell-agent -e MYSHELL_SERVER=${origin} -e MYSHELL_CODE=${code} ghcr.io/myshell/agent:latest`,
+    npx: `mkdir -p ~/.myshell && curl -fsSL ${origin}/agent.mjs -o ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --server ${origin} --code ${code}`,
+    ps: `irm ${origin}/install.ps1 | iex; & "$env:USERPROFILE\\.myshell\\myshell-agent.cmd" -Code ${code}`,
+    docker: `docker run -d --restart=unless-stopped --name myshell-agent node:20-alpine sh -c "apk add --no-cache curl && curl -fsSL ${origin}/agent.mjs -o /agent.mjs && node /agent.mjs --server ${origin} --code ${code}"`,
   });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[95vw] sm:max-w-xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <KeyRound className="size-5 text-primary" aria-hidden="true" />
-            <span>{t.pairingDialog.title}</span>
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-full sm:max-w-xl max-h-[90vh] overflow-y-auto overflow-x-hidden p-4 sm:p-6">
+        <DialogHeader className="min-w-0 text-start pe-8">
+          <DialogTitle className="flex items-center gap-2 min-w-0">
+            <KeyRound className="size-5 text-primary shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.pairingDialog.title}</span>
           </DialogTitle>
-          <DialogDescription>{t.pairingDialog.desc}</DialogDescription>
+          <DialogDescription className="text-start">{t.pairingDialog.desc}</DialogDescription>
         </DialogHeader>
 
         {!session ? (
@@ -178,20 +178,20 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
           </form>
         ) : (
           <div className="min-w-0 space-y-4 pt-1">
-            {/* Active Pairing Code Badge */}
+            {/* Active Pairing Code Summary */}
             <div className="min-w-0 rounded-lg border bg-muted/40 p-3.5 sm:p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-muted-foreground">
                   {t.pairingDialog.generatedCodeLabel}
                 </span>
-                <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">
-                  10 min expiry
+                <span className="font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {t.kpis.shortLived}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                 <code
                   dir="ltr"
-                  className="font-mono text-lg sm:text-2xl font-bold tracking-wide text-foreground tabular-nums break-all"
+                  className="font-mono text-base sm:text-2xl font-bold tracking-wide text-foreground tabular-nums break-all min-w-0"
                 >
                   {session.code}
                 </code>
@@ -212,9 +212,9 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
               </div>
               <div className="text-xs text-muted-foreground break-words flex flex-wrap items-center gap-1.5">
                 <span className="font-medium text-foreground">{session.label}</span>
-                <span>·</span>
-                <span className="uppercase text-[11px] px-1.5 py-0.5 bg-muted rounded border">{session.targetPlatform}</span>
-                <span>·</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono uppercase">{session.targetPlatform}</span>
+                <span aria-hidden="true">·</span>
                 <span>{t.modes["read-only"]}</span>
               </div>
             </div>
@@ -222,38 +222,41 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
             {/* Multi-Platform Setup Commands */}
             <div className="min-w-0 space-y-2">
               <div className="text-xs font-medium text-foreground flex items-center gap-1.5">
-                <Terminal className="size-3.5 text-primary" aria-hidden="true" />
+                <Terminal className="size-3.5 text-primary shrink-0" aria-hidden="true" />
                 <span>{t.pairingDialog.cliHint}</span>
               </div>
 
               {(() => {
                 const cmds = getCommands(session.code);
                 return (
-                  <Tabs defaultValue={session.targetPlatform === "windows" ? "ps" : "curl"} className="w-full">
-                    <TabsList className="grid grid-cols-3 sm:grid-cols-4 w-full h-auto p-1 gap-1">
-                      <TabsTrigger value="curl" className="text-[11px] sm:text-xs py-1.5 px-2">
-                        cURL (Unix)
+                  <Tabs
+                    defaultValue={session.targetPlatform === "windows" ? "ps" : "curl"}
+                    className="w-full min-w-0"
+                  >
+                    <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full group-data-[orientation=horizontal]/tabs:h-auto p-1 gap-1">
+                      <TabsTrigger value="curl" className="min-h-[36px] h-auto text-xs py-1.5 px-2 whitespace-nowrap">
+                        {t.pairingDialog.curlTab}
                       </TabsTrigger>
-                      <TabsTrigger value="npx" className="text-[11px] sm:text-xs py-1.5 px-2">
-                        Node / npx
+                      <TabsTrigger value="npx" className="min-h-[36px] h-auto text-xs py-1.5 px-2 whitespace-nowrap">
+                        {t.pairingDialog.npxTab}
                       </TabsTrigger>
-                      <TabsTrigger value="ps" className="text-[11px] sm:text-xs py-1.5 px-2">
-                        PowerShell
+                      <TabsTrigger value="ps" className="min-h-[36px] h-auto text-xs py-1.5 px-2 whitespace-nowrap">
+                        {t.pairingDialog.psTab}
                       </TabsTrigger>
-                      <TabsTrigger value="docker" className="hidden sm:inline-flex text-[11px] sm:text-xs py-1.5 px-2">
-                        Docker
+                      <TabsTrigger value="docker" className="min-h-[36px] h-auto text-xs py-1.5 px-2 whitespace-nowrap">
+                        {t.pairingDialog.dockerTab}
                       </TabsTrigger>
                     </TabsList>
 
-                    <TabsContent value="curl" className="space-y-2 mt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">Linux & macOS one-liner installer:</span>
+                    <TabsContent value="curl" className="min-w-0 space-y-2 mt-2">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-[11px] text-muted-foreground truncate">Linux &amp; macOS installer</span>
                         <Button
                           type="button"
                           size="xs"
                           variant="ghost"
                           onClick={() => handleCopyCommand(cmds.curl, "curl")}
-                          className="min-h-[30px] whitespace-nowrap shrink-0 text-xs"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-xs"
                         >
                           {copiedCmd === "curl" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
                           <span>{copiedCmd === "curl" ? t.actions.copied : t.actions.copyCommand}</span>
@@ -267,15 +270,15 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
                       </pre>
                     </TabsContent>
 
-                    <TabsContent value="npx" className="space-y-2 mt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">Direct CLI runner:</span>
+                    <TabsContent value="npx" className="min-w-0 space-y-2 mt-2">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-[11px] text-muted-foreground truncate">Standalone Node.js bundle</span>
                         <Button
                           type="button"
                           size="xs"
                           variant="ghost"
                           onClick={() => handleCopyCommand(cmds.npx, "npx")}
-                          className="min-h-[30px] whitespace-nowrap shrink-0 text-xs"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-xs"
                         >
                           {copiedCmd === "npx" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
                           <span>{copiedCmd === "npx" ? t.actions.copied : t.actions.copyCommand}</span>
@@ -289,15 +292,15 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
                       </pre>
                     </TabsContent>
 
-                    <TabsContent value="ps" className="space-y-2 mt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">Windows PowerShell setup:</span>
+                    <TabsContent value="ps" className="min-w-0 space-y-2 mt-2">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-[11px] text-muted-foreground truncate">Windows PowerShell setup</span>
                         <Button
                           type="button"
                           size="xs"
                           variant="ghost"
                           onClick={() => handleCopyCommand(cmds.ps, "ps")}
-                          className="min-h-[30px] whitespace-nowrap shrink-0 text-xs"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-xs"
                         >
                           {copiedCmd === "ps" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
                           <span>{copiedCmd === "ps" ? t.actions.copied : t.actions.copyCommand}</span>
@@ -311,15 +314,15 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
                       </pre>
                     </TabsContent>
 
-                    <TabsContent value="docker" className="space-y-2 mt-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">Containerized agent runner:</span>
+                    <TabsContent value="docker" className="min-w-0 space-y-2 mt-2">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-[11px] text-muted-foreground truncate">Alpine container runner</span>
                         <Button
                           type="button"
                           size="xs"
                           variant="ghost"
                           onClick={() => handleCopyCommand(cmds.docker, "docker")}
-                          className="min-h-[30px] whitespace-nowrap shrink-0 text-xs"
+                          className="min-h-[32px] whitespace-nowrap shrink-0 text-xs"
                         >
                           {copiedCmd === "docker" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
                           <span>{copiedCmd === "docker" ? t.actions.copied : t.actions.copyCommand}</span>
@@ -338,9 +341,9 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
             </div>
 
             {/* Setup Walkthrough & Safety Info */}
-            <div className="rounded-md border bg-muted/20 p-3 space-y-1.5 text-xs text-muted-foreground">
+            <div className="min-w-0 rounded-md border bg-muted/20 p-3 space-y-1.5 text-xs text-muted-foreground">
               <div className="font-medium text-foreground flex items-center gap-1.5">
-                <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                <ShieldCheck className="size-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{t.pairingDialog.stepsTitle}</span>
               </div>
               <p>{t.pairingDialog.step1}</p>

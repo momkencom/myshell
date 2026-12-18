@@ -15,7 +15,9 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Pause,
   Plus,
+  Radio,
   RefreshCw,
   Shield,
   ShieldCheck,
@@ -60,6 +62,7 @@ export function MyShellDashboard() {
   const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [autoSync, setAutoSync] = React.useState(true);
   const [error, setError] = React.useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
@@ -82,24 +85,26 @@ export function MyShellDashboard() {
     setMounted(true);
   }, []);
 
-  const fetchOverview = React.useCallback(async () => {
+  const fetchOverview = React.useCallback(async (opts?: { silent?: boolean }) => {
     if (!user) {
       setOverview(null);
       setLoading(false);
       return;
     }
-    setRefreshing(true);
+    const silent = Boolean(opts?.silent);
+    if (!silent) setRefreshing(true);
     try {
-      setError(false);
+      if (!silent) setError(false);
       const res = await authFetch("/v1/overview", { cache: "no-store" });
       if (!res.ok) throw new Error("Failed");
       const data = (await res.json()) as PlatformOverviewResponse;
       setOverview(data);
+      setError(false);
     } catch {
-      setError(true);
+      if (!silent) setError(true);
     } finally {
       setLoading(false);
-      setRefreshing(false);
+      if (!silent) setRefreshing(false);
     }
   }, [user]);
 
@@ -108,6 +113,16 @@ export function MyShellDashboard() {
       void fetchOverview();
     }
   }, [authLoading, fetchOverview]);
+
+  React.useEffect(() => {
+    if (authLoading || !user || !autoSync) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchOverview({ silent: true });
+      }
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [authLoading, user, autoSync, fetchOverview]);
 
   React.useEffect(() => {
     if (authLoading || user) return;
@@ -515,26 +530,37 @@ export function MyShellDashboard() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Mobile Top App Bar (56px sticky) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/90 px-3 sm:px-4 backdrop-blur-md lg:hidden">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+        {/* Mobile Top App Bar (56px sticky, overflow-safe at 360px+) */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b bg-background/95 px-2.5 sm:px-4 backdrop-blur-md lg:hidden">
+          <div className="flex items-center gap-1.5 min-w-0">
             <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
           </div>
 
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoSync((prev) => !prev)}
+              aria-label={t.autoSync.toggleSyncAria}
+              aria-pressed={autoSync}
+              className={`min-h-[40px] min-w-[36px] flex items-center justify-center shrink-0 ${
+                autoSync ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+              }`}
+            >
+              {autoSync ? <Radio className="size-4" /> : <Pause className="size-4" />}
+            </button>
             <button
               type="button"
               onClick={toggleLocale}
-              className="min-h-[44px] min-w-[40px] px-1.5 sm:px-2 flex items-center justify-center text-xs font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-1.5 flex items-center justify-center text-[11px] font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
             >
-              {t.actions.switchLanguage}
+              {locale === "ar" ? "EN" : "ع"}
             </button>
             <button
               type="button"
               onClick={() => setTheme(isDark ? "light" : "dark")}
               aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="min-h-[44px] min-w-[40px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </button>
@@ -543,7 +569,7 @@ export function MyShellDashboard() {
               type="button"
               onClick={() => void signOutUser()}
               aria-label={t.auth.signOut}
-              className="min-h-[44px] min-w-[40px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
             >
               <LogOut className="size-4" />
             </button>
@@ -551,9 +577,9 @@ export function MyShellDashboard() {
               type="button"
               size="sm"
               onClick={() => setPairingOpen(true)}
-              className="min-h-[40px] px-2.5 sm:px-3 ms-0.5 whitespace-nowrap shrink-0"
+              className="min-h-[38px] px-2.5 text-xs whitespace-nowrap shrink-0"
             >
-              <Plus className="size-4" aria-hidden="true" />
+              <Plus className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t.actions.pairDevice}</span>
             </Button>
           </div>
@@ -568,6 +594,21 @@ export function MyShellDashboard() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-pressed={autoSync}
+              onClick={() => setAutoSync((prev) => !prev)}
+              className="min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              {autoSync ? (
+                <Radio className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Pause className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              )}
+              <span>{autoSync ? t.autoSync.liveSyncOn : t.autoSync.liveSyncPaused}</span>
+            </Button>
             <Button
               type="button"
               variant="outline"

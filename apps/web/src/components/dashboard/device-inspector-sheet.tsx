@@ -25,6 +25,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/components/providers";
 import { authFetch } from "@/components/providers";
+import { DeviceConsole } from "./device-console";
 import { SemanticStatus } from "./status-label";
 
 interface DeviceInspectorSheetProps {
@@ -68,6 +69,9 @@ export function DeviceInspectorSheet({
   const [revoking, setRevoking] = React.useState(false);
   const [heartbeating, setHeartbeating] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [activeSheetTab, setActiveSheetTab] = React.useState<"console" | "policy">("console");
+  const lastDeviceIdRef = React.useRef<string | null>(null);
+  const lastPolicySigRef = React.useRef<string>("");
 
   React.useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 1024);
@@ -77,16 +81,30 @@ export function DeviceInspectorSheet({
   }, []);
 
   React.useEffect(() => {
-    if (!device) return;
-    setMode(device.policy.mode);
-    setShellEnabled(device.policy.shellEnabled);
-    setAllowedPathsText(device.policy.allowedPaths.join("\n"));
-    setBlockedCommandsText(device.policy.blockedCommands.join(", "));
-    setRequireApprovalFor(device.policy.requireApprovalFor);
-    setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
-    setSimCommand("");
-    setSimResult(null);
-    setConfirmingRevoke(false);
+    if (!device) {
+      lastDeviceIdRef.current = null;
+      lastPolicySigRef.current = "";
+      return;
+    }
+    const isNewDevice = lastDeviceIdRef.current !== device.id;
+    const nextPolicySig = JSON.stringify(device.policy);
+    const policyChanged = lastPolicySigRef.current !== nextPolicySig;
+    lastDeviceIdRef.current = device.id;
+    if (isNewDevice || policyChanged) {
+      lastPolicySigRef.current = nextPolicySig;
+      setMode(device.policy.mode);
+      setShellEnabled(device.policy.shellEnabled);
+      setAllowedPathsText(device.policy.allowedPaths.join("\n"));
+      setBlockedCommandsText(device.policy.blockedCommands.join(", "));
+      setRequireApprovalFor(device.policy.requireApprovalFor);
+    }
+    if (isNewDevice) {
+      setActiveSheetTab("console");
+      setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
+      setSimCommand("");
+      setSimResult(null);
+      setConfirmingRevoke(false);
+    }
   }, [device]);
 
   if (!device) return null;
@@ -221,8 +239,8 @@ export function DeviceInspectorSheet({
         side={sheetSide}
         className={
           isMobile
-            ? "max-h-[88vh] rounded-t-2xl overflow-y-auto overflow-x-hidden px-4 pb-6 pt-2"
-            : "w-full sm:max-w-lg overflow-y-auto overflow-x-hidden px-6 py-6"
+            ? "max-h-[90vh] rounded-t-2xl overflow-y-auto overflow-x-hidden px-4 pb-6 pt-2"
+            : "w-full sm:max-w-2xl overflow-y-auto overflow-x-hidden px-6 py-6"
         }
       >
         {isMobile && (
@@ -272,6 +290,38 @@ export function DeviceInspectorSheet({
           </div>
         )}
 
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+          <button
+            type="button"
+            onClick={() => setActiveSheetTab("console")}
+            className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeSheetTab === "console"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t.console.tabConsole}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSheetTab("policy")}
+            className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              activeSheetTab === "policy"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t.console.tabPolicy}
+          </button>
+        </div>
+
+        {activeSheetTab === "console" ? (
+          <DeviceConsole
+            device={device}
+            onUpdated={onUpdated}
+            onSwitchToPolicy={() => setActiveSheetTab("policy")}
+          />
+        ) : (
         <div className="min-w-0 space-y-5">
           {/* Authoritative Policy Form */}
           <div className="space-y-4">
@@ -536,6 +586,7 @@ export function DeviceInspectorSheet({
             </Button>
           )}
         </div>
+        )}
       </SheetContent>
     </Sheet>
   );

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
 import type { DevicePolicyConfig } from "@myshell/contracts";
 import { redactSensitiveOutput } from "@myshell/security";
 
@@ -93,6 +93,12 @@ async function resolveExecutablePath(): Promise<string | undefined> {
 async function getBrowser(): Promise<Browser> {
   if (sharedBrowser && sharedBrowser.isConnected()) {
     return sharedBrowser;
+  }
+  let chromium: (typeof import("playwright"))["chromium"];
+  try {
+    ({ chromium } = await import("playwright"));
+  } catch {
+    throw new Error("playwright-not-installed");
   }
   const launchArgs = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"];
   try {

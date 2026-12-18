@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { and, count, desc, eq, gt, like, lt, ne, or, sql } from "drizzle-orm";
 import type {
+  ApprovalExecutionPayload,
   ApprovalRequestRecord,
   ApprovalStatus,
   AuditDecision,
@@ -105,6 +106,8 @@ function mapApprovalRow(row: typeof approvalRequests.$inferSelect): ApprovalRequ
   if (row.resolvedAt !== null) rec.resolvedAt = row.resolvedAt;
   if (row.command !== null) rec.command = row.command;
   if (row.path !== null) rec.path = row.path;
+  if (row.jobId !== null) rec.jobId = row.jobId;
+  if (row.payloadJson !== null) rec.payload = row.payloadJson as ApprovalExecutionPayload;
   return rec;
 }
 
@@ -337,6 +340,19 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async getDeviceOwnerUid(id: string): Promise<string | undefined> {
+    try {
+      const rows = await db
+        .select({ userUid: devices.userUid })
+        .from(devices)
+        .where(eq(devices.id, id))
+        .limit(1);
+      return rows[0]?.userUid;
+    } catch (error) {
+      throwDbError("getDeviceOwnerUid failed", error);
+    }
+  }
+
   async deleteDevice(userUid: string, id: string): Promise<boolean> {
     try {
       const rows = await db
@@ -549,12 +565,31 @@ export class MyShellSqliteRepository {
         risk: req.risk,
         command: req.command ?? null,
         path: req.path ?? null,
+        jobId: req.jobId ?? null,
+        payloadJson: (req.payload as Record<string, unknown> | undefined) ?? null,
         requestedBy: req.requestedBy,
         status: req.status,
         reason: req.reason,
       });
     } catch (error) {
       throwDbError("insertApprovalRequest failed", error);
+    }
+  }
+
+  async getApprovalByJobId(
+    userUid: string,
+    jobId: string,
+  ): Promise<ApprovalRequestRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(approvalRequests)
+        .where(and(eq(approvalRequests.userUid, userUid), eq(approvalRequests.jobId, jobId)))
+        .orderBy(desc(approvalRequests.createdAt))
+        .limit(1);
+      return rows[0] ? mapApprovalRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getApprovalByJobId failed", error);
     }
   }
 
@@ -679,6 +714,36 @@ export class MyShellSqliteRepository {
       return rows.map(mapJobRow);
     } catch (error) {
       throwDbError("listJobs failed", error);
+    }
+  }
+
+  async listFlushableQueuedJobsForDevice(userUid: string, deviceId: string): Promise<JobRecord[]> {
+    try {
+      const queuedRows = await db
+        .select()
+        .from(jobs)
+        .where(and(eq(jobs.userUid, userUid), eq(jobs.deviceId, deviceId), eq(jobs.status, "queued")))
+        .orderBy(jobs.createdAt);
+
+      if (queuedRows.length === 0) return [];
+
+      const pendingApprovals = await db
+        .select({ jobId: approvalRequests.jobId })
+        .from(approvalRequests)
+        .where(
+          and(
+            eq(approvalRequests.userUid, userUid),
+            eq(approvalRequests.deviceId, deviceId),
+            eq(approvalRequests.status, "pending"),
+          ),
+        );
+      const blockedJobIds = new Set(
+        pendingApprovals.map((row) => row.jobId).filter((id): id is string => Boolean(id)),
+      );
+
+      return queuedRows.filter((row) => !blockedJobIds.has(row.id)).map(mapJobRow);
+    } catch (error) {
+      throwDbError("listFlushableQueuedJobsForDevice failed", error);
     }
   }
 

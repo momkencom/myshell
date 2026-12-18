@@ -296,7 +296,7 @@ export function DevicesSection({
                         }}
                         className="whitespace-nowrap"
                       >
-                        {t.actions.inspectPolicy}
+                        {t.actions.manageDevice}
                       </Button>
                     </TableCell>
                   </TableRow>

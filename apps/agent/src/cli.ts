@@ -102,33 +102,46 @@ async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePo
   };
 }
 
+const AGENT_VERSION = "0.4.2";
+
 function printHelp(): void {
   console.log(`
-MyShell Connector Agent (Node.js / Multi-Platform)
+MyShell Connector Agent v${AGENT_VERSION} (Node.js / Multi-Platform)
 Connects client devices to the MyShell platform via an outbound TLS WebSocket tunnel.
 
 Usage:
-  npx @myshell/agent --code <PAIRING_CODE> [options]
-  tsx apps/agent/src/cli.ts --code <PAIRING_CODE> [options]
+  node ~/.myshell/agent.mjs --server <URL> --code <PAIRING_CODE> [options]
+  npx tsx apps/agent/src/cli.ts --server <URL> --code <PAIRING_CODE> [options]
 
 Options:
   -c, --code <CODE>      Pairing code generated from the MyShell dashboard (e.g. MSH-6667-MJ3QZ8Z2BQ)
-  -s, --server <URL>     MyShell platform server URL (defaults to current origin or http://127.0.0.1:3000)
+  -s, --server <URL>     MyShell platform server URL (defaults to MYSHELL_SERVER or http://127.0.0.1:3000)
   -n, --name <NAME>      Custom friendly display name for this device (defaults to system hostname)
-  --status               Show existing enrollment credentials and connection details
+  --status               Show existing enrollment credentials, local policy, and config directory
   --reset                Remove saved credentials from ~/.myshell/agent.json to allow re-pairing
+  -v, --version          Print agent version
   -h, --help             Show this help message
 
+Environment Variables:
+  MYSHELL_SERVER         Control plane URL
+  MYSHELL_CODE           One-time pairing code
+  MYSHELL_NAME           Friendly device label
+
 Security Guarantee:
-  - Outbound-only TLS connection (no listening ports opened on your client device)
+  - Outbound-only TLS WebSocket connection (no listening ports opened on your client device)
   - Local device-side policy ceiling enforced from ~/.myshell/policy.json
   - Sensitive tokens and environment credentials automatically redacted before relay
 `);
 }
 
 async function main(): Promise<void> {
-  const configDir = path.join(os.homedir(), ".myshell");
+  const configDir = process.env.MYSHELL_CONFIG_DIR?.trim() || path.join(os.homedir(), ".myshell");
   const credFile = path.join(configDir, "agent.json");
+
+  if (hasFlag("-v", "--version")) {
+    console.log(AGENT_VERSION);
+    return;
+  }
 
   if (hasFlag("-h", "--help")) {
     printHelp();
@@ -153,20 +166,23 @@ async function main(): Promise<void> {
   }
 
   if (hasFlag("--status", "--status")) {
+    const policy = await ensureLocalPolicyFile(configDir);
     if (!creds) {
       console.log("[myshell-agent] Status: Unpaired. Run with --code <CODE> to enroll this device.");
     } else {
+      console.log(`[myshell-agent] Status: Enrolled`);
       console.log(`[myshell-agent] Device ID: ${creds.deviceId}`);
       console.log(`[myshell-agent] Server: ${creds.serverUrl}`);
-      console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
-      console.log(`[myshell-agent] Config dir: ${configDir}`);
     }
+    console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
+    console.log(`[myshell-agent] Config dir: ${configDir}`);
+    console.log(`[myshell-agent] Local policy: mode=${policy.mode}, shellEnabled=${String(policy.shellEnabled)}`);
     return;
   }
 
-  const argCode = getArg("-c", "--code");
+  const argCode = getArg("-c", "--code") ?? process.env.MYSHELL_CODE;
   const argServer = getArg("-s", "--server");
-  const argName = getArg("-n", "--name");
+  const argName = getArg("-n", "--name") ?? process.env.MYSHELL_NAME;
 
   if (argCode) {
     const rawServer = argServer ?? creds?.serverUrl ?? process.env.MYSHELL_SERVER ?? "http://127.0.0.1:3000";
@@ -220,7 +236,7 @@ async function main(): Promise<void> {
 
   if (!creds) {
     console.error("[myshell-agent] Error: No pairing code or existing credentials found.");
-    console.error("Run: npx tsx apps/agent/src/cli.ts --server <URL> --code <MSH-XXXX-YYYY>");
+    console.error("Run: node ~/.myshell/agent.mjs --server <URL> --code <MSH-XXXX-YYYY>");
     console.error("Or run with --help for full options.");
     process.exit(1);
   }

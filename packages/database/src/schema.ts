@@ -104,6 +104,8 @@ export const approvalRequests = sqliteTable("approval_requests", {
   risk: text("risk").notNull(),
   command: text("command"),
   path: text("path"),
+  jobId: text("job_id"),
+  payloadJson: text("payload_json", { mode: "json" }).$type<Record<string, unknown>>(),
   requestedBy: text("requested_by").notNull(),
   status: text("status").notNull(),
   reason: text("reason").notNull(),

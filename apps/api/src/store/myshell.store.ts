@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { executeAgentOperation } from "@myshell/agent";
 import type {
+  ApprovalExecutionPayload,
   ApprovalRequestRecord,
   AuditEventRecord,
   DeviceMode,
@@ -19,6 +20,7 @@ import type {
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import { evaluateDevicePolicy, type PolicyDecision } from "@myshell/security";
+import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
 
 function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
@@ -446,6 +448,7 @@ export class MyShellStore {
       approvalGranted?: boolean;
       simulatedOutput?: string;
       createJob?: boolean;
+      existingJobId?: string;
     },
   ): Promise<{
     allowed: boolean;
@@ -622,9 +625,46 @@ export class MyShellStore {
     await this.appendAudit(userUid, auditPayload);
 
     let approvalRequestId: string | undefined;
+    let jobId: string | undefined = input.existingJobId;
+
     if (!exec.allowed && exec.decisionReason === "approval-required") {
+      const executionPayload: ApprovalExecutionPayload = {};
+      if (input.command !== undefined) executionPayload.command = input.command;
+      if (input.path !== undefined) executionPayload.path = input.path;
+      if (input.content !== undefined) executionPayload.content = input.content;
+      if (input.oldText !== undefined) executionPayload.oldText = input.oldText;
+      if (input.newText !== undefined) executionPayload.newText = input.newText;
+      if (input.query !== undefined) executionPayload.query = input.query;
+      if (input.pattern !== undefined) executionPayload.pattern = input.pattern;
+      if (input.processId !== undefined) executionPayload.processId = input.processId;
+      if (input.url !== undefined) executionPayload.url = input.url;
+      if (input.selector !== undefined) executionPayload.selector = input.selector;
+      if (input.text !== undefined) executionPayload.text = input.text;
+      if (input.sessionId !== undefined) executionPayload.sessionId = input.sessionId;
+      if (input.fullPage !== undefined) executionPayload.fullPage = input.fullPage;
+
+      const aprId = `apr-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`;
+      if (!jobId) {
+        const now = new Date().toISOString();
+        const queuedJob: JobRecord = {
+          id: `job-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
+          createdAt: now,
+          updatedAt: now,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: input.toolName,
+          risk: input.risk,
+          status: "queued",
+          actor: input.actor,
+          summary: input.command ?? input.path ?? input.url ?? input.processId ?? input.toolName,
+          output: `Queued awaiting explicit owner approval (${aprId}).`,
+        };
+        await this.repo.insertJob(userUid, queuedJob);
+        jobId = queuedJob.id;
+      }
+
       const apr: ApprovalRequestRecord = {
-        id: `apr-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
+        id: aprId,
         createdAt: new Date().toISOString(),
         deviceId: device.id,
         deviceName: device.name,
@@ -633,31 +673,46 @@ export class MyShellStore {
         requestedBy: input.actor,
         status: "pending",
         reason: exec.decisionReason,
+        jobId,
+        payload: executionPayload,
       };
       if (input.command) apr.command = input.command;
       if (input.path) apr.path = input.path;
       await this.repo.insertApprovalRequest(userUid, apr);
       approvalRequestId = apr.id;
-    }
-
-    let jobId: string | undefined;
-    if (exec.allowed && input.createJob) {
-      const now = new Date().toISOString();
-      const job: JobRecord = {
-        id: `job-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
-        createdAt: now,
-        updatedAt: now,
-        deviceId: device.id,
-        deviceName: device.name,
-        toolName: input.toolName,
-        risk: input.risk,
-        status: "completed",
-        actor: input.actor,
-        summary: input.command ?? input.path ?? input.toolName,
-      };
-      if (exec.output !== undefined) job.output = exec.output;
-      await this.repo.insertJob(userUid, job);
-      jobId = job.id;
+    } else if (exec.allowed) {
+      if (jobId) {
+        await this.repo.updateJobStatus(
+          userUid,
+          jobId,
+          "completed",
+          exec.output ?? `Completed ${input.toolName}`,
+        );
+      } else if (input.createJob) {
+        const now = new Date().toISOString();
+        const job: JobRecord = {
+          id: `job-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
+          createdAt: now,
+          updatedAt: now,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: input.toolName,
+          risk: input.risk,
+          status: "completed",
+          actor: input.actor,
+          summary: input.command ?? input.path ?? input.url ?? input.processId ?? input.toolName,
+        };
+        if (exec.output !== undefined) job.output = exec.output;
+        await this.repo.insertJob(userUid, job);
+        jobId = job.id;
+      }
+    } else if (jobId) {
+      await this.repo.updateJobStatus(
+        userUid,
+        jobId,
+        "failed",
+        `Blocked by local device policy (${exec.decisionReason}).`,
+      );
     }
 
     const response: {
@@ -682,6 +737,127 @@ export class MyShellStore {
     if (approvalRequestId !== undefined) response.approvalRequestId = approvalRequestId;
     if (jobId !== undefined) response.jobId = jobId;
     return response;
+  }
+
+  async executeDeviceConsoleAction(
+    userUid: string,
+    deviceId: string,
+    actor: string,
+    body: {
+      toolName: string;
+      command?: string;
+      path?: string;
+      content?: string;
+      oldText?: string;
+      newText?: string;
+      query?: string;
+      pattern?: string;
+      processId?: string;
+      url?: string;
+      selector?: string;
+      text?: string;
+      sessionId?: string;
+      fullPage?: boolean;
+      approvalGranted?: boolean;
+      createJob?: boolean;
+    },
+  ): Promise<{
+    error?: string;
+    executionMode?: "live-tunnel" | "sandbox-preview";
+    allowed?: boolean;
+    reason?: string;
+    output?: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+    redactedCount?: number;
+    lifecycleState?: string;
+    approvalRequestId?: string;
+    jobId?: string;
+  }> {
+    const spec = resolveConsoleToolSpec(body.toolName);
+    if (!spec) {
+      return { error: "unsupported-console-tool" };
+    }
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return { error: "device-not-found" };
+    }
+    const liveTunnelConnected = this.relay.hasLiveAgent(deviceId);
+    const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
+      deviceId,
+      toolName: spec.toolName,
+      toolGroup: spec.toolGroup,
+      risk: spec.risk,
+      actor,
+      createJob: spec.createJob || Boolean(body.createJob),
+      simulatedOutput: buildSandboxPreviewOutput(spec.toolName, body, device),
+    };
+    if (body.command !== undefined && body.command.trim().length > 0) dispatchInput.command = body.command.trim();
+    if (body.path !== undefined && body.path.trim().length > 0) dispatchInput.path = body.path.trim();
+    if (body.content !== undefined) dispatchInput.content = body.content;
+    if (body.oldText !== undefined) dispatchInput.oldText = body.oldText;
+    if (body.newText !== undefined) dispatchInput.newText = body.newText;
+    if (body.query !== undefined && body.query.trim().length > 0) dispatchInput.query = body.query.trim();
+    if (body.pattern !== undefined && body.pattern.trim().length > 0) dispatchInput.pattern = body.pattern.trim();
+    if (body.processId !== undefined && body.processId.trim().length > 0) dispatchInput.processId = body.processId.trim();
+    if (body.url !== undefined && body.url.trim().length > 0) dispatchInput.url = body.url.trim();
+    if (body.selector !== undefined && body.selector.trim().length > 0) dispatchInput.selector = body.selector.trim();
+    if (body.text !== undefined) dispatchInput.text = body.text;
+    if (body.sessionId !== undefined && body.sessionId.trim().length > 0) dispatchInput.sessionId = body.sessionId.trim();
+    if (body.fullPage !== undefined) dispatchInput.fullPage = body.fullPage;
+    if (body.approvalGranted !== undefined) dispatchInput.approvalGranted = body.approvalGranted;
+
+    const result = await this.dispatchMcpToolCall(userUid, dispatchInput);
+    return {
+      ...result,
+      executionMode: liveTunnelConnected ? "live-tunnel" : "sandbox-preview",
+    };
+  }
+
+  async flushQueuedJobsForDevice(deviceId: string): Promise<number> {
+    if (!this.relay.hasLiveAgent(deviceId)) return 0;
+    const userUid = await this.repo.getDeviceOwnerUid(deviceId);
+    if (!userUid) return 0;
+
+    const queuedJobs = await this.repo.listFlushableQueuedJobsForDevice(userUid, deviceId);
+    if (queuedJobs.length === 0) return 0;
+
+    let executedCount = 0;
+    for (const job of queuedJobs) {
+      if (!this.relay.hasLiveAgent(deviceId)) break;
+      const approval = await this.repo.getApprovalByJobId(userUid, job.id);
+      await this.repo.updateJobStatus(userUid, job.id, "running", "Executing on newly connected live agent tunnel...");
+
+      const payload = approval?.payload;
+      const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
+        deviceId,
+        toolName: job.toolName,
+        toolGroup: job.toolName.split(".")[0] || "jobs",
+        risk: job.risk,
+        actor: job.actor,
+        approvalGranted: approval?.status === "approved",
+        existingJobId: job.id,
+      };
+      const cmd = payload?.command ?? approval?.command;
+      const pathVal = payload?.path ?? approval?.path;
+      if (cmd !== undefined) dispatchInput.command = cmd;
+      if (pathVal !== undefined) dispatchInput.path = pathVal;
+      if (payload?.content !== undefined) dispatchInput.content = payload.content;
+      if (payload?.oldText !== undefined) dispatchInput.oldText = payload.oldText;
+      if (payload?.newText !== undefined) dispatchInput.newText = payload.newText;
+      if (payload?.query !== undefined) dispatchInput.query = payload.query;
+      if (payload?.pattern !== undefined) dispatchInput.pattern = payload.pattern;
+      if (payload?.processId !== undefined) dispatchInput.processId = payload.processId;
+      if (payload?.url !== undefined) dispatchInput.url = payload.url;
+      if (payload?.selector !== undefined) dispatchInput.selector = payload.selector;
+      if (payload?.text !== undefined) dispatchInput.text = payload.text;
+      if (payload?.sessionId !== undefined) dispatchInput.sessionId = payload.sessionId;
+      if (payload?.fullPage !== undefined) dispatchInput.fullPage = payload.fullPage;
+
+      await this.dispatchMcpToolCall(userUid, dispatchInput);
+      executedCount += 1;
+    }
+    return executedCount;
   }
 
   async listAuditEvents(
@@ -906,22 +1082,96 @@ export class MyShellStore {
     await this.appendAudit(userUid, auditPayload);
 
     let job: JobRecord | undefined;
-    if (resolution === "approved") {
-      const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
-        deviceId: resolved.deviceId,
-        toolName: resolved.toolName,
-        toolGroup: resolved.toolName.split(".")[0] || "files",
-        risk: resolved.risk,
-        actor: resolved.requestedBy,
-        approvalGranted: true,
-        createJob: true,
-      };
-      if (resolved.command) dispatchInput.command = resolved.command;
-      if (resolved.path) dispatchInput.path = resolved.path;
+    if (resolution === "rejected") {
+      if (resolved.jobId) {
+        job = await this.repo.updateJobStatus(
+          userUid,
+          resolved.jobId,
+          "cancelled",
+          "Approval request rejected by workspace owner.",
+        );
+      }
+    } else {
+      const device = await this.repo.getDevice(userUid, resolved.deviceId);
+      if (device && device.status === "offline") {
+        if (resolved.jobId) {
+          job = await this.repo.updateJobStatus(
+            userUid,
+            resolved.jobId,
+            "queued",
+            "Approved by owner — queued until live device agent connects.",
+          );
+        } else {
+          const now = new Date().toISOString();
+          const queuedJob: JobRecord = {
+            id: `job-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
+            createdAt: now,
+            updatedAt: now,
+            deviceId: device.id,
+            deviceName: device.name,
+            toolName: resolved.toolName,
+            risk: resolved.risk,
+            status: "queued",
+            actor: resolved.requestedBy,
+            summary: resolved.command ?? resolved.path ?? resolved.toolName,
+            output: "Approved by owner — queued until live device agent connects.",
+          };
+          await this.repo.insertJob(userUid, queuedJob);
+          job = queuedJob;
+        }
+      } else {
+        if (resolved.jobId) {
+          await this.repo.updateJobStatus(
+            userUid,
+            resolved.jobId,
+            "running",
+            "Approved by workspace owner — executing operation...",
+          );
+        }
+        const payload = resolved.payload;
+        const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
+          deviceId: resolved.deviceId,
+          toolName: resolved.toolName,
+          toolGroup: resolved.toolName.split(".")[0] || "files",
+          risk: resolved.risk,
+          actor: resolved.requestedBy,
+          approvalGranted: true,
+          createJob: !resolved.jobId,
+        };
+        if (resolved.jobId) dispatchInput.existingJobId = resolved.jobId;
+        const cmd = payload?.command ?? resolved.command;
+        const pathVal = payload?.path ?? resolved.path;
+        if (cmd !== undefined) dispatchInput.command = cmd;
+        if (pathVal !== undefined) dispatchInput.path = pathVal;
+        if (payload?.content !== undefined) dispatchInput.content = payload.content;
+        if (payload?.oldText !== undefined) dispatchInput.oldText = payload.oldText;
+        if (payload?.newText !== undefined) dispatchInput.newText = payload.newText;
+        if (payload?.query !== undefined) dispatchInput.query = payload.query;
+        if (payload?.pattern !== undefined) dispatchInput.pattern = payload.pattern;
+        if (payload?.processId !== undefined) dispatchInput.processId = payload.processId;
+        if (payload?.url !== undefined) dispatchInput.url = payload.url;
+        if (payload?.selector !== undefined) dispatchInput.selector = payload.selector;
+        if (payload?.text !== undefined) dispatchInput.text = payload.text;
+        if (payload?.sessionId !== undefined) dispatchInput.sessionId = payload.sessionId;
+        if (payload?.fullPage !== undefined) dispatchInput.fullPage = payload.fullPage;
+        if (device) {
+          dispatchInput.simulatedOutput = buildSandboxPreviewOutput(
+            resolved.toolName,
+            {
+              ...(cmd ? { command: cmd } : {}),
+              ...(pathVal ? { path: pathVal } : {}),
+              ...(payload?.url ? { url: payload.url } : {}),
+              ...(payload?.processId ? { processId: payload.processId } : {}),
+            },
+            device,
+          );
+        }
 
-      const execRes = await this.dispatchMcpToolCall(userUid, dispatchInput);
-      if (execRes.jobId) {
-        job = await this.repo.getJob(userUid, execRes.jobId);
+        const execRes = await this.dispatchMcpToolCall(userUid, dispatchInput);
+        const targetJobId = execRes.jobId ?? resolved.jobId;
+        if (targetJobId) {
+          job = await this.repo.getJob(userUid, targetJobId);
+        }
       }
     }
 
