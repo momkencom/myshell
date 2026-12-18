@@ -1761,6 +1761,7 @@ export class MyShellStore {
     input: {
       name: string;
       kind: ServiceConnectionKind;
+      appId?: string;
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
@@ -1804,6 +1805,7 @@ export class MyShellStore {
     patch: {
       name?: string;
       kind?: ServiceConnectionKind;
+      appId?: string | null;
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
