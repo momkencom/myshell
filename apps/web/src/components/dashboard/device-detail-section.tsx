@@ -378,6 +378,37 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
         </div>
       )}
 
+      <Card className="gap-3 py-4 shadow-none">
+        <CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="min-w-0 space-y-1">
+            <h2 className="truncate text-lg font-semibold">{device.name}</h2>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span>{t.filters[device.platform]}</span>
+              <span>{device.region}</span>
+              <span dir="ltr" className="font-mono">{device.hostname}</span>
+            </div>
+            <code dir="ltr" className="block break-all text-[11px] text-muted-foreground">{device.id}</code>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-[40px] shrink-0"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(device.id);
+                toast.success(t.actions.copied);
+              } catch {
+                toast.error(locale === "ar" ? "تعذر نسخ معرّف الجهاز" : "Could not copy device ID");
+              }
+            }}
+          >
+            <Copy className="size-4" aria-hidden="true" />
+            <span>{t.actions.copyCode}</span>
+          </Button>
+        </CardContent>
+      </Card>
+
       {/* Telemetry Summary Strip */}
       <div aria-label={t.deviceDetailTitle} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card className="gap-1 py-4 shadow-none">
