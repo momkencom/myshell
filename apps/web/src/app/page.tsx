@@ -42,10 +42,18 @@ export default function HomePage() {
             <Link href="/documentation/mcp" className="hover:text-foreground">MCP</Link>
           </nav>
           <div className="flex items-center gap-2">
-            <button onClick={toggleLocale} className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium hover:bg-muted" aria-label="Switch language"><Globe2 className="size-4" />{ar ? "English" : "العربية"}</button>
+            <button onClick={toggleLocale} className="inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-sm font-medium hover:bg-muted" aria-label={ar ? "تغيير اللغة إلى الإنجليزية" : "Switch language to Arabic"}><Globe2 className="size-4" />{ar ? "English" : "العربية"}</button>
             <Link href="/console" className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm hover:opacity-90">{ar ? "دخول المنصة" : "Open console"}<ArrowUpRight className="size-4" /></Link>
           </div>
         </div>
+        <nav aria-label={ar ? "التنقل في الصفحة" : "Page navigation"} className="border-t px-4 py-2 md:hidden">
+          <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto pb-1 text-xs font-medium text-muted-foreground [scrollbar-width:thin]">
+            <a href="#platform" className="shrink-0 rounded-full px-3 py-2 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{ar ? "المنصة" : "Platform"}</a>
+            <a href="#services" className="shrink-0 rounded-full px-3 py-2 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{ar ? "الخدمات" : "Services"}</a>
+            <a href="#security" className="shrink-0 rounded-full px-3 py-2 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{ar ? "الأمان" : "Security"}</a>
+            <Link href="/documentation/mcp" className="shrink-0 rounded-full px-3 py-2 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">MCP</Link>
+          </div>
+        </nav>
       </header>
 
       <main>
