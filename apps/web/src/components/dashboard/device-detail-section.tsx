@@ -62,6 +62,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
     "privileged",
   ]);
   const [saving, setSaving] = React.useState(false);
+  const [actionError, setActionError] = React.useState("");
+  const [retryAction, setRetryAction] = React.useState<(() => void) | null>(null);
 
   const [simRisk, setSimRisk] = React.useState<OperationRisk>("write");
   const [simCommand, setSimCommand] = React.useState("");
@@ -100,6 +102,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       setRequireApprovalFor(device.policy.requireApprovalFor);
     }
     if (isNew) {
+      setActionError("");
+      setRetryAction(null);
       setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
       setSimCommand("");
       setSimResult(null);
@@ -132,6 +136,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleSavePolicy = async () => {
+    setActionError("");
+    setRetryAction(() => () => { void handleSavePolicy(); });
     setSaving(true);
     try {
       const res = await authFetch(`/v1/policies/${encodeURIComponent(device.id)}`, {
@@ -147,8 +153,11 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       });
       if (!res.ok) throw new Error("Failed");
       await onUpdated();
+      setActionError("");
+      setRetryAction(null);
       toast.success(t.actions.savePolicy);
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setSaving(false);
@@ -156,6 +165,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleEvaluate = async () => {
+    setActionError("");
+    setRetryAction(() => () => { void handleEvaluate(); });
     setEvaluating(true);
     try {
       const res = await authFetch(`/v1/policies/${encodeURIComponent(device.id)}/evaluate`, {
@@ -172,7 +183,10 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       const data = (await res.json()) as { decision: { allowed: boolean; reason: string } };
       setSimResult(data.decision);
       await onUpdated();
+      setActionError("");
+      setRetryAction(null);
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setEvaluating(false);
@@ -180,6 +194,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleHeartbeat = async () => {
+    setActionError("");
+    setRetryAction(() => () => { void handleHeartbeat(); });
     setHeartbeating(true);
     try {
       const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/heartbeat`, {
@@ -187,8 +203,11 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       });
       if (!res.ok) throw new Error("Failed");
       await onUpdated();
+      setActionError("");
+      setRetryAction(null);
       toast.success(t.actions.sendHeartbeat);
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setHeartbeating(false);
@@ -196,6 +215,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleRotateToken = async () => {
+    setActionError("");
+    setRetryAction(null);
     setRotatingToken(true);
     try {
       const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/rotate-token`, {
@@ -205,8 +226,10 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       const data = (await res.json()) as { agentToken?: string };
       if (data.agentToken) setRotatedToken(data.agentToken);
       await onUpdated();
+      setActionError("");
       toast.success(t.actions.rotateAgentToken);
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setRotatingToken(false);
@@ -214,6 +237,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleRevoke = async () => {
+    setActionError("");
+    setRetryAction(null);
     setRevoking(true);
     try {
       const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/revoke`, {
@@ -222,8 +247,10 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       if (!res.ok) throw new Error("Failed");
       await onUpdated();
       setConfirmingRevoke(false);
+      setActionError("");
       toast.success(t.actions.revokeDevice);
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setRevoking(false);
@@ -231,6 +258,8 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   };
 
   const handleDelete = async () => {
+    setActionError("");
+    setRetryAction(null);
     setDeleting(true);
     try {
       const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}`, {
@@ -238,9 +267,11 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       });
       if (!res.ok) throw new Error("Failed");
       await onUpdated();
+      setActionError("");
       toast.success(t.actions.deleteDevice);
       router.push("/devices");
     } catch {
+      setActionError(t.empty.error);
       toast.error(t.empty.error);
     } finally {
       setDeleting(false);
@@ -299,6 +330,24 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
           )}
         </div>
       </div>
+
+      {actionError && (
+        <div role="alert" className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 break-words">{actionError}</p>
+          {retryAction && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving || evaluating || heartbeating || rotatingToken || revoking || deleting}
+              onClick={retryAction}
+              className="min-h-[40px] shrink-0"
+            >
+              {t.actions.retry}
+            </Button>
+          )}
+        </div>
+      )}
 
       {rotatedToken && (
         <div role="status" aria-live="polite" className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-2 dark:border-amber-900/60 dark:bg-amber-950/30">
