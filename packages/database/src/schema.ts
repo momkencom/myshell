@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  uniqueIndex,
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
@@ -224,7 +225,7 @@ export const appInstallations = sqliteTable("app_installations", {
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
   index("idx_app_installations_user_uid").on(table.userUid),
-  index("idx_app_installations_user_app").on(table.userUid, table.appId),
+  uniqueIndex("uq_app_installations_user_app").on(table.userUid, table.appId),
 ]);
 
 export const serviceConnections = sqliteTable("service_connections", {
