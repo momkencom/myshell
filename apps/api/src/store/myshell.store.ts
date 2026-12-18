@@ -39,6 +39,7 @@ import {
   type PullEnvEntry,
   readResponseTextLimited,
 } from "../proxy-security.js";
+import { fetchDirectService } from "../proxy-transport.js";
 
 function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
@@ -1863,14 +1864,16 @@ export class MyShellStore {
 
     // Direct server-side HTTP proxy (SSRF-guarded public/DNS endpoints only)
     try {
-      const response = await fetch(targetUrl, {
+      const directResult = await fetchDirectService(targetUrl, {
         method,
         headers,
-        redirect: "error",
         ...(bodyString ? { body: bodyString } : {}),
         signal: AbortSignal.timeout(10_000),
+        maxResponseBytes: 64 * 1024,
       });
+      const response = directResult.response;
       const limitedBody = await readResponseTextLimited(response, 64 * 1024);
+      const wasTruncated = directResult.truncated || limitedBody.truncated;
       const redacted = redactSensitiveOutput(limitedBody.text.slice(0, 16_000));
       const status = response.status < 500 ? "healthy" : "error";
       await this.repo.updateServiceConnectionStatus(
@@ -1895,8 +1898,8 @@ export class MyShellStore {
         reason: "permitted",
         executionMode: "direct-http",
         httpStatus: response.status,
-        output: limitedBody.truncated
-          ? `${redacted.text}\n[upstream response truncated at 64 KiB]`
+        output: wasTruncated
+          ? redacted.text + "\n[upstream response truncated at 64 KiB]"
           : redacted.text,
         redactedCount: redacted.redactedCount,
       };
