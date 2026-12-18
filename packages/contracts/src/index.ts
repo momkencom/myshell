@@ -185,6 +185,7 @@ export interface AppManifestRecord {
   icon: string;
   protocols: AppProtocol[];
   authMethods: AppAuthMethod[];
+  plannedAuthMethods?: AppAuthMethod[];
   capabilities: string[];
   featured: boolean;
 }
