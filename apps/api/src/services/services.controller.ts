@@ -32,6 +32,15 @@ const VALID_KINDS = new Set<ServiceConnectionKind>([
 const VALID_TRANSPORTS = new Set<ServiceTransport>(["device-tunnel", "direct-http"]);
 const VALID_AUTH_TYPES = new Set<ServiceAuthType>(["none", "bearer", "api-key", "basic"]);
 
+function isMcpEndpoint(kind: ServiceConnectionKind, endpointUrl: string): boolean {
+  if (kind === "mcp") return true;
+  try {
+    return /\/mcp(?:\/|$)/i.test(new URL(endpointUrl).pathname);
+  } catch {
+    return false;
+  }
+}
+
 function normalizeAllowedTools(value: unknown): string[] | undefined {
   if (!Array.isArray(value) || value.length > 200) return undefined;
   const names = value.map((entry) => typeof entry === "string" ? entry.trim() : "");
@@ -177,7 +186,7 @@ export class ServicesController {
   async discoverMcpTools(@CurrentUid() uid: string, @Param("id") id: string) {
     const existing = await this.store.getServiceConnection(uid, id);
     if (!existing) throw new NotFoundException({ error: "service-not-found", id });
-    if (existing.kind !== "mcp") {
+    if (!isMcpEndpoint(existing.kind, existing.endpointUrl)) {
       throw new BadRequestException({ error: "service-is-not-mcp", id });
     }
     return this.store.discoverMcpTools(uid, id);
