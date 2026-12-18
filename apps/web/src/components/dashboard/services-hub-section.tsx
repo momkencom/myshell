@@ -350,8 +350,8 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setInvokeTarget(conn);
     setInvokeMethod(conn.kind === "mcp" ? "POST" : "GET");
     setInvokePath("");
-    setInvokeMcpTool("");
-    setInvokeBody(conn.kind === "mcp" ? JSON.stringify({ jsonrpc: "2.0", id: "myshell-discovery", method: "tools/list" }, null, 2) : "");
+    setInvokeMcpTool(conn.kind === "mcp" ? conn.allowedTools?.[0] ?? "" : "");
+    setInvokeBody(conn.kind === "mcp" ? "{}" : "");
     setInvokeOutput(null);
   };
 
@@ -368,15 +368,25 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
           parsedBody = invokeBody;
         }
       }
+      const requestPayload: Record<string, unknown> = {
+        method: invokeMethod,
+        path: invokePath.trim(),
+      };
+      if (invokeTarget.kind === "mcp" && invokeMcpTool.trim()) {
+        const mcpArguments = parsedBody ?? {};
+        if (typeof mcpArguments !== "object" || mcpArguments === null || Array.isArray(mcpArguments)) {
+          toast.error(t.servicesHub.invalidMcpArguments);
+          return;
+        }
+        requestPayload.mcpToolName = invokeMcpTool.trim();
+        requestPayload.mcpArguments = mcpArguments;
+      } else if (parsedBody !== undefined) {
+        requestPayload.body = parsedBody;
+      }
       const res = await authFetch(`/v1/services/${encodeURIComponent(invokeTarget.id)}/invoke`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          method: invokeMethod,
-          path: invokePath.trim(),
-          ...(invokeMcpTool.trim() ? { mcpToolName: invokeMcpTool.trim() } : {}),
-          ...(parsedBody !== undefined ? { body: parsedBody } : {}),
-        }),
+        body: JSON.stringify(requestPayload),
       });
       const data = (await res.json()) as {
         allowed: boolean;
@@ -935,20 +945,30 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                 <Label htmlFor="invoke-mcp-tool" className="text-xs font-medium">
                   {t.servicesHub.mcpToolNameLabel}
                 </Label>
-                <Input
-                  id="invoke-mcp-tool"
-                  dir="ltr"
-                  value={invokeMcpTool}
-                  onChange={(e) => setInvokeMcpTool(e.target.value)}
-                  placeholder="query_database"
-                  className="min-h-[40px] font-mono text-xs"
-                />
+                {invokeTarget.allowedTools?.length ? (
+                  <Select value={invokeMcpTool} onValueChange={setInvokeMcpTool}>
+                    <SelectTrigger id="invoke-mcp-tool" className="min-h-[40px] w-full font-mono text-xs">
+                      <SelectValue placeholder={t.servicesHub.selectAllowedTool} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {invokeTarget.allowedTools.map((toolName) => (
+                        <SelectItem key={toolName} value={toolName}>
+                          {toolName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                    {t.servicesHub.noToolsAllowed}
+                  </p>
+                )}
               </div>
             )}
 
             <div className="space-y-1.5">
               <Label htmlFor="invoke-body" className="text-xs font-medium">
-                {t.servicesHub.payloadBodyLabel}
+                {invokeTarget?.kind === "mcp" ? t.servicesHub.mcpArgumentsLabel : t.servicesHub.payloadBodyLabel}
               </Label>
               <textarea
                 id="invoke-body"
@@ -961,7 +981,11 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
               />
             </div>
 
-            <Button type="submit" disabled={invoking} className="w-full min-h-[42px]">
+            <Button
+              type="submit"
+              disabled={invoking || (invokeTarget?.kind === "mcp" && !invokeMcpTool.trim())}
+              className="w-full min-h-[42px]"
+            >
               <Terminal className="size-4" aria-hidden="true" />
               <span>{t.servicesHub.runInvoke}</span>
             </Button>
