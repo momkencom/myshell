@@ -273,7 +273,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
       } else if (selectedTool === "services_invoke") {
         args = { serviceId: argInput, method: "GET", path: secondaryArg || "" };
       } else if (selectedTool === "env_list_scoped") {
-        args = { targetId: argInput || undefined };
+        args = {};
       } else if (selectedTool === "docker_inspect") {
         args = { deviceId: selectedDeviceId, action: secondaryArg === "images" ? "images" : "ps" };
       } else if (selectedTool === "nginx_status") {
@@ -347,6 +347,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
   const needsArgInput =
     selectedTool !== "devices_list" &&
     selectedTool !== "services_list" &&
+    selectedTool !== "env_list_scoped" &&
     selectedTool !== "processes_list" &&
     selectedTool !== "jobs_list";
 
