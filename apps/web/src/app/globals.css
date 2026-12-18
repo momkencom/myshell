@@ -105,3 +105,16 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Enterprise shell ergonomics and accessibility */
+html { scroll-behavior: smooth; }
+body { min-width: 320px; }
+:where(button, a, input, select, textarea) { touch-action: manipulation; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
