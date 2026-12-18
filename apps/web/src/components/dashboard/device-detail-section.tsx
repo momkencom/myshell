@@ -4,6 +4,8 @@ import * as React from "react";
 import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
 import {
   Activity,
+  CalendarDays,
+  Clock3,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -20,6 +22,8 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Radio,
+  Users,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -48,7 +52,7 @@ interface DeviceDetailSectionProps {
 const RISK_OPTIONS: OperationRisk[] = ["read", "write", "destructive", "privileged"];
 
 export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionProps) {
-  const { t, dir } = useLocale();
+  const { t, dir, locale } = useLocale();
   const router = useRouter();
   const [activeTab, setActiveTab] = React.useState<"console" | "policy">("console");
 
@@ -425,6 +429,25 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       </div>
 
       {/* Quick Runtime Shortcuts */}
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-label={locale === "ar" ? "معلومات الاتصال والتشغيل" : "Connection and runtime details"}>
+        <Card className="gap-2 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0"><span className="flex items-center gap-2 text-xs text-muted-foreground"><Radio className="size-3.5" aria-hidden="true" />{locale === "ar" ? "النفق الحي" : "Live tunnel"}</span></CardHeader>
+          <CardContent className="px-4"><SemanticStatus tone={device.liveTunnelConnected ? "success" : "neutral"} icon={device.liveTunnelConnected ? "check" : "offline"} label={device.liveTunnelConnected ? (locale === "ar" ? "متصل" : "Connected") : (locale === "ar" ? "غير متصل" : "Disconnected")} /></CardContent>
+        </Card>
+        <Card className="gap-2 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0"><span className="flex items-center gap-2 text-xs text-muted-foreground"><Users className="size-3.5" aria-hidden="true" />{locale === "ar" ? "الجلسات النشطة" : "Active sessions"}</span></CardHeader>
+          <CardContent className="px-4"><div className="text-sm font-semibold tabular-nums">{device.activeSessionsCount}</div></CardContent>
+        </Card>
+        <Card className="gap-2 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0"><span className="flex items-center gap-2 text-xs text-muted-foreground"><Clock3 className="size-3.5" aria-hidden="true" />{locale === "ar" ? "آخر نبضة" : "Last heartbeat"}</span></CardHeader>
+          <CardContent className="px-4"><div className="text-xs font-semibold">{Number.isFinite(Date.parse(device.lastHeartbeatAt)) ? new Date(device.lastHeartbeatAt).toLocaleString(locale === "ar" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" }) : (locale === "ar" ? "غير متاح" : "Unavailable")}</div></CardContent>
+        </Card>
+        <Card className="gap-2 py-4 shadow-none">
+          <CardHeader className="px-4 pb-0"><span className="flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="size-3.5" aria-hidden="true" />{locale === "ar" ? "تاريخ التسجيل" : "Enrolled"}</span></CardHeader>
+          <CardContent className="px-4"><div className="text-xs font-semibold">{Number.isFinite(Date.parse(device.enrolledAt)) ? new Date(device.enrolledAt).toLocaleDateString(locale === "ar" ? "ar" : "en", { dateStyle: "medium" }) : (locale === "ar" ? "غير متاح" : "Unavailable")}</div></CardContent>
+        </Card>
+      </div>
+
       <Card className="gap-3 py-4 shadow-none">
         <CardHeader className="px-5 pb-0">
           <CardTitle className="text-sm font-semibold">{t.deviceDetail.quickRuntimesTitle}</CardTitle>
