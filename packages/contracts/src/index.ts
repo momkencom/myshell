@@ -206,6 +206,7 @@ export interface ServiceConnectionRecord {
   id: string;
   name: string;
   kind: ServiceConnectionKind;
+  appId?: string;
   deviceId?: string;
   transport: ServiceTransport;
   endpointUrl: string;
