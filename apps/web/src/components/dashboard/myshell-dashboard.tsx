@@ -21,6 +21,7 @@ import {
   Menu,
   Moon,
   Network,
+  Store,
   Pause,
   Plus,
   Radio,
@@ -61,6 +62,7 @@ import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { ProcessesSection } from "./processes-section";
 import { ServicesHubSection } from "./services-hub-section";
+import { AppsMarketplaceSection } from "./apps-marketplace-section";
 import { SystemctlSection } from "./systemctl-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
@@ -70,6 +72,7 @@ export type NavTab =
   | "files"
   | "deviceDetail"
   | "services"
+  | "apps"
   | "docker"
   | "processes"
   | "nginx"
@@ -85,6 +88,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   devices: "/devices",
   files: "/files",
   services: "/services",
+  apps: "/apps",
   docker: "/docker",
   processes: "/processes",
   nginx: "/nginx",
@@ -104,6 +108,7 @@ function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: s
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/files") return { tab: "files" };
   if (pathname === "/services") return { tab: "services" };
+  if (pathname === "/apps") return { tab: "apps" };
   if (pathname === "/docker") return { tab: "docker" };
   if (pathname === "/processes") return { tab: "processes" };
   if (pathname === "/nginx") return { tab: "nginx" };
@@ -310,6 +315,7 @@ export function MyShellDashboard() {
     {
       groupLabel: t.navGroups.servicesAndRuntimes,
       items: [
+        { id: "apps", label: t.nav.apps, icon: Store },
         { id: "services", label: t.nav.services, icon: Network },
         { id: "docker", label: t.nav.docker, icon: Boxes },
         { id: "processes", label: t.nav.processes, icon: Activity },
@@ -357,6 +363,10 @@ export function MyShellDashboard() {
       desc: t.sections.deviceDetailDesc,
     },
     services: { title: t.sections.servicesTitle, desc: t.sections.servicesDesc },
+    apps: {
+      title: locale === "ar" ? "سوق التطبيقات" : "Apps Marketplace",
+      desc: locale === "ar" ? "ثبّت التطبيقات وأدر اتصالات API وMCP من مركز موحد." : "Install apps and manage API and MCP connections from one unified hub.",
+    },
     docker: { title: t.sections.dockerTitle, desc: t.sections.dockerDesc },
     processes: { title: t.sections.processesTitle, desc: t.sections.processesDesc },
     nginx: { title: t.sections.nginxTitle, desc: t.sections.nginxDesc },
@@ -937,6 +947,7 @@ export function MyShellDashboard() {
                 {activeTab === "services" && (
                   <ServicesHubSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
+                {activeTab === "apps" && <AppsMarketplaceSection />}
                 {activeTab === "docker" && (
                   <DockerSection
                     devices={overview.devices}
