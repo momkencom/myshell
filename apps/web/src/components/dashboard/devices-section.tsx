@@ -24,7 +24,9 @@ interface DevicesSectionProps {
 }
 
 function formatRelativeTime(iso: string, locale: "ar" | "en"): string {
-  const diffMins = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return locale === "ar" ? "غير متاح" : "Unavailable";
+  const diffMins = Math.max(0, Math.round((Date.now() - timestamp) / 60_000));
   if (diffMins < 1) return locale === "ar" ? "الآن" : "just now";
   if (diffMins < 60) return locale === "ar" ? `منذ ${diffMins} د` : `${diffMins}m ago`;
   const hours = Math.round(diffMins / 60);
@@ -52,7 +54,7 @@ export function DevicesSection({
       if (platformFilter !== "all" && device.platform !== platformFilter) return false;
       if (modeFilter !== "all" && device.policy.mode !== modeFilter) return false;
       if (q) {
-        const hay = `${device.name} ${device.hostname} ${device.region} ${device.id}`.toLowerCase();
+        const hay = `${device.name} ${device.hostname} ${device.region} ${device.id} ${device.agentVersion} ${device.platform}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -142,9 +144,27 @@ export function DevicesSection({
         </div>
       </div>
 
-      <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
-        {filtered.length} / {devices.length} {t.filters.results}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
+          {filtered.length} / {devices.length} {t.filters.results}
+        </p>
+        {(search || statusFilter !== "all" || platformFilter !== "all" || modeFilter !== "all") && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearch("");
+              setStatusFilter("all");
+              setPlatformFilter("all");
+              setModeFilter("all");
+            }}
+            className="min-h-[36px]"
+          >
+            {t.actions.clearFilters}
+          </Button>
+        )}
+      </div>
 
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-xl border bg-card px-6 py-12 text-center">
@@ -187,7 +207,7 @@ export function DevicesSection({
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-sm font-semibold truncate">{device.name}</div>
                     <div className="text-xs text-muted-foreground truncate tabular-nums">
-                      {t.filters[device.platform]} · {t.modes[device.policy.mode]} ·{" "}
+                      {t.filters[device.platform]} · {t.modes[device.policy.mode]} · {device.agentVersion || "—"} ·{" "}
                       {formatRelativeTime(device.lastHeartbeatAt, locale)}
                     </div>
                   </div>
@@ -242,6 +262,9 @@ export function DevicesSection({
                       <div className="font-medium text-sm">{device.name}</div>
                       <div className="text-xs text-muted-foreground font-mono">
                         {device.hostname} · {device.region}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Agent {device.agentVersion || "—"}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs font-medium">
