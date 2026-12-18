@@ -89,15 +89,15 @@ export function AppsMarketplaceSection() {
     });
   }, [apps, categoryFilter, installedIds, query, statusFilter]);
 
-  const toggleInstall = async (app: MarketplaceApp) => {
+  const toggleInstall = async (app: MarketplaceApp, currentlyInstalled: boolean) => {
     setBusyAppId(app.id);
     try {
       const response = await authFetch(
-        app.installed ? `/v1/apps/${encodeURIComponent(app.id)}` : `/v1/apps/${encodeURIComponent(app.id)}/install`,
-        { method: app.installed ? "DELETE" : "POST" },
+        currentlyInstalled ? `/v1/apps/${encodeURIComponent(app.id)}` : `/v1/apps/${encodeURIComponent(app.id)}/install`,
+        { method: currentlyInstalled ? "DELETE" : "POST" },
       );
       if (!response.ok) throw new Error("marketplace-action-failed");
-      toast.success(app.installed
+      toast.success(currentlyInstalled
         ? (isAr ? "تمت إزالة التطبيق." : "App uninstalled.")
         : (isAr ? "تم تثبيت التطبيق." : "App installed."));
       await load();
@@ -227,6 +227,7 @@ export function AppsMarketplaceSection() {
                   </div>
                   <div className="space-y-1">
                     <CardTitle className="text-base">{app.name}</CardTitle>
+                    <p className="text-[11px] text-muted-foreground">{app.publisher} · {app.category}</p>
                     <CardDescription className="min-h-10 text-xs leading-5">{app.description}</CardDescription>
                     {installed && (
                       <p className="text-xs text-muted-foreground">
@@ -292,14 +293,13 @@ export function AppsMarketplaceSection() {
                       )}
                     </div>
                   )}
-                  <div className="flex flex-wrap gap-1">
-                    {app.capabilities.slice(0, 3).map((capability) => (
-                      <span key={capability} className="max-w-full truncate text-[10px] text-muted-foreground">{capability}</span>
+                  <div className="flex flex-wrap gap-1.5" aria-label={isAr ? "قدرات التطبيق" : "App capabilities"}>
+                    {app.capabilities.map((capability) => (
+                      <span key={capability} className="max-w-full rounded-md bg-muted/60 px-2 py-1 text-[10px] text-muted-foreground">{capability}</span>
                     ))}
-                    {app.capabilities.length > 3 && <span className="text-[10px] text-muted-foreground">+{app.capabilities.length - 3}</span>}
                   </div>
                   <Button className="w-full" variant={installed ? "outline" : "default"}
-                    disabled={busyAppId === app.id} onClick={() => void toggleInstall(app)}>
+                    disabled={busyAppId === app.id} onClick={() => void toggleInstall(app, installed)}>
                     {busyAppId === app.id
                       ? (isAr ? "جارٍ التنفيذ..." : "Working...")
                       : installed
