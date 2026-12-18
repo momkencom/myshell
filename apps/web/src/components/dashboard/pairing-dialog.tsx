@@ -40,18 +40,23 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
   const [copiedCode, setCopiedCode] = React.useState(false);
   const [copiedCmd, setCopiedCmd] = React.useState<string | null>(null);
   const [session, setSession] = React.useState<PairingSessionRecord | null>(null);
+  const operationGeneration = React.useRef(0);
 
   React.useEffect(() => {
     if (!open) {
+      operationGeneration.current += 1;
       setSession(null);
       setCopiedCode(false);
       setCopiedCmd(null);
       setLabel("");
+      setCreating(false);
+      setEnrolling(false);
     }
   }, [open]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const generation = ++operationGeneration.current;
     setCreating(true);
     try {
       const res = await authFetch("/v1/pairing-sessions", {
@@ -64,12 +69,13 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
       });
       if (!res.ok) throw new Error("Failed");
       const data = (await res.json()) as { pairingSession: PairingSessionRecord };
+      if (generation !== operationGeneration.current) return;
       setSession(data.pairingSession);
       await onUpdated();
     } catch {
-      toast.error(t.empty.error);
+      if (generation === operationGeneration.current) toast.error(t.empty.error);
     } finally {
-      setCreating(false);
+      if (generation === operationGeneration.current) setCreating(false);
     }
   };
 
@@ -98,6 +104,7 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
 
   const handleSimulateEnroll = async () => {
     if (!session) return;
+    const generation = ++operationGeneration.current;
     setEnrolling(true);
     try {
       const res = await authFetch("/v1/agents/enroll", {
@@ -111,12 +118,13 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
       });
       if (!res.ok) throw new Error("Failed");
       await onUpdated();
+      if (generation !== operationGeneration.current) return;
       toast.success(t.reasons["enrolled-read-only-default"]);
       onOpenChange(false);
     } catch {
-      toast.error(t.empty.error);
+      if (generation === operationGeneration.current) toast.error(t.empty.error);
     } finally {
-      setEnrolling(false);
+      if (generation === operationGeneration.current) setEnrolling(false);
     }
   };
 
