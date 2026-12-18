@@ -37,6 +37,8 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
   const [busy, setBusy] = React.useState(false);
   const [truncated, setTruncated] = React.useState(false);
   const [lastAction, setLastAction] = React.useState<"list" | "search" | "read">("list");
+  const [operationError, setOperationError] = React.useState("");
+  const [retryAction, setRetryAction] = React.useState<(() => void) | null>(null);
 
   React.useEffect(() => {
     if (initialDeviceId) setDeviceId(initialDeviceId);
@@ -46,9 +48,9 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
   const selectedDevice = React.useMemo(() => devices.find((d) => d.id === deviceId) ?? null, [devices, deviceId]);
   const canRequestWrites = selectedDevice?.policy.mode !== "read-only";
   const labels = ar ? {
-    title: "مدير الملفات", description: "استعرض ملفات الجهاز المتصل ضمن المسارات المسموح بها.", device: "الجهاز", path: "مسار المجلد", browse: "استعراض", refresh: "تحديث", search: "بحث في الملفات", name: "اسم الملف", content: "نص للبحث داخلياً (اختياري)", results: "نتائج البحث", files: "محتويات المجلد", preview: "معاينة الملف", choose: "اختر ملفاً لعرض محتواه", empty: "لا توجد عناصر لعرضها.", readOnly: "وضع القراءة فقط", policy: "تُطبّق سياسة الجهاز وقائمة المسارات المسموح بها على كل طلب.", noDevice: "لا توجد أجهزة مسجلة بعد.", parent: "المجلد الأعلى", online: "متصل", offline: "غير متصل", truncated: "تم اقتطاع المحتوى عند حد القراءة الآمن البالغ 64 كيلوبايت.", simulated: "وضع التنفيذ", errors: "تعذر تنفيذ العملية. تحقق من اتصال الجهاز والمسار المسموح به.", links: "رابط رمزي (غير قابل للتصفح هنا)", open: "فتح", runSearch: "بحث", clear: "مسح", emptyPath: "أدخل مساراً مسموحاً به مثل /srv/work", noMatches: "لا توجد نتائج مطابقة.", status: "حالة الجهاز"
+    title: "مدير الملفات", description: "استعرض ملفات الجهاز المتصل ضمن المسارات المسموح بها.", device: "الجهاز", path: "مسار المجلد", browse: "استعراض", refresh: "تحديث", search: "بحث في الملفات", name: "اسم الملف", content: "نص للبحث داخلياً (اختياري)", results: "نتائج البحث", files: "محتويات المجلد", preview: "معاينة الملف", choose: "اختر ملفاً لعرض محتواه", empty: "لا توجد عناصر لعرضها.", readOnly: "وضع القراءة فقط", policy: "تُطبّق سياسة الجهاز وقائمة المسارات المسموح بها على كل طلب.", noDevice: "لا توجد أجهزة مسجلة بعد.", parent: "المجلد الأعلى", online: "متصل", offline: "غير متصل", truncated: "تم اقتطاع المحتوى عند حد القراءة الآمن البالغ 64 كيلوبايت.", simulated: "وضع التنفيذ", errors: "تعذر تنفيذ العملية. تحقق من اتصال الجهاز والمسار المسموح به.", links: "رابط رمزي (غير قابل للتصفح هنا)", open: "فتح", runSearch: "بحث", clear: "مسح", emptyPath: "أدخل مساراً مسموحاً به مثل /srv/work", noMatches: "لا توجد نتائج مطابقة.", status: "حالة الجهاز", retry: "إعادة المحاولة"
   } : {
-    title: "File Manager", description: "Browse files on an enrolled device within its permitted paths.", device: "Device", path: "Directory path", browse: "Browse", refresh: "Refresh", search: "Search files", name: "Filename pattern", content: "Text to find inside files (optional)", results: "Search results", files: "Directory contents", preview: "File preview", choose: "Select a file to read its contents", empty: "No entries to display.", readOnly: "Read-only mode", policy: "Every request is enforced by the device policy and allowed-path list.", noDevice: "No enrolled devices yet.", parent: "Parent directory", online: "Online", offline: "Offline", truncated: "Content was truncated at the safe 64 KB read limit.", simulated: "Execution mode", errors: "The operation failed. Check device connectivity and the allowed path.", links: "Symbolic link (not browsable here)", open: "Open", runSearch: "Search", clear: "Clear", emptyPath: "Enter an allowed path, for example /srv/work", noMatches: "No matching results.", status: "Device status"
+    title: "File Manager", description: "Browse files on an enrolled device within its permitted paths.", device: "Device", path: "Directory path", browse: "Browse", refresh: "Refresh", search: "Search files", name: "Filename pattern", content: "Text to find inside files (optional)", results: "Search results", files: "Directory contents", preview: "File preview", choose: "Select a file to read its contents", empty: "No entries to display.", readOnly: "Read-only mode", policy: "Every request is enforced by the device policy and allowed-path list.", noDevice: "No enrolled devices yet.", parent: "Parent directory", online: "Online", offline: "Offline", truncated: "Content was truncated at the safe 64 KB read limit.", simulated: "Execution mode", errors: "The operation failed. Check device connectivity and the allowed path.", links: "Symbolic link (not browsable here)", open: "Open", runSearch: "Search", clear: "Clear", emptyPath: "Enter an allowed path, for example /srv/work", noMatches: "No matching results.", status: "Device status", retry: "Retry"
   };
 
   const writeLabels = ar ? {
@@ -60,6 +62,7 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
   const execute = React.useCallback(async (toolName: string, args: Record<string, string> = {}) => {
     if (!deviceId) return null;
     setBusy(true);
+    setOperationError("");
     try {
       const response = await authFetch(`/v1/devices/${encodeURIComponent(deviceId)}/execute`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -68,13 +71,16 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
       const data = await response.json() as { allowed?: boolean; reason?: string; output?: string; executionMode?: string; truncated?: boolean };
       if (!response.ok || !data.allowed) {
         const reason = data.reason || `HTTP ${response.status}`;
+        setOperationError(reason);
         toast.error(reason);
         return null;
       }
+      setOperationError("");
       if (data.executionMode) setExecutionMode(data.executionMode);
       setTruncated(Boolean(data.truncated) || (data.output ?? "").includes("[truncated at 64000 bytes]"));
       return data.output ?? "";
     } catch {
+      setOperationError(labels.errors);
       toast.error(labels.errors);
       return null;
     } finally { setBusy(false); }
@@ -82,6 +88,7 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
 
   const browse = React.useCallback(async (target = pathDraft.trim()) => {
     if (!target) { toast.error(labels.emptyPath); return; }
+    setRetryAction(() => () => { void browse(target); });
     const output = await execute("files.list", { path: target });
     if (output === null) return;
     const parsed = output.split("\n").flatMap((line) => {
@@ -103,6 +110,7 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
   }, [execute, labels.emptyPath, pathDraft]);
 
   const readFile = React.useCallback(async (filePath: string) => {
+    setRetryAction(() => () => { void readFile(filePath); });
     const output = await execute("files.read", { path: filePath });
     if (output === null) return;
     setSelectedFile(filePath);
@@ -148,6 +156,7 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
 
   const runSearch = async () => {
     if (!path) { toast.error(labels.emptyPath); return; }
+    setRetryAction(() => () => { void runSearch(); });
     const output = await execute("files.search", { path, pattern: searchPattern, query: searchQuery });
     if (output === null) return;
     setSearchResults(output.split("\n").filter((line) => line && line !== "No matching files found."));
@@ -178,6 +187,8 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground"><span role="status" aria-live="polite">{labels.status}: {selectedDevice?.status === "online" ? labels.online : labels.offline}{selectedDevice?.liveTunnelConnected ? " · Live tunnel" : ""}{busy ? " · " + (ar ? "جارٍ التنفيذ…" : "Working…") : ""}</span><Button type="button" variant="outline" size="sm" disabled={busy || !path} onClick={() => void browse(path)}><RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />{labels.refresh}</Button></div>
       </CardContent>
     </Card>
+
+    {operationError && <div role="alert" className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm sm:flex-row sm:items-center sm:justify-between"><p className="min-w-0 break-words">{operationError}</p>{retryAction && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={retryAction} className="min-h-[40px] shrink-0">{labels.retry}</Button>}</div>}
 
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       <Card className="gap-3 py-4 shadow-none">
