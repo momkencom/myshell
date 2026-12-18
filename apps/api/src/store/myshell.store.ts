@@ -1784,6 +1784,12 @@ export class MyShellStore {
       const dev = await this.repo.getDevice(userUid, input.deviceId);
       if (!dev) return { error: "device-not-found" };
     }
+    if (input.appId) {
+      const installations = await this.repo.listAppInstallations(userUid);
+      if (!installations.some((item) => item.appId === input.appId && item.enabled)) {
+        return { error: "app-not-installed" };
+      }
+    }
     const created = await this.repo.createServiceConnection(userUid, input);
     await this.appendAudit(userUid, {
       deviceId: created.deviceId ?? "proxy-hub",
@@ -1822,6 +1828,12 @@ export class MyShellStore {
   ): Promise<{ connection?: ServiceConnectionRecord; error?: string }> {
     const existing = await this.repo.getServiceConnection(userUid, id);
     if (!existing) return { error: "service-not-found" };
+    if (patch.appId) {
+      const installations = await this.repo.listAppInstallations(userUid);
+      if (!installations.some((item) => item.appId === patch.appId && item.enabled)) {
+        return { error: "app-not-installed" };
+      }
+    }
     const nextTransport = patch.transport ?? existing.transport;
     const nextUrl = patch.endpointUrl ?? existing.endpointUrl;
     const urlCheck = validateServiceEndpointUrl(nextUrl, nextTransport);
