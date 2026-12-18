@@ -60,8 +60,8 @@ function isMcpServiceConnection(
 ): boolean {
   if (connection.kind === "mcp") return true;
   try {
-    const pathname = new URL(connection.endpointUrl).pathname.replace(/\\/+$/, "");
-    return /\\/mcp(?:\\/|$)/i.test(pathname);
+    const pathname = new URL(connection.endpointUrl).pathname.replace(/\/+$/, "");
+    return /\/mcp(?:\/|$)/i.test(pathname);
   } catch {
     return false;
   }
