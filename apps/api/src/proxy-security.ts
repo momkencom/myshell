@@ -44,6 +44,9 @@ export function validateServiceEndpointUrl(
   if (!host) {
     return { ok: false, error: "missing-endpoint-host" };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "endpoint-credentials-not-allowed" };
+  }
 
   if (
     host === "169.254.169.254" ||
@@ -65,6 +68,30 @@ export function validateServiceEndpointUrl(
   }
 
   return { ok: true, url: parsed };
+}
+
+
+/** Resolves a service-relative path without allowing it to replace the configured origin. */
+export function resolveServiceTargetUrl(
+  base: URL,
+  rawPath?: string,
+): { ok: true; url: URL } | { ok: false; error: string } {
+  const path = rawPath?.trim();
+  if (!path) return { ok: true, url: new URL(base.toString()) };
+  if (/[\u0000-\u001f\u007f\\]/.test(path)) {
+    return { ok: false, error: "invalid-service-path" };
+  }
+
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  try {
+    const target = new URL(cleanPath, `${base.origin}${base.pathname}`);
+    if (target.origin !== base.origin || target.username || target.password) {
+      return { ok: false, error: "cross-origin-service-path-blocked" };
+    }
+    return { ok: true, url: target };
+  } catch {
+    return { ok: false, error: "invalid-service-path" };
+  }
 }
 
 export function buildAuthHeadersForService(
