@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { AppInstallationRecord, AppManifestRecord } from "@myshell/contracts";
-import { Activity, ArrowUpRight, Boxes, Check, Cloud, Github, GitBranch, MessageSquare, Network, Package, Search, Store, Unplug } from "lucide-react";
+import { Activity, ArrowUpRight, Boxes, Check, Cloud, Code2, GitBranch, MessageSquare, Network, Package, Search, Store, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 type MarketplaceApp = AppManifestRecord & { installed: boolean };
 
 const APP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  github: Github,
+  github: Code2,
   coolify: Cloud,
   docker: Boxes,
   gitlab: GitBranch,
