@@ -1781,6 +1781,21 @@ export class MyShellStore {
       headers["Content-Type"] = "application/json";
       bodyString = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
     }
+    if (conn.kind === "mcp" && bodyString) {
+      let rpcRequest: { method?: unknown; params?: { name?: unknown } } | undefined;
+      try {
+        const parsed = JSON.parse(bodyString) as unknown;
+        if (parsed && typeof parsed === "object") rpcRequest = parsed as typeof rpcRequest;
+      } catch {
+        // Non-JSON payloads are handled by the upstream MCP endpoint.
+      }
+      if (rpcRequest?.method === "tools/call") {
+        const toolName = rpcRequest.params?.name;
+        if (typeof toolName !== "string" || !conn.allowedTools.includes(toolName)) {
+          return { allowed: false, reason: "mcp-tool-not-allowed", redactedCount: 0 };
+        }
+      }
+    }
 
     if (conn.transport === "device-tunnel") {
       if (!conn.deviceId) {

@@ -67,7 +67,7 @@ const SERVICE_KINDS: ServiceConnectionKind[] = [
 const AUTH_TYPES: ServiceAuthType[] = ["none", "bearer", "api-key", "basic"];
 
 export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const [connections, setConnections] = React.useState<ServiceConnectionRecord[]>([]);
   const [secrets, setSecrets] = React.useState<SecretVaultRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -87,6 +87,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const [vaultSecretId, setVaultSecretId] = React.useState<string>("none");
   const [tokenInput, setTokenInput] = React.useState("");
   const [aiEnabled, setAiEnabled] = React.useState(true);
+  const [allowedToolsText, setAllowedToolsText] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [saving, setSaving] = React.useState(false);
 
@@ -161,6 +162,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setVaultSecretId("none");
     setTokenInput("");
     setAiEnabled(true);
+    setAllowedToolsText("");
     setDescription("");
     setModalOpen(true);
   };
@@ -177,6 +179,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setVaultSecretId(conn.vaultSecretId ?? "none");
     setTokenInput("");
     setAiEnabled(conn.aiEnabled);
+    setAllowedToolsText((conn.allowedTools ?? []).join("\n"));
     setDescription(conn.description ?? "");
     setModalOpen(true);
   };
@@ -216,6 +219,14 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
         payload.vaultSecretId = null;
       }
       if (tokenInput.trim()) payload.token = tokenInput.trim();
+      if (kind === "mcp") {
+        const names = allowedToolsText.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
+        if (names.length > 200 || names.some((value) => !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(value))) {
+          toast.error(locale === "ar" ? "تحقق من أسماء الأدوات (حتى 200 أداة)." : "Check tool names (up to 200 tools).");
+          return;
+        }
+        payload.allowedTools = [...new Set(names)];
+      }
       if (description.trim()) payload.description = description.trim();
 
       const res = await authFetch(
@@ -281,8 +292,8 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     setInvokeTarget(conn);
     setInvokeMethod(conn.kind === "mcp" ? "POST" : "GET");
     setInvokePath("");
-    setInvokeMcpTool(conn.kind === "mcp" ? "tools/list" : "");
-    setInvokeBody("");
+    setInvokeMcpTool("");
+    setInvokeBody(conn.kind === "mcp" ? JSON.stringify({ jsonrpc: "2.0", id: "myshell-discovery", method: "tools/list" }, null, 2) : "");
     setInvokeOutput(null);
   };
 
@@ -696,6 +707,29 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {kind === "mcp" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="svc-allowed-tools" className="text-xs font-medium">
+                  {locale === "ar" ? "الأدوات المسموح بها" : "Allowed MCP tools"}
+                </Label>
+                <textarea
+                  id="svc-allowed-tools"
+                  dir="ltr"
+                  rows={4}
+                  value={allowedToolsText}
+                  onChange={(e) => setAllowedToolsText(e.target.value)}
+                  placeholder={locale === "ar" ? "read_resource\nget_status" : "read_resource\nget_status"}
+                  className="min-h-[104px] w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+                  aria-describedby="svc-allowed-tools-help"
+                />
+                <p id="svc-allowed-tools-help" className="text-xs text-muted-foreground">
+                  {locale === "ar"
+                    ? "أدخل اسم كل أداة في سطر مستقل. اترك الحقل فارغًا لمنع جميع استدعاءات الأدوات حتى تكتشفها وتسمح بها صراحةً."
+                    : "Enter one tool name per line. Leave empty to deny all tool calls until tools are discovered and explicitly allowed."}
+                </p>
               </div>
             )}
 
