@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { AppInstallationRecord, AppManifestRecord } from "@myshell/contracts";
-import { ArrowUpRight, Boxes, Check, Cloud, Github, GitBranch, MessageSquare, Network, Package, Search, Store, Unplug } from "lucide-react";
+import { Activity, ArrowUpRight, Boxes, Check, Cloud, Github, GitBranch, MessageSquare, Network, Package, Search, Store, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,7 @@ export function AppsMarketplaceSection() {
   const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
   const [connectionDetails, setConnectionDetails] = React.useState<Record<string, Array<{ id: string; name: string; kind: string; status: string; endpointUrl: string }>>>({});
   const [expandedAppId, setExpandedAppId] = React.useState<string | null>(null);
+  const [testingConnectionId, setTestingConnectionId] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -98,6 +99,21 @@ export function AppsMarketplaceSection() {
     }
   };
 
+  const testConnection = async (connection: { id: string; name: string }) => {
+    setTestingConnectionId(connection.id);
+    try {
+      const response = await authFetch(`/v1/services/${encodeURIComponent(connection.id)}/test`, { method: "POST" });
+      const result = await response.json() as { ok?: boolean; message?: string };
+      if (!response.ok) throw new Error(result.message ?? "connection-test-failed");
+      if (result.ok) toast.success(`${connection.name}: ${result.message ?? (isAr ? "الاتصال يعمل." : "Connection is healthy.")}`);
+      else toast.error(`${connection.name}: ${result.message ?? (isAr ? "فشل اختبار الاتصال." : "Connection test failed.")}`);
+      await load();
+    } catch {
+      toast.error(isAr ? "تعذر اختبار الاتصال." : "Unable to test the connection.");
+    } finally {
+      setTestingConnectionId(null);
+    }
+  };
   const installedCount = apps.filter((app) => installedIds.has(app.id)).length;
 
   return (
@@ -194,12 +210,20 @@ export function AppsMarketplaceSection() {
                           {(connectionDetails[app.id] ?? []).length === 0 ? (
                             <p className="text-xs text-muted-foreground">{isAr ? "لا توجد اتصالات بعد. أضف اتصالاً من مركز الخدمات." : "No connections yet. Add one from the Services Hub."}</p>
                           ) : (connectionDetails[app.id] ?? []).map((connection) => (
-                            <div key={connection.id} className="flex min-w-0 items-center justify-between gap-2 text-xs">
-                              <div className="min-w-0">
+                            <div key={connection.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0 flex-1">
                                 <p className="truncate font-medium">{connection.name}</p>
-                                <p className="truncate text-muted-foreground">{connection.kind}</p>
+                                <p className="truncate text-muted-foreground">{connection.kind} · {connection.status}</p>
                               </div>
-                              <span className="shrink-0 rounded-md border px-2 py-1">{connection.status}</span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Button type="button" size="sm" variant="ghost" disabled={testingConnectionId === connection.id} onClick={() => void testConnection(connection)}>
+                                  <Activity className="me-1 size-3.5" />
+                                  {testingConnectionId === connection.id ? (isAr ? "اختبار..." : "Testing...") : (isAr ? "اختبار" : "Test")}
+                                </Button>
+                                <Button type="button" size="sm" variant="outline" onClick={() => { window.location.href = `/services?appId=${encodeURIComponent(app.id)}&edit=${encodeURIComponent(connection.id)}`; }}>
+                                  {isAr ? "تعديل" : "Edit"}
+                                </Button>
+                              </div>
                             </div>
                           ))}
                           <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => { window.location.href = `/services?appId=${encodeURIComponent(app.id)}`; }}>
