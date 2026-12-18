@@ -215,6 +215,18 @@ export const envVariables = sqliteTable("env_variables", {
   index("idx_env_variables_key").on(table.userUid, table.key),
 ]);
 
+export const appInstallations = sqliteTable("app_installations", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  appId: text("app_id").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  installedAt: text("installed_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_app_installations_user_uid").on(table.userUid),
+  index("idx_app_installations_user_app").on(table.userUid, table.appId),
+]);
+
 export const serviceConnections = sqliteTable("service_connections", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
