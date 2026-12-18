@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { executeAgentOperation } from "@myshell/agent";
 import type {
+  AppInstallationRecord,
+  AppManifestRecord,
   ApprovalExecutionPayload,
   ApprovalRequestRecord,
   AuditEventRecord,
@@ -27,6 +29,7 @@ import type {
   ServiceTransport,
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
+import { APP_MARKETPLACE, getAppManifest } from "../services/apps-marketplace.catalog.js";
 import { RelayCoordinator } from "@myshell/relay";
 import { evaluateDevicePolicy, redactSensitiveOutput, type PolicyDecision } from "@myshell/security";
 import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
@@ -1675,6 +1678,66 @@ export class MyShellStore {
       conflicts: plan.conflicts,
       variables: await this.repo.listEnvVariables(userUid),
     };
+  }
+
+  // --- Apps Marketplace ---
+
+  async listMarketplaceApps(userUid: string): Promise<Array<AppManifestRecord & { installed: boolean }>> {
+    const installations = await this.repo.listAppInstallations(userUid);
+    const installedIds = new Set(installations.filter((item) => item.enabled).map((item) => item.appId));
+    return APP_MARKETPLACE.map((app) => ({ ...app, installed: installedIds.has(app.id) }));
+  }
+
+  async listInstalledApps(userUid: string): Promise<{
+    installations: AppInstallationRecord[];
+    apps: AppManifestRecord[];
+  }> {
+    const installations = await this.repo.listAppInstallations(userUid);
+    const apps = installations
+      .map((installation) => getAppManifest(installation.appId))
+      .filter((app): app is AppManifestRecord => Boolean(app));
+    return { installations, apps };
+  }
+
+  async installMarketplaceApp(userUid: string, appId: string): Promise<{
+    installation?: AppInstallationRecord;
+    error?: string;
+  }> {
+    const manifest = getAppManifest(appId);
+    if (!manifest) return { error: "app-not-found" };
+    const installation = await this.repo.installApp(userUid, appId);
+    await this.appendAudit(userUid, {
+      deviceId: "apps-marketplace",
+      deviceName: manifest.name,
+      toolGroup: "apps",
+      action: "app.install",
+      risk: "write",
+      decision: "permitted",
+      reason: `appId=${appId}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return { installation };
+  }
+
+  async uninstallMarketplaceApp(userUid: string, appId: string): Promise<boolean> {
+    const manifest = getAppManifest(appId);
+    if (!manifest) return false;
+    const deleted = await this.repo.uninstallApp(userUid, appId);
+    if (deleted) {
+      await this.appendAudit(userUid, {
+        deviceId: "apps-marketplace",
+        deviceName: manifest.name,
+        toolGroup: "apps",
+        action: "app.uninstall",
+        risk: "write",
+        decision: "permitted",
+        reason: `appId=${appId}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return deleted;
   }
 
   // --- Proxy Connection Hub (API & MCP Services) ---
