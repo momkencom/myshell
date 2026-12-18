@@ -216,6 +216,7 @@ export function DockerSection({
               type="button"
               variant="outline"
               disabled={loading || !selectedDeviceId}
+              aria-busy={loading}
               onClick={() => void loadContainers()}
               className="min-h-[42px] whitespace-nowrap"
             >

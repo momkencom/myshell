@@ -197,7 +197,7 @@ export function NginxSection({
             <span dir="ltr" className="font-mono text-xs text-muted-foreground px-2">
               {executionMode}
             </span>
-            <Button type="button" variant="outline" disabled={busy} onClick={() => void loadAll()} className="min-h-[42px] whitespace-nowrap">
+            <Button type="button" variant="outline" disabled={busy} aria-busy={busy} onClick={() => void loadAll()} className="min-h-[42px] whitespace-nowrap">
               <RefreshCw className={`size-4 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
               <span>{t.nginxPage.checkStatus}</span>
             </Button>
