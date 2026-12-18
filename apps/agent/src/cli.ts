@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import type { CorrelationEnvelope, DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
 import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
@@ -12,6 +12,47 @@ interface SavedCredentials {
   serverUrl: string;
   deviceId: string;
   agentToken: string;
+}
+
+async function readSecret(prompt: string): Promise<string> {
+  const input = process.stdin;
+  if (!input.isTTY || typeof input.setRawMode !== "function") {
+    throw new Error("secure-token-input-requires-interactive-terminal");
+  }
+
+  process.stdout.write(prompt);
+  return new Promise((resolve, reject) => {
+    let value = "";
+    let settled = false;
+    const cleanup = () => {
+      input.off("data", onData);
+      input.setRawMode(false);
+      input.pause();
+      process.stdout.write("\n");
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onData = (chunk: Buffer | string) => {
+      for (const char of chunk.toString("utf8")) {
+        if (char === "\u0003") return finish(new Error("token-input-cancelled"));
+        if (char === "\u0004") return finish(new Error("token-input-ended"));
+        if (char === "\r" || char === "\n") return finish();
+        if (char === "\u007f" || char === "\b") {
+          value = value.slice(0, -1);
+          continue;
+        }
+        if (char >= " " && char !== "\u007f") value += char;
+      }
+    };
+    input.setRawMode(true);
+    input.resume();
+    input.on("data", onData);
+  });
 }
 
 function getArg(shortFlag: string, longFlag: string): string | undefined {
@@ -95,9 +136,11 @@ async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePo
   return mergeDevicePolicies(local, cloudPolicy);
 }
 
+const AGENT_VERSION = "0.4.2";
+
 function printHelp(): void {
   console.log(`
-MyShell Connector Agent (Node.js / Multi-Platform)
+MyShell Connector Agent v${AGENT_VERSION} (Node.js / Multi-Platform)
 Connects client devices to the MyShell platform via an outbound TLS WebSocket tunnel.
 
 Usage:
@@ -106,23 +149,35 @@ Usage:
 
 Options:
   -c, --code <CODE>      Pairing code generated from the MyShell dashboard (e.g. MSH-6667-MJ3QZ8Z2BQ)
-  -s, --server <URL>     MyShell platform server URL (defaults to current origin or http://127.0.0.1:3000)
+  -s, --server <URL>     MyShell platform server URL (defaults to MYSHELL_SERVER or http://127.0.0.1:3000)
   -n, --name <NAME>      Custom friendly display name for this device (defaults to system hostname)
-  --status               Show existing enrollment credentials and connection details
+  --status               Show enrollment, local policy, and config details
   --replace-token        Securely prompt for a rotated token and save it locally
-  --reset                Remove saved credentials from ~/.myshell/agent.json to allow re-pairing
+  --reset                Remove saved credentials from the agent config directory
+  -v, --version          Print agent version
   -h, --help             Show this help message
 
+Environment Variables:
+  MYSHELL_CONFIG_DIR     Agent configuration directory (defaults to ~/.myshell)
+  MYSHELL_SERVER         Control plane URL
+  MYSHELL_CODE           One-time pairing code
+  MYSHELL_NAME           Friendly device label
+
 Security Guarantee:
-  - Outbound-only TLS connection (no listening ports opened on your client device)
-  - Local device-side policy ceiling enforced from ~/.myshell/policy.json
+  - Outbound-only TLS WebSocket connection (no listening ports opened on your client device)
+  - Local device-side policy ceiling enforced from policy.json
   - Sensitive tokens and environment credentials automatically redacted before relay
 `);
 }
 
 async function main(): Promise<void> {
-  const configDir = path.join(os.homedir(), ".myshell");
+  const configDir = process.env.MYSHELL_CONFIG_DIR?.trim() || path.join(os.homedir(), ".myshell");
   const credFile = path.join(configDir, "agent.json");
+
+  if (hasFlag("-v", "--version")) {
+    console.log(AGENT_VERSION);
+    return;
+  }
 
   if (hasFlag("-h", "--help")) {
     printHelp();
@@ -151,40 +206,47 @@ async function main(): Promise<void> {
       console.error("[myshell-agent] No existing enrollment found. Enroll this device first.");
       process.exit(1);
     }
-    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    const token = (await readSecret("Paste the new MyShell agent credential (input hidden): ")).trim();
+    if (!/^msh_dev_[A-Za-z0-9_-]{32,}$/.test(token)) {
+      throw new Error("invalid-agent-credential-format");
+    }
+    const nextCredentials = { ...creds, agentToken: token };
+    const temporaryFile = `${credFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    let temporaryHandle: Awaited<ReturnType<typeof fs.open>> | undefined;
     try {
-      const token = (await prompt.question("Paste the new MyShell agent credential: ")).trim();
-      if (!/^msh_dev_[A-Za-z0-9_-]{32,}$/.test(token)) {
-        throw new Error("invalid-agent-credential-format");
-      }
-      const nextCredentials = { ...creds, agentToken: token };
-      const temporaryFile = credFile + ".tmp";
-      await fs.writeFile(temporaryFile, JSON.stringify(nextCredentials, null, 2), { mode: 0o600 });
-      await fs.chmod(temporaryFile, 0o600);
+      temporaryHandle = await fs.open(temporaryFile, "wx", 0o600);
+      await temporaryHandle.writeFile(JSON.stringify(nextCredentials, null, 2), "utf8");
+      await temporaryHandle.sync();
+      await temporaryHandle.close();
+      temporaryHandle = undefined;
       await fs.rename(temporaryFile, credFile);
       await fs.chmod(credFile, 0o600);
-      console.log("[myshell-agent] Updated credential securely in " + credFile + ". Restart the agent service to reconnect.");
     } finally {
-      prompt.close();
+      await temporaryHandle?.close().catch(() => undefined);
+      await fs.unlink(temporaryFile).catch(() => undefined);
     }
+    console.log("[myshell-agent] Updated credential securely in " + credFile + ". Restart the agent service to reconnect.");
     return;
   }
 
   if (hasFlag("--status", "--status")) {
+    const policy = await ensureLocalPolicyFile(configDir);
     if (!creds) {
       console.log("[myshell-agent] Status: Unpaired. Run with --code <CODE> to enroll this device.");
     } else {
+      console.log("[myshell-agent] Status: Enrolled");
       console.log(`[myshell-agent] Device ID: ${creds.deviceId}`);
       console.log(`[myshell-agent] Server: ${creds.serverUrl}`);
-      console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
-      console.log(`[myshell-agent] Config dir: ${configDir}`);
     }
+    console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
+    console.log(`[myshell-agent] Config dir: ${configDir}`);
+    console.log(`[myshell-agent] Local policy: mode=${policy.mode}, shellEnabled=${String(policy.shellEnabled)}`);
     return;
   }
 
-  const argCode = getArg("-c", "--code");
+  const argCode = getArg("-c", "--code") ?? process.env.MYSHELL_CODE;
   const argServer = getArg("-s", "--server");
-  const argName = getArg("-n", "--name");
+  const argName = getArg("-n", "--name") ?? process.env.MYSHELL_NAME;
 
   if (argCode) {
     const rawServer = argServer ?? creds?.serverUrl ?? process.env.MYSHELL_SERVER ?? "http://127.0.0.1:3000";
