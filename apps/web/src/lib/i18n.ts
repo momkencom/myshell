@@ -323,7 +323,7 @@ export const dictionaries = {
       policyModeLabel: "وضع السياسة",
     },
     filters: {
-      searchPlaceholder: "ابحث باسم الجهاز أو المضيف أو المنطقة...",
+      searchPlaceholder: "ابحث باسم الجهاز أو المضيف أو المنطقة أو إصدار الوكيل...",
       auditSearchPlaceholder: "ابحث في السجل بالجهاز أو الأداة أو المسار أو المنفّذ...",
       all: "الكل",
       online: "متصل",
@@ -948,7 +948,7 @@ export const dictionaries = {
       policyModeLabel: "Policy Mode",
     },
     filters: {
-      searchPlaceholder: "Search device name, hostname, or region...",
+      searchPlaceholder: "Search device name, hostname, region, or agent version...",
       auditSearchPlaceholder: "Search audit log by device, tool, path, or client...",
       all: "All",
       online: "Online",
