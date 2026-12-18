@@ -50,7 +50,6 @@ import { AdminUsersSection } from "./admin-users-section";
 import { AuditSection } from "./audit-section";
 import { DeviceDetailSection } from "./device-detail-section";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
-import { DevicesSection } from "./devices-section";
 import { DockerSection } from "./docker-section";
 import { EnvSection } from "./env-section";
 import { McpSection } from "./mcp-section";
@@ -62,7 +61,7 @@ import { ProcessesSection } from "./processes-section";
 import { ServicesHubSection } from "./services-hub-section";
 import { SystemctlSection } from "./systemctl-section";
 import { VaultSection } from "./vault-section";
-
+import { DevicesOverviewSection } from "./devices-overview-section";
 export type NavTab =
   | "overview"
   | "devices"
@@ -79,7 +78,7 @@ export type NavTab =
   | "users";
 
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
-  overview: "/",
+  overview: "/console",
   devices: "/devices",
   services: "/services",
   docker: "/docker",
@@ -147,6 +146,8 @@ export function MyShellDashboard() {
   const [error, setError] = React.useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
+  const [selectedDeviceRecord, setSelectedDeviceRecord] = React.useState<DeviceRecord | null>(null);
+  const deviceDetailRequest = React.useRef(0);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [pairingOpen, setPairingOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
@@ -263,9 +264,10 @@ export function MyShellDashboard() {
   };
 
   const selectedDevice = React.useMemo<DeviceRecord | null>(() => {
-    if (!overview || !selectedDeviceId) return null;
-    return overview.devices.find((d) => d.id === selectedDeviceId) ?? null;
-  }, [overview, selectedDeviceId]);
+    if (!selectedDeviceId) return null;
+    if (selectedDeviceRecord?.id === selectedDeviceId) return selectedDeviceRecord;
+    return overview?.devices.find((d) => d.id === selectedDeviceId) ?? null;
+  }, [overview, selectedDeviceId, selectedDeviceRecord]);
 
   const detailDevice = React.useMemo<DeviceRecord | null>(() => {
     if (!overview || !deviceDetailId) return null;
@@ -274,7 +276,18 @@ export function MyShellDashboard() {
 
   const handleSelectDevice = (device: DeviceRecord) => {
     setSelectedDeviceId(device.id);
+    setSelectedDeviceRecord(device);
     setInspectorOpen(true);
+    try {
+      const response = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}`, { cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to load device details");
+      const data = (await response.json()) as { device: DeviceRecord };
+      if (requestId === deviceDetailRequest.current && data.device?.id === device.id) {
+        setSelectedDeviceRecord(data.device);
+      }
+    } catch {
+      // Keep the authenticated overview record available when a detail refresh fails.
+    }
   };
 
   const navGroups: Array<{
@@ -355,7 +368,7 @@ export function MyShellDashboard() {
   const activeSectionMeta = sectionMeta[activeTab];
 
   React.useEffect(() => {
-    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/");
+    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/console");
   }, [activeTab, authLoading, router, user?.isAdmin]);
 
   const renderSidebarNavContent = (closeDrawer?: () => void) => (
@@ -667,7 +680,7 @@ export function MyShellDashboard() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col xl:flex-row">
       {/* Desktop Sidebar (256px logical-start) */}
       <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
         <div className="flex h-14 items-center gap-2.5 px-5 border-b shrink-0">
@@ -803,7 +816,7 @@ export function MyShellDashboard() {
         </header>
 
         {/* Desktop Top Header */}
-        <header className="hidden lg:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
+        <header className="hidden xl:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
             <span aria-hidden="true">/</span>
@@ -899,7 +912,7 @@ export function MyShellDashboard() {
                   />
                 )}
                 {activeTab === "devices" && (
-                  <DevicesSection
+                  <DevicesOverviewSection
                     devices={overview.devices}
                     onSelectDevice={handleSelectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
@@ -976,7 +989,7 @@ export function MyShellDashboard() {
       {/* Mobile Bottom Thumb-Zone Tab Bar (64px) — stays under 15% sticky budget */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md xl:hidden"
       >
         <div className="grid h-full grid-cols-4 items-center">
           {mobileBottomNavItems.map((item) => {
