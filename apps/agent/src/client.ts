@@ -156,6 +156,7 @@ export class AgentWebSocketClient {
   private connectTimer: NodeJS.Timeout | undefined;
   private stopped = true;
   private connecting = false;
+  private connectionGeneration = 0;
   private reconnectAttempt = 0;
   private activeExecutions = 0;
 
@@ -181,6 +182,7 @@ export class AgentWebSocketClient {
 
   stop(): void {
     this.stopped = true;
+    this.connectionGeneration += 1;
     this.clearTimers();
     const socket = this.socket;
     this.socket = undefined;
@@ -202,15 +204,13 @@ export class AgentWebSocketClient {
 
   private async connect(): Promise<void> {
     if (this.stopped || this.connecting) return;
+    const generation = this.connectionGeneration;
     this.connecting = true;
     this.options.onState?.("connecting");
 
     try {
       const token = await this.readCredential();
-      if (this.stopped) {
-        this.connecting = false;
-        return;
-      }
+      if (this.stopped || generation !== this.connectionGeneration) return;
       if (!token || !token.startsWith("msh_dev_")) {
         throw new Error("agent-credential-unavailable");
       }
@@ -255,6 +255,7 @@ export class AgentWebSocketClient {
         // The close event owns reconnect scheduling.
       });
     } catch {
+      if (this.stopped || generation !== this.connectionGeneration) return;
       this.connecting = false;
       this.scheduleReconnect();
     }
