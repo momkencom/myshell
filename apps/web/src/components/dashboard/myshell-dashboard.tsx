@@ -197,8 +197,7 @@ export function MyShellDashboard() {
         setOverview(data);
         setError(false);
       } catch {
-        if (!silent) setError(true);
-      } finally {
+        if (!silent) setError(true);      } finally {
         setLoading(false);
         if (!silent) setRefreshing(false);
       }
@@ -284,7 +283,8 @@ export function MyShellDashboard() {
     return overview.devices.find((d) => d.id === deviceDetailId) ?? null;
   }, [overview, deviceDetailId]);
 
-  const handleSelectDevice = (device: DeviceRecord) => {
+  const handleSelectDevice = async (device: DeviceRecord) => {
+    const requestId = ++deviceDetailRequest.current;
     setSelectedDeviceId(device.id);
     setSelectedDeviceRecord(device);
     setInspectorOpen(true);
@@ -397,8 +397,7 @@ export function MyShellDashboard() {
             <div className="px-3 pb-0.5 text-[11px] font-medium text-muted-foreground">
               {group.groupLabel}
             </div>
-            {group.items.map((item) => {
-              const Icon = item.icon;
+            {group.items.map((item) => {              const Icon = item.icon;
               const active =
                 activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
               const badgeCount =
@@ -597,8 +596,7 @@ export function MyShellDashboard() {
                         <div className="min-w-0 space-y-0.5" dir="ltr">
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-semibold truncate">{account.displayName}</span>
-                            <span className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
-                              {account.role === "admin" ? t.auth.demoRoleAdmin : t.auth.demoRoleMember}
+                            <span className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">                              {account.role === "admin" ? t.auth.demoRoleAdmin : t.auth.demoRoleMember}
                             </span>
                           </div>
                           <div className="font-mono text-[11px] text-muted-foreground truncate">
@@ -797,8 +795,7 @@ export function MyShellDashboard() {
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
+            <button              type="button"
               onClick={() => setAutoSync((prev) => !prev)}
               aria-label={t.autoSync.toggleSyncAria}
               aria-pressed={autoSync}
@@ -997,8 +994,7 @@ export function MyShellDashboard() {
                 )}
                 {activeTab === "mcp" && (
                   <McpSection
-                    toolGroups={overview.mcpToolGroups}
-                    tokens={overview.mcpTokens}
+                    toolGroups={overview.mcpToolGroups}                    tokens={overview.mcpTokens}
                     devices={overview.devices}
                     onUpdated={fetchOverview}
                   />
