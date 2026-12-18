@@ -65,6 +65,38 @@ export function validateResolvedAddresses(addresses: readonly ResolvedAddress[])
   return addresses.length > 0 && addresses.every((item) => isPublicAddress(item.address));
 }
 
+const DIRECT_HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const BLOCKED_REQUEST_HEADERS = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+  "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length",
+  "cookie", "cookie2", "expect",
+]);
+const MAX_DIRECT_REQUEST_BODY_BYTES = 256 * 1024;
+
+/** Validates the narrow request surface supported by the cloud-side service proxy. */
+export function validateDirectRequestInput(input: Pick<DirectServiceRequest, "method" | "headers" | "body">): string | null {
+  const method = input.method.toUpperCase();
+  if (!DIRECT_HTTP_METHODS.has(method)) return "unsupported-upstream-method";
+  if (input.body !== undefined && Buffer.byteLength(input.body, "utf8") > MAX_DIRECT_REQUEST_BODY_BYTES) {
+    return "upstream-request-body-too-large";
+  }
+  if ((method === "GET" || method === "HEAD") && input.body !== undefined) {
+    return "upstream-method-body-not-allowed";
+  }
+  for (const [rawName, value] of Object.entries(input.headers)) {
+    const name = rawName.toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(rawName) || BLOCKED_REQUEST_HEADERS.has(name)) {
+      return "unsafe-upstream-request-header";
+    }
+    if (/\r|\n|\u0000/.test(value)) return "unsafe-upstream-request-header";
+    if (name !== "authorization" && name !== "content-type" &&
+        (!name.startsWith("x-") || name.startsWith("x-forwarded-") || name === "x-real-ip")) {
+      return "unsupported-upstream-request-header";
+    }
+  }
+  return null;
+}
+
 export interface DirectServiceRequest {
   method: string;
   headers: Record<string, string>;
@@ -84,12 +116,14 @@ export async function fetchDirectService(
 ): Promise<{ response: Response; truncated: boolean }> {
   const url = new URL(rawUrl);
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported-url-scheme");
+  const validationError = validateDirectRequestInput(input);
+  if (validationError) throw new Error(validationError);
   input.signal.throwIfAborted();
   const addresses = await new Promise<ResolvedAddress[]>((resolve, reject) => {
     const onAbort = () => reject(input.signal.reason ?? new Error("request-aborted"));
     input.signal.addEventListener("abort", onAbort, { once: true });
     resolveDns(url.hostname, { all: true, verbatim: true })
-      .then(resolve, reject)
+      .then(resolve, () => reject(new Error("upstream-dns-resolution-failed")))
       .finally(() => input.signal.removeEventListener("abort", onAbort));
   });
   if (!validateResolvedAddresses(addresses)) throw new Error("private-host-requires-device-tunnel");
@@ -184,9 +218,9 @@ export async function fetchDirectService(
       incoming.on("end", finish);
       incoming.on("close", () => { if (truncated) finish(); });
       incoming.on("aborted", () => { if (!settled) reject(new Error("upstream-response-aborted")); });
-      incoming.on("error", (error) => { if (!settled && !truncated) reject(error); });
+      incoming.on("error", () => { if (!settled && !truncated) reject(new Error("upstream-response-read-failed")); });
     });
-    request.on("error", (error) => { if (!settled) reject(error); });
+    request.on("error", () => { if (!settled) reject(new Error(input.signal.aborted ? "upstream-request-aborted" : "upstream-request-failed")); });
     request.end(input.body);
   });
 }
