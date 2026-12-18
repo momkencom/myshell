@@ -55,7 +55,7 @@ export function MyShellDashboard() {
   const router = useRouter();
   const activeTab: NavTab = pathname === "/devices" ? "devices" : pathname === "/audit" ? "audit" : pathname === "/mcp" ? "mcp" : pathname === "/accounts" ? "users" : "overview";
   const setActiveTab = React.useCallback((tab: NavTab) => {
-    const routes: Record<NavTab, string> = { overview: "/", devices: "/devices", audit: "/audit", mcp: "/mcp", users: "/accounts" };
+    const routes: Record<NavTab, string> = { overview: "/console", devices: "/devices", audit: "/audit", mcp: "/mcp", users: "/accounts" };
     router.push(routes[tab]);
   }, [router]);
   const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
@@ -194,7 +194,7 @@ export function MyShellDashboard() {
   const activeSectionMeta = sectionMeta[activeTab];
 
   React.useEffect(() => {
-    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/");
+    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/console");
   }, [activeTab, authLoading, router, user?.isAdmin]);
 
   if (authLoading) {
@@ -413,9 +413,9 @@ export function MyShellDashboard() {
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col xl:flex-row">
       {/* Desktop Sidebar (256px logical-start) */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e bg-card">
+      <aside className="hidden xl:flex xl:w-64 xl:shrink-0 xl:flex-col lg:border-e bg-card">
         <div className="flex h-14 items-center gap-2.5 px-5 border-b">
           <Shield className="size-5 shrink-0 text-primary" aria-hidden="true" />
           <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
@@ -532,7 +532,7 @@ export function MyShellDashboard() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Mobile Top App Bar (56px sticky) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/90 px-3 sm:px-4 backdrop-blur-md lg:hidden">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-background/90 px-3 sm:px-4 backdrop-blur-md xl:hidden">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
@@ -576,7 +576,7 @@ export function MyShellDashboard() {
         </header>
 
         {/* Desktop Top Header */}
-        <header className="hidden lg:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
+        <header className="hidden xl:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
             <span aria-hidden="true">/</span>
@@ -693,7 +693,7 @@ export function MyShellDashboard() {
       {/* Mobile Bottom Thumb-Zone Tab Bar (64px) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md xl:hidden"
       >
         <div className={`grid h-full ${user.isAdmin ? "grid-cols-5" : "grid-cols-4"} items-center`}>
           {navItems.map((item) => {
