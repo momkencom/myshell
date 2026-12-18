@@ -167,6 +167,7 @@ export function ProcessesSection({
               type="button"
               variant="outline"
               disabled={busy}
+              aria-busy={busy}
               onClick={() => void runProcessTool("processes.list")}
               className="min-h-[42px] whitespace-nowrap"
             >
@@ -206,7 +207,7 @@ export function ProcessesSection({
                   className="min-h-[42px] font-mono text-xs"
                 />
               </div>
-              <Button type="submit" disabled={busy || !command.trim()} className="w-full min-h-[42px]">
+              <Button type="submit" disabled={busy || !command.trim()} aria-busy={busy} className="w-full min-h-[42px]">
                 <Play className="size-4" aria-hidden="true" />
                 <span>{t.console.startProcessBtn}</span>
               </Button>

@@ -315,7 +315,7 @@ export function EnvSection({ devices, onUpdated }: EnvSectionProps) {
               <span>{t.env.aiNoteBanner}</span>
             </span>
             {syncSummary && (
-              <span dir="ltr" className="font-mono text-xs text-foreground tabular-nums">
+              <span role="status" aria-live="polite" dir="ltr" className="font-mono text-xs text-foreground tabular-nums">
                 {syncSummary}
               </span>
             )}
@@ -331,6 +331,7 @@ export function EnvSection({ devices, onUpdated }: EnvSectionProps) {
             aria-hidden="true"
           />
           <Input
+            aria-label={t.env.searchPlaceholder}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.env.searchPlaceholder}
