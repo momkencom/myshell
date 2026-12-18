@@ -17,9 +17,70 @@ export type PolicyDecision =
   | { allowed: false; reason: "read-only" | "shell-disabled" | "blocked-command" | "path-outside-allowlist" | "approval-required" | "unknown-risk" };
 
 const KNOWN_RISKS = new Set<OperationRisk>(["read", "write", "destructive", "privileged"]);
+
+const MODE_RESTRICTIVENESS: Record<DevicePolicy["mode"], number> = {
+  "read-only": 0,
+  restricted: 1,
+  full: 2,
+};
+
+function normalizePolicyPath(value: string): string {
+  const slashed = value.split(String.fromCharCode(92)).join("/");
+  const normalized = slashed.startsWith("/")
+    ? `/${slashed.slice(1).split("/").filter(Boolean).reduce<string[]>((parts, part) => {
+        if (part === ".") return parts;
+        if (part === "..") { parts.pop(); return parts; }
+        parts.push(part);
+        return parts;
+      }, []).join("/")}`
+    : slashed.split("/").filter(Boolean).reduce<string[]>((parts, part) => {
+        if (part === ".") return parts;
+        if (part === "..") { parts.pop(); return parts; }
+        parts.push(part);
+        return parts;
+      }, []).join("/");
+  return normalized || (slashed.startsWith("/") ? "/" : ".");
+}
+
+function pathContains(parent: string, child: string): boolean {
+  const p = normalizePolicyPath(parent);
+  const c = normalizePolicyPath(child);
+  if (p === "/") return c.startsWith("/");
+  return c === p || c.startsWith(p + "/");
+}
+
+/**
+ * Combines cloud policy with the device-local ceiling. The more restrictive
+ * mode wins, shell must be enabled by both policies, paths are intersected,
+ * and deny/approval lists are unioned.
+ */
+export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): DevicePolicy {
+  const mode =
+    MODE_RESTRICTIVENESS[local.mode] <= MODE_RESTRICTIVENESS[cloud.mode]
+      ? local.mode
+      : cloud.mode;
+  const allowedPaths = [...new Set(
+    local.allowedPaths.flatMap((localPath) =>
+      cloud.allowedPaths.flatMap((cloudPath) => {
+        if (pathContains(localPath, cloudPath)) return [normalizePolicyPath(cloudPath)];
+        if (pathContains(cloudPath, localPath)) return [normalizePolicyPath(localPath)];
+        return [];
+      }),
+    ),
+  )];
+
+  return {
+    mode,
+    shellEnabled: local.shellEnabled && cloud.shellEnabled && mode !== "read-only",
+    allowedPaths,
+    blockedCommands: [...new Set([...local.blockedCommands, ...cloud.blockedCommands].map((v) => v.toLowerCase()))],
+    requireApprovalFor: [...new Set([...local.requireApprovalFor, ...cloud.requireApprovalFor])],
+  };
+}
 function isWithinAllowedPath(candidate: string, allowed: string): boolean {
-  const c = candidate.replace(/\\/g, "/").replace(/\/+$/, "");
-  const a = allowed.replace(/\\/g, "/").replace(/\/+$/, "");
+  const c = normalizePolicyPath(candidate);
+  const a = normalizePolicyPath(allowed);
+  if (a === "/") return c.startsWith("/");
   return c === a || c.startsWith(a + "/");
 }
 
