@@ -173,6 +173,16 @@ export class ServicesController {
     return { connection: res.connection };
   }
 
+  @Post(":id/discover-tools")
+  async discoverMcpTools(@CurrentUid() uid: string, @Param("id") id: string) {
+    const existing = await this.store.getServiceConnection(uid, id);
+    if (!existing) throw new NotFoundException({ error: "service-not-found", id });
+    if (existing.kind !== "mcp") {
+      throw new BadRequestException({ error: "service-is-not-mcp", id });
+    }
+    return this.store.discoverMcpTools(uid, id);
+  }
+
   @Post(":id/test")
   async testService(@CurrentUid() uid: string, @Param("id") id: string) {
     const existing = await this.store.getServiceConnection(uid, id);
