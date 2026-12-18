@@ -228,9 +228,18 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     if (!name.trim() || !endpointUrl.trim()) return;
     setSaving(true);
     try {
+      const appIdByKind: Partial<Record<ServiceConnectionKind, string>> = {
+        coolify: "coolify",
+        docker: "docker",
+        api: "generic-rest",
+        mcp: "generic-mcp",
+      };
       const payload: Record<string, unknown> = {
         name: name.trim(),
         kind,
+        ...(editing?.appId || appIdByKind[kind]
+          ? { appId: editing?.appId ?? appIdByKind[kind] }
+          : {}),
         transport,
         endpointUrl: endpointUrl.trim(),
         authType,
