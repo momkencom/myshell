@@ -40,10 +40,32 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
   const [operationError, setOperationError] = React.useState("");
   const [retryAction, setRetryAction] = React.useState<(() => void) | null>(null);
 
+  const resetDeviceView = React.useCallback(() => {
+    setPath("");
+    setPathDraft("");
+    setEntries([]);
+    setSearchResults([]);
+    setSelectedFile("");
+    setFileContent("");
+    setEditContent("");
+    setEditorOpen(false);
+    setApprovalNotice("");
+    setOperationError("");
+    setRetryAction(null);
+    setTruncated(false);
+    setExecutionMode("unknown");
+    setLastAction("list");
+  }, []);
+
   React.useEffect(() => {
-    if (initialDeviceId) setDeviceId(initialDeviceId);
-    else if (!deviceId && devices[0]?.id) setDeviceId(devices[0].id);
-  }, [initialDeviceId, devices, deviceId]);
+    if (initialDeviceId && initialDeviceId !== deviceId) {
+      resetDeviceView();
+      setDeviceId(initialDeviceId);
+    } else if (!deviceId && devices[0]?.id) {
+      resetDeviceView();
+      setDeviceId(devices[0].id);
+    }
+  }, [initialDeviceId, devices, deviceId, resetDeviceView]);
 
   const selectedDevice = React.useMemo(() => devices.find((d) => d.id === deviceId) ?? null, [devices, deviceId]);
   const canRequestWrites = selectedDevice?.policy.mode !== "read-only";
@@ -180,7 +202,7 @@ export function FilesSection({ devices, initialDeviceId, onOpenPairing }: FilesS
           <span className="text-xs text-muted-foreground">{labels.policy}</span>
         </div>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] sm:items-end">
-          <div className="space-y-1.5"><Label htmlFor="files-device">{labels.device}</Label><Select value={deviceId} onValueChange={(value) => { setDeviceId(value); setEntries([]); setPath(""); setPathDraft(""); setSelectedFile(""); setFileContent(""); }}><SelectTrigger id="files-device" className="min-h-[42px] w-full"><SelectValue /></SelectTrigger><SelectContent>{devices.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent></Select></div>
+          <div className="space-y-1.5"><Label htmlFor="files-device">{labels.device}</Label><Select value={deviceId} disabled={busy} onValueChange={(value) => { resetDeviceView(); setDeviceId(value); }}><SelectTrigger id="files-device" className="min-h-[42px] w-full"><SelectValue /></SelectTrigger><SelectContent>{devices.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-1.5"><Label htmlFor="files-path">{labels.path}</Label><Input id="files-path" dir="ltr" value={pathDraft} onChange={(e) => setPathDraft(e.target.value)} placeholder={labels.emptyPath} className="min-h-[42px] font-mono text-xs" onKeyDown={(e) => { if (e.key === "Enter") void browse(); }} /></div>
           <Button type="button" disabled={busy || !pathDraft.trim()} onClick={() => void browse()} className="min-h-[42px]"><FolderOpen className="size-4" />{labels.browse}</Button>
         </div>
