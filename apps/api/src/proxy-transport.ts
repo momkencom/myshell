@@ -15,7 +15,7 @@ function isBlockedIpv4(address: string): boolean {
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && ((b === 0 && (c === 0 || c === 2)) || b === 168 || (b === 88 && c === 99))) return true;
+  if (a === 192 && ((b === 0 && (c === 0 || c === 2)) || b === 168 || (b === 88 && c === 99) || (b === 175 && c === 48))) return true;
   if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
   if (a === 203 && b === 0 && c === 113) return true;
   return false;
@@ -55,7 +55,8 @@ export function isPublicAddress(address: string): boolean {
   const second16 = Number((value >> 96n) & 0xffffn);
   if (first16 === 0x2002) return false;
   if (first16 === 0x2001 && second16 <= 0x01ff) return false;
-  if (first16 === 0x2001 && second16 === 0x0db8) return false;
+  // RFC 9637 reserves 3fff::/20 for documentation, not public destinations.
+  if ((value >> 108n) === 0x3fff0n) return false;
   return true;
 }
 
