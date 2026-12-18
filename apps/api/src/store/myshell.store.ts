@@ -561,6 +561,7 @@ export class MyShellStore {
       simulatedOutput?: string;
       createJob?: boolean;
       existingJobId?: string;
+      source?: "mcp" | "console" | "internal";
     },
   ): Promise<{
     allowed: boolean;
@@ -573,6 +574,7 @@ export class MyShellStore {
     approvalRequestId?: string;
     jobId?: string;
   }> {
+    const source = input.source ?? "mcp";
     const group = await this.repo.getToolGroup(userUid, input.toolGroup);
     if (group && group.status === "disabled") {
       return {
@@ -642,11 +644,13 @@ export class MyShellStore {
         sessionId?: string;
         fullPage?: boolean;
         approvalGranted?: boolean;
+        source?: "mcp" | "console" | "internal";
         policy: DevicePolicyConfig;
       } = {
         toolName: input.toolName,
         toolGroup: input.toolGroup,
         risk: input.risk,
+        source,
         policy: device.policy,
       };
       if (input.command !== undefined) livePayload.command = input.command;
@@ -663,6 +667,7 @@ export class MyShellStore {
       if (input.sessionId !== undefined) livePayload.sessionId = input.sessionId;
       if (input.fullPage !== undefined) livePayload.fullPage = input.fullPage;
       if (input.approvalGranted !== undefined) livePayload.approvalGranted = input.approvalGranted;
+      livePayload.source = source;
 
       const envelope = this.relay.createEnvelope(device.id, livePayload);
       const liveRes = await this.relay.dispatchToLiveAgent(envelope);
@@ -691,6 +696,7 @@ export class MyShellStore {
           policy: device.policy,
           risk: env.payload.risk,
           toolName: env.payload.toolName,
+          source: env.payload.source ?? source,
         };
         if (env.payload.command !== undefined) execReq.command = env.payload.command;
         if (env.payload.path !== undefined) execReq.path = env.payload.path;
@@ -740,7 +746,7 @@ export class MyShellStore {
     let jobId: string | undefined = input.existingJobId;
 
     if (!exec.allowed && exec.decisionReason === "approval-required") {
-      const executionPayload: ApprovalExecutionPayload = {};
+      const executionPayload: ApprovalExecutionPayload = { source };
       if (input.command !== undefined) executionPayload.command = input.command;
       if (input.path !== undefined) executionPayload.path = input.path;
       if (input.content !== undefined) executionPayload.content = input.content;
@@ -902,6 +908,7 @@ export class MyShellStore {
       risk: spec.risk,
       actor,
       createJob: spec.createJob || Boolean(body.createJob),
+      source: "console",
       simulatedOutput: buildSandboxPreviewOutput(spec.toolName, body, device),
     };
     if (body.command !== undefined && body.command.trim().length > 0) dispatchInput.command = body.command.trim();
@@ -949,6 +956,7 @@ export class MyShellStore {
         actor: job.actor,
         approvalGranted: approval?.status === "approved",
         existingJobId: job.id,
+        source: approval?.payload?.source ?? "internal",
       };
       const cmd = payload?.command ?? approval?.command;
       const pathVal = payload?.path ?? approval?.path;
@@ -1249,6 +1257,7 @@ export class MyShellStore {
           actor: resolved.requestedBy,
           approvalGranted: true,
           createJob: !resolved.jobId,
+          source: payload?.source ?? "internal",
         };
         if (resolved.jobId) dispatchInput.existingJobId = resolved.jobId;
         const cmd = payload?.command ?? resolved.command;

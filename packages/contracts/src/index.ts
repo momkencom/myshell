@@ -81,6 +81,7 @@ export interface McpToolGroupRecord {
 export type ApprovalStatus = "pending" | "approved" | "rejected";
 
 export interface ApprovalExecutionPayload {
+  source?: "mcp" | "console" | "internal";
   command?: string;
   path?: string;
   content?: string;

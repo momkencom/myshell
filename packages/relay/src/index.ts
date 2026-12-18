@@ -30,6 +30,7 @@ export interface LiveAgentCommandPayload {
   sessionId?: string;
   fullPage?: boolean;
   approvalGranted?: boolean;
+  source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;
 }
 

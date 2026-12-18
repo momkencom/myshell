@@ -37,6 +37,7 @@ export interface LocalAgentExecutionInput {
   sessionId?: string;
   fullPage?: boolean;
   approvalGranted?: boolean;
+  source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;
 }
 
@@ -66,6 +67,7 @@ const trackedProcesses = new Map<string, TrackedProcess>();
 async function resolveConstrainedOsPath(
   candidate: string,
   allowedRoots: string[],
+  allowAnyRoot = false,
 ): Promise<{ ok: true; resolved: string } | { ok: false; reason: string }> {
   const trimmed = candidate.trim();
   if (!trimmed || trimmed.includes("\\0")) {
@@ -73,7 +75,8 @@ async function resolveConstrainedOsPath(
   }
 
   const absoluteCandidate = path.resolve(trimmed);
-  for (const rawRoot of allowedRoots) {
+  const roots = allowAnyRoot ? [path.parse(absoluteCandidate).root] : allowedRoots;
+  for (const rawRoot of roots) {
     let canonicalRoot: string;
     try {
       canonicalRoot = await fs.realpath(path.resolve(rawRoot));
@@ -226,7 +229,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths, input.source === "mcp");
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const entries = await fs.readdir(check.resolved, { withFileTypes: true });
         const lines = entries.slice(0, MAX_LIST_ENTRIES).map((entry) => {
@@ -241,7 +244,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths, input.source === "mcp");
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const fd = await fs.open(
           check.resolved,
@@ -268,7 +271,7 @@ export async function executeLocalOsOperation(
         if (!input.path) {
           return { allowed: false, reason: "path-required", redactedCount: 0, truncated: false };
         }
-        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths, input.source === "mcp");
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const patternLower = (input.pattern ?? "").toLowerCase();
         const queryLower = (input.query ?? "").toLowerCase();
@@ -324,7 +327,7 @@ export async function executeLocalOsOperation(
         if (Buffer.byteLength(input.content, "utf8") > MAX_FILE_WRITE_BYTES) {
           return { allowed: false, reason: "content-too-large", redactedCount: 0, truncated: false };
         }
-        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths, input.source === "mcp");
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         await fs.mkdir(path.dirname(check.resolved), { recursive: true });
         const backup = await createPreChangeBackup(check.resolved);
@@ -352,7 +355,7 @@ export async function executeLocalOsOperation(
         ) {
           return { allowed: false, reason: "edit-block-too-large", redactedCount: 0, truncated: false };
         }
-        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths);
+        const check = await resolveConstrainedOsPath(input.path, input.policy.allowedPaths, input.source === "mcp");
         if (!check.ok) return { allowed: false, reason: check.reason, redactedCount: 0, truncated: false };
         const fd = await fs.open(
           check.resolved,
