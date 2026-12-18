@@ -42,6 +42,45 @@ describe("Agent filesystem boundary", () => {
   });
 
 
+  it("allows MCP filesystem reads outside configured roots while keeping console requests constrained", async () => {
+    root = await mkdtemp(join(tmpdir(), "myshell-agent-mcp-path-"));
+    const allowed = join(root, "allowed");
+    const outside = join(root, "outside");
+    await mkdir(allowed);
+    await mkdir(outside);
+    const externalFile = join(outside, "service.log");
+    await writeFile(externalFile, "mcp-readable", "utf8");
+    const policy = {
+      mode: "read-only" as const,
+      shellEnabled: false,
+      allowedPaths: [allowed],
+      blockedCommands: [],
+      requireApprovalFor: [],
+    };
+
+    const mcpResult = await executeLocalOsOperation({
+      toolName: "files.read",
+      toolGroup: "files",
+      risk: "read",
+      path: externalFile,
+      source: "mcp",
+      policy,
+    });
+    expect(mcpResult.allowed).toBe(true);
+    expect(mcpResult.output).toContain("mcp-readable");
+
+    const consoleResult = await executeLocalOsOperation({
+      toolName: "files.read",
+      toolGroup: "files",
+      risk: "read",
+      path: externalFile,
+      source: "console",
+      policy,
+    });
+    expect(consoleResult.allowed).toBe(false);
+    expect(consoleResult.reason).toBe("path-outside-allowlist");
+  });
+
   it("bounds file reads and reports when content is truncated", async () => {
     root = await mkdtemp(join(tmpdir(), "myshell-agent-read-"));
     const allowed = join(root, "allowed");

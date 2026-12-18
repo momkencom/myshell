@@ -1054,6 +1054,7 @@ export class MyShellStore {
         risk: input.risk,
         actor: input.actor ?? "workspace-owner",
         createJob: true,
+        source: "internal",
       };
       if (input.command) dispatchInput.command = input.command;
       if (input.path) dispatchInput.path = input.path;
@@ -1150,6 +1151,7 @@ export class MyShellStore {
       risk: input.risk,
       actor: input.actor ?? "workspace-owner",
       createJob: true,
+        source: "internal",
     };
     if (input.command) dispatchInput.command = input.command;
     if (input.path) dispatchInput.path = input.path;
@@ -1648,6 +1650,7 @@ export class MyShellStore {
           content: JSON.stringify(plan.toPush.map((p) => ({ key: p.key, value: p.value }))),
           approvalGranted: true,
           createJob: true,
+        source: "internal",
         });
         if (pushRes.allowed) {
           pushedCount = plan.toPush.length;
