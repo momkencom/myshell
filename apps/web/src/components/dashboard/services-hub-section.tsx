@@ -228,18 +228,9 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
     if (!name.trim() || !endpointUrl.trim()) return;
     setSaving(true);
     try {
-      const appIdByKind: Partial<Record<ServiceConnectionKind, string>> = {
-        coolify: "coolify",
-        docker: "docker",
-        api: "generic-rest",
-        mcp: "generic-mcp",
-      };
       const payload: Record<string, unknown> = {
         name: name.trim(),
         kind,
-        ...(editing
-          ? (editing.appId ? { appId: editing.appId } : {})
-          : (appIdByKind[kind] ? { appId: appIdByKind[kind] } : {})),
         transport,
         endpointUrl: endpointUrl.trim(),
         authType,
@@ -277,9 +268,7 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
       );
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        const reason = data.error === "app-not-installed"
-          ? t.servicesHub.appNotInstalled
-          : (t.reasons as Record<string, string>)[data.error ?? ""] ?? data.error ?? t.empty.error;
+        const reason = (t.reasons as Record<string, string>)[data.error ?? ""] ?? data.error ?? t.empty.error;
         toast.error(reason);
         return;
       }
@@ -475,16 +464,18 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.servicesHub.searchPlaceholder}
+            aria-label={t.servicesHub.searchPlaceholder}
             className="min-h-[42px] ps-9"
           />
         </div>
 
-        <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
+        <div role="group" aria-label={t.filters.serviceKindFilterLabel} className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1">
           {(["all", ...SERVICE_KINDS] as const).map((k) => (
             <button
               key={k}
               type="button"
               onClick={() => setKindFilter(k)}
+              aria-pressed={kindFilter === k}
               className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 kindFilter === k
                   ? "bg-background text-foreground shadow-xs"
@@ -496,6 +487,10 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
           ))}
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
+        {filtered.length} / {connections.length} {t.filters.matchingResults}
+      </p>
 
       {/* Connections Grid */}
       {loading ? (

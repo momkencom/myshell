@@ -127,7 +127,6 @@ export const dictionaries = {
     },
     servicesHub: {
       addService: "إضافة خدمة / API / MCP",
-      appNotInstalled: "ثبّت التطبيق من سوق التطبيقات أولاً قبل إنشاء اتصال له.",
       editService: "تعديل اتصال الخدمة",
       searchPlaceholder: "ابحث باسم الخدمة أو الرابط أو النوع...",
       empty: "لا توجد خدمات مسجلة بعد. أضف خدمة Coolify أو Docker أو API أو MCP للبدء.",
@@ -342,6 +341,10 @@ export const dictionaries = {
       statusFilterLabel: "تصفية حسب الحالة",
       platformFilterLabel: "تصفية حسب النظام",
       modeFilterLabel: "تصفية حسب السياسة",
+      serviceKindFilterLabel: "تصفية حسب نوع الخدمة",
+      decisionFilterLabel: "تصفية حسب القرار",
+      riskFilterLabel: "تصفية حسب مستوى المخاطر",
+      matchingResults: "نتيجة مطابقة",
     },
     table: {
       device: "الجهاز",
@@ -748,7 +751,6 @@ export const dictionaries = {
     },
     servicesHub: {
       addService: "Register Service / API / MCP",
-      appNotInstalled: "Install this app from the Marketplace before creating a connection.",
       editService: "Edit Service Connection",
       searchPlaceholder: "Search service name, URL, or kind...",
       empty: "No services registered yet. Add Coolify, Docker, Database, REST API, or external MCP to start.",
@@ -963,6 +965,10 @@ export const dictionaries = {
       statusFilterLabel: "Filter by status",
       platformFilterLabel: "Filter by platform",
       modeFilterLabel: "Filter by policy mode",
+      serviceKindFilterLabel: "Filter by service type",
+      decisionFilterLabel: "Filter by decision",
+      riskFilterLabel: "Filter by risk level",
+      matchingResults: "matching results",
     },
     table: {
       device: "Device",
