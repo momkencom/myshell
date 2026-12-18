@@ -29,6 +29,7 @@ export function AppsMarketplaceSection() {
   const [query, setQuery] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
+  const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -40,8 +41,21 @@ export function AppsMarketplaceSection() {
       if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
       const marketplace = await marketplaceRes.json() as { apps?: MarketplaceApp[] };
       const installed = await installedRes.json() as { installations?: AppInstallationRecord[] };
-      setApps(Array.isArray(marketplace.apps) ? marketplace.apps : []);
-      setInstallations(Array.isArray(installed.installations) ? installed.installations : []);
+      const nextApps = Array.isArray(marketplace.apps) ? marketplace.apps : [];
+      const nextInstallations = Array.isArray(installed.installations) ? installed.installations : [];
+      setApps(nextApps);
+      setInstallations(nextInstallations);
+      const connected = await Promise.all(nextInstallations.filter((item) => item.enabled).map(async (item) => {
+        try {
+          const response = await authFetch(`/v1/apps/${encodeURIComponent(item.appId)}/connections`, { cache: "no-store" });
+          if (!response.ok) return [item.appId, 0] as const;
+          const payload = await response.json() as { connections?: unknown[] };
+          return [item.appId, Array.isArray(payload.connections) ? payload.connections.length : 0] as const;
+        } catch {
+          return [item.appId, 0] as const;
+        }
+      }));
+      setConnectionCounts(Object.fromEntries(connected));
     } catch {
       toast.error(isAr ? "تعذر تحميل سوق التطبيقات." : "Unable to load the apps marketplace.");
     } finally {
@@ -141,6 +155,11 @@ export function AppsMarketplaceSection() {
                   <div className="space-y-1">
                     <CardTitle className="text-base">{app.name}</CardTitle>
                     <CardDescription className="min-h-10 text-xs leading-5">{app.description}</CardDescription>
+                    {installed && (
+                      <p className="text-xs text-muted-foreground">
+                        {isAr ? "الحسابات والاتصالات" : "Accounts & connections"}: <strong className="text-foreground tabular-nums">{connectionCounts[app.id] ?? 0}</strong>
+                      </p>
+                    )}
                   </div>
                 </CardHeader>
                 <CardContent className="mt-auto space-y-3">
