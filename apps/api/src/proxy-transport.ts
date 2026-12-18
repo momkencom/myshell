@@ -1,0 +1,191 @@
+import { lookup as resolveDns } from "node:dns/promises";
+import * as http from "node:http";
+import * as https from "node:https";
+import { isIP } from "node:net";
+
+type ResolvedAddress = { address: string; family: number };
+
+function isBlockedIpv4(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return true;
+  }
+  const [a, b, c] = parts;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && ((b === 0 && (c === 0 || c === 2)) || b === 168 || (b === 88 && c === 99))) return true;
+  if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function ipv6ToBigInt(address: string): bigint | undefined {
+  if (address.includes("%")) return undefined;
+  let source = address.toLowerCase();
+  if (source.includes(".")) {
+    const separator = source.lastIndexOf(":");
+    const ipv4 = source.slice(separator + 1);
+    if (separator < 0 || isIP(ipv4) !== 4) return undefined;
+    const octets = ipv4.split(".").map(Number);
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    source = source.slice(0, separator + 1) + high + ":" + low;
+  }
+  const halves = source.split("::");
+  if (halves.length > 2) return undefined;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - left.length - right.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return undefined;
+  const groups = [...left, ...Array(missing).fill("0"), ...right];
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return undefined;
+  return groups.reduce((value, group) => (value << 16n) | BigInt("0x" + group), 0n);
+}
+
+/** Allows only globally routable unicast addresses; malformed and special-use ranges fail closed. */
+export function isPublicAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) return !isBlockedIpv4(address);
+  if (family !== 6) return false;
+  const value = ipv6ToBigInt(address);
+  if (value === undefined || (value >> 125n) !== 1n) return false;
+  const first16 = Number((value >> 112n) & 0xffffn);
+  const second16 = Number((value >> 96n) & 0xffffn);
+  if (first16 === 0x2002) return false;
+  if (first16 === 0x2001 && second16 <= 0x01ff) return false;
+  if (first16 === 0x2001 && second16 === 0x0db8) return false;
+  return true;
+}
+
+/** Rejects the entire DNS answer set if any address is not globally routable. */
+export function validateResolvedAddresses(addresses: readonly ResolvedAddress[]): boolean {
+  return addresses.length > 0 && addresses.every((item) => isPublicAddress(item.address));
+}
+
+export interface DirectServiceRequest {
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+  maxResponseBytes?: number;
+}
+
+/**
+ * Resolves all A/AAAA records, rejects mixed/private answers, then pins the
+ * HTTP socket lookup callback to one validated address. No second DNS lookup
+ * can substitute a private destination between validation and connection.
+ */
+export async function fetchDirectService(
+  rawUrl: string,
+  input: DirectServiceRequest,
+): Promise<{ response: Response; truncated: boolean }> {
+  const url = new URL(rawUrl);
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported-url-scheme");
+  input.signal.throwIfAborted();
+  const addresses = await new Promise<ResolvedAddress[]>((resolve, reject) => {
+    const onAbort = () => reject(input.signal.reason ?? new Error("request-aborted"));
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    resolveDns(url.hostname, { all: true, verbatim: true })
+      .then(resolve, reject)
+      .finally(() => input.signal.removeEventListener("abort", onAbort));
+  });
+  if (!validateResolvedAddresses(addresses)) throw new Error("private-host-requires-device-tunnel");
+  const pinned = addresses[0];
+  const expectedHostname = url.hostname.toLowerCase();
+
+  const pinnedLookup = ((
+    hostname: string,
+    options: { all?: boolean },
+    callback: (
+      error: NodeJS.ErrnoException | null,
+      address: string | Array<{ address: string; family: number }>,
+      family?: number,
+    ) => void,
+  ) => {
+    if (hostname.toLowerCase() !== expectedHostname) {
+      callback(Object.assign(new Error("dns-hostname-mismatch"), { code: "EACCES" }), "", 0);
+      return;
+    }
+    if (options.all) callback(null, [pinned]);
+    else callback(null, pinned.address, pinned.family);
+  }) as NonNullable<http.RequestOptions["lookup"]>;
+
+  const maxBytes = input.maxResponseBytes ?? 64 * 1024;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("invalid-response-size-limit");
+  const headers: Record<string, string> = {
+    ...input.headers,
+    host: url.host,
+    "accept-encoding": "identity",
+  };
+  const requestOptions: http.RequestOptions = {
+    method: input.method,
+    headers,
+    lookup: pinnedLookup,
+    agent: false,
+    signal: input.signal,
+  };
+  const request = url.protocol === "https:"
+    ? https.request(url, { ...requestOptions, ...(isIP(url.hostname) === 0 ? { servername: url.hostname } : {}) })
+    : http.request(url, requestOptions);
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    request.on("response", (incoming) => {
+      const statusCode = incoming.statusCode;
+      if (!statusCode || statusCode < 200 || statusCode > 599) {
+        incoming.destroy();
+        reject(new Error("invalid-upstream-status"));
+        return;
+      }
+      if (incoming.headers.location && [301, 302, 303, 307, 308].includes(statusCode)) {
+        incoming.destroy();
+        reject(new Error("upstream-redirect-blocked"));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let truncated = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) for (const item of value) responseHeaders.append(name, item);
+          else responseHeaders.set(name, value);
+        }
+        const noBody = input.method.toUpperCase() === "HEAD" || [204, 205, 304].includes(statusCode);
+        const body = noBody ? null : Buffer.concat(chunks);
+        resolve({
+          response: new Response(body, {
+            status: statusCode,
+            statusText: incoming.statusMessage ?? "",
+            headers: responseHeaders,
+          }),
+          truncated,
+        });
+      };
+      incoming.on("data", (chunk: Buffer) => {
+        const remaining = maxBytes - totalBytes;
+        if (remaining > 0) {
+          const accepted = chunk.subarray(0, remaining);
+          chunks.push(accepted);
+          totalBytes += accepted.byteLength;
+        }
+        if (chunk.byteLength > remaining) {
+          truncated = true;
+          incoming.destroy();
+          finish();
+        }
+      });
+      incoming.on("end", finish);
+      incoming.on("close", () => { if (truncated) finish(); });
+      incoming.on("aborted", () => { if (!settled) reject(new Error("upstream-response-aborted")); });
+      incoming.on("error", (error) => { if (!settled && !truncated) reject(error); });
+    });
+    request.on("error", (error) => { if (!settled) reject(error); });
+    request.end(input.body);
+  });
+}
