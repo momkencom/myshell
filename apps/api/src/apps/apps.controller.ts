@@ -27,6 +27,15 @@ export class AppsController {
     return this.store.listInstalledApps(uid);
   }
 
+  @Get(":appId/connections")
+  async appConnections(@CurrentUid() uid: string, @Param("appId") appId: string) {
+    const result = await this.store.listAppConnections(uid, appId);
+    if (!result.installed) {
+      throw new NotFoundException({ error: "app-not-installed", appId });
+    }
+    return { appId, connections: result.connections };
+  }
+
   @Post(":appId/install")
   async install(@CurrentUid() uid: string, @Param("appId") appId: string) {
     const result = await this.store.installMarketplaceApp(uid, appId);
