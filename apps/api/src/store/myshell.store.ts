@@ -55,6 +55,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isMcpServiceConnection(
+  connection: Pick<ServiceConnectionRecord, "kind" | "endpointUrl">,
+): boolean {
+  if (connection.kind === "mcp") return true;
+  try {
+    const pathname = new URL(connection.endpointUrl).pathname.replace(/\\/+$/, "");
+    return /\\/mcp(?:\\/|$)/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 function parseMcpToolsListResponse(
   output: string,
 ): { ok: true; tools: DiscoveredMcpTool[] } | { ok: false; reason: string } {
@@ -1771,7 +1783,7 @@ export class MyShellStore {
     if (!conn) {
       return { ok: false, message: "service-not-found", tools: [], allowedTools: [] };
     }
-    if (conn.kind !== "mcp") {
+    if (!isMcpServiceConnection(conn)) {
       return { ok: false, message: "service-is-not-mcp", tools: [], allowedTools: [] };
     }
 
@@ -1861,7 +1873,7 @@ export class MyShellStore {
       return { ok: false, status: "unreachable", message: "service-not-found" };
     }
 
-    if (existing.kind === "mcp") {
+    if (isMcpServiceConnection(existing)) {
       const discovery = await this.discoverMcpTools(userUid, id);
       const status = discovery.ok
         ? "healthy"
@@ -1949,7 +1961,7 @@ export class MyShellStore {
 
     let method = (input.method ?? "GET").toUpperCase();
     let bodyString: string | undefined;
-    if (conn.kind === "mcp" && input.mcpToolName) {
+    if (isMcpServiceConnection(conn) && input.mcpToolName) {
       method = "POST";
       headers["Content-Type"] = "application/json";
       bodyString = JSON.stringify({
@@ -1965,7 +1977,7 @@ export class MyShellStore {
       headers["Content-Type"] = "application/json";
       bodyString = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
     }
-    if (conn.kind === "mcp" && bodyString) {
+    if (isMcpServiceConnection(conn) && bodyString) {
       let rpcRequest: { method?: unknown; params?: { name?: unknown } } | undefined;
       try {
         const parsed = JSON.parse(bodyString) as unknown;
