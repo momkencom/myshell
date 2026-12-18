@@ -153,6 +153,11 @@ export function AppsMarketplaceSection() {
                         {method === "bearer-token" ? "Token" : method === "api-key" ? "API Key" : method.toUpperCase()}
                       </span>
                     ))}
+                    {(app.plannedAuthMethods ?? []).map((method) => (
+                      <span key={method} className="rounded-md border border-dashed px-2 py-0.5 text-[10px] text-muted-foreground">
+                        {method.toUpperCase()} · {isAr ? "قريباً" : "Coming soon"}
+                      </span>
+                    ))}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {app.capabilities.slice(0, 3).map((capability) => (
