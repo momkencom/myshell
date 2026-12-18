@@ -22,6 +22,7 @@ export interface AgentWireCommand {
   sessionId?: string;
   fullPage?: boolean;
   approvalGranted?: boolean;
+  source?: "mcp" | "console" | "internal";
 }
 
 interface ExecuteEnvelope {
@@ -109,7 +110,8 @@ export function isValidExecuteEnvelope(
     !boundedString(payload.selector, 2_048) ||
     !boundedString(payload.text, 16_384) ||
     !boundedString(payload.sessionId, 128) ||
-    (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean")
+    (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
+    (payload.source !== undefined && !["mcp", "console", "internal"].includes(payload.source))
   ) return false;
 
   return true;
