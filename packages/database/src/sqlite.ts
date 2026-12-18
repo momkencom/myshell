@@ -1168,21 +1168,26 @@ export class MyShellSqliteRepository {
   }
 
   async resolveVaultSecretPlaintext(userUid: string, id: string): Promise<string | undefined> {
+    let row: typeof vaultSecrets.$inferSelect | undefined;
     try {
       const rows = await db
         .select()
         .from(vaultSecrets)
         .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
         .limit(1);
-      const row = rows[0];
-      if (!row) return undefined;
+      row = rows[0];
+    } catch (error) {
+      throwDbError("resolveVaultSecretPlaintext failed", error);
+    }
+    if (!row) return undefined;
+    try {
       return decryptSecretValue({
         ciphertext: row.ciphertext,
         iv: row.iv,
         authTag: row.authTag,
       });
     } catch {
-      return undefined;
+      throw new Error("vault-secret-decryption-failed");
     }
   }
 
@@ -1359,8 +1364,12 @@ export class MyShellSqliteRepository {
         let resolvedVal = row.value;
         if (row.vaultSecretId) {
           const fromVault = await this.resolveVaultSecretPlaintext(userUid, row.vaultSecretId);
-          if (fromVault !== undefined) resolvedVal = fromVault;
-        } else if (row.isSecret && row.ciphertext && row.iv && row.authTag) {
+          if (fromVault === undefined) throw new Error("env-vault-secret-not-found");
+          resolvedVal = fromVault;
+        } else if (row.isSecret) {
+          if (!row.ciphertext || !row.iv || !row.authTag) {
+            throw new Error("env-secret-ciphertext-missing");
+          }
           try {
             resolvedVal = decryptSecretValue({
               ciphertext: row.ciphertext,
@@ -1368,7 +1377,7 @@ export class MyShellSqliteRepository {
               authTag: row.authTag,
             });
           } catch {
-            resolvedVal = "";
+            throw new Error("env-secret-decryption-failed");
           }
         }
         resolved.push({
@@ -1381,6 +1390,12 @@ export class MyShellSqliteRepository {
       }
       return resolved;
     } catch (error) {
+      if (
+        error instanceof Error &&
+        /^(vault-secret-decryption-failed|env-vault-secret-not-found|env-secret-ciphertext-missing|env-secret-decryption-failed)$/.test(error.message)
+      ) {
+        throw error;
+      }
       throwDbError("resolveEnvMapForTarget failed", error);
     }
   }
@@ -1640,9 +1655,13 @@ export class MyShellSqliteRepository {
       if (!row) return undefined;
       if (row.vaultSecretId) {
         const fromVault = await this.resolveVaultSecretPlaintext(userUid, row.vaultSecretId);
-        if (fromVault !== undefined) return fromVault;
+        if (fromVault === undefined) throw new Error("vault-secret-not-found");
+        return fromVault;
       }
-      if (row.tokenCiphertext && row.tokenIv && row.tokenAuthTag) {
+      if (row.tokenCiphertext || row.tokenIv || row.tokenAuthTag) {
+        if (!row.tokenCiphertext || !row.tokenIv || !row.tokenAuthTag) {
+          throw new Error("service-token-ciphertext-missing");
+        }
         return decryptSecretValue({
           ciphertext: row.tokenCiphertext,
           iv: row.tokenIv,
@@ -1651,7 +1670,7 @@ export class MyShellSqliteRepository {
       }
       return undefined;
     } catch {
-      return undefined;
+      throw new Error("service-auth-secret-unavailable");
     }
   }
 }

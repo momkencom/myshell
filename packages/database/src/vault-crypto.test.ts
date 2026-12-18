@@ -21,6 +21,16 @@ afterAll(() => {
 });
 
 describe("vault-crypto and write-only sqlite guarantees", () => {
+  it("fails closed when the persistent vault key is missing", () => {
+    const configuredKey = process.env["MYSHELL_VAULT_KEY"];
+    delete process.env["MYSHELL_VAULT_KEY"];
+    try {
+      expect(() => encryptSecretValue("sensitive-value")).toThrow(/MYSHELL_VAULT_KEY/);
+    } finally {
+      if (configuredKey !== undefined) process.env["MYSHELL_VAULT_KEY"] = configuredKey;
+    }
+  });
+
   it("encrypts and decrypts payloads with AES-256-GCM and rejects tampered auth tags", () => {
     const plaintext = "sk-coolify-prod-987654321";
     const encrypted = encryptSecretValue(plaintext);
@@ -107,5 +117,31 @@ describe("vault-crypto and write-only sqlite guarantees", () => {
 
     const resolvedTarget = await repo.resolveEnvMapForTarget(uid, "dev-01");
     expect(resolvedTarget.find((e) => e.key === "DB_PASSWORD")?.value).toBe("pg-ultra-secret-pw");
+
+    const orphanEnv = await repo.upsertEnvVariable(uid, {
+      key: "ORPHANED_SECRET",
+      isSecret: true,
+      vaultSecretId: "sec-missing-reference",
+      scope: "workspace",
+      syncDirection: "push-only",
+    });
+    expect(orphanEnv.value).toBe("••••••••");
+    await expect(repo.resolveEnvMapForTarget(uid, "dev-01")).rejects.toThrow(
+      "env-vault-secret-not-found",
+    );
+
+    const orphanService = await repo.createServiceConnection(uid, {
+      name: "Missing Vault Reference",
+      kind: "api",
+      transport: "device-tunnel",
+      endpointUrl: "http://127.0.0.1:8000",
+      authType: "bearer",
+      vaultSecretId: "sec-missing-reference",
+      aiEnabled: false,
+      allowedTools: [],
+    });
+    await expect(repo.resolveServiceAuthToken(uid, orphanService.id)).rejects.toThrow(
+      "service-auth-secret-unavailable",
+    );
   });
 });
