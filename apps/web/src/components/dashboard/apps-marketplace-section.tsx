@@ -30,6 +30,8 @@ export function AppsMarketplaceSection() {
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
   const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
+  const [connectionDetails, setConnectionDetails] = React.useState<Record<string, Array<{ id: string; name: string; kind: string; status: string; endpointUrl: string }>>>({});
+  const [expandedAppId, setExpandedAppId] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -48,14 +50,15 @@ export function AppsMarketplaceSection() {
       const connected = await Promise.all(nextInstallations.filter((item) => item.enabled).map(async (item) => {
         try {
           const response = await authFetch(`/v1/apps/${encodeURIComponent(item.appId)}/connections`, { cache: "no-store" });
-          if (!response.ok) return [item.appId, 0] as const;
-          const payload = await response.json() as { connections?: unknown[] };
-          return [item.appId, Array.isArray(payload.connections) ? payload.connections.length : 0] as const;
+          if (!response.ok) return [item.appId, []] as const;
+          const payload = await response.json() as { connections?: Array<{ id: string; name: string; kind: string; status: string; endpointUrl: string }> };
+          return [item.appId, Array.isArray(payload.connections) ? payload.connections : []] as const;
         } catch {
-          return [item.appId, 0] as const;
+          return [item.appId, []] as const;
         }
       }));
-      setConnectionCounts(Object.fromEntries(connected));
+      setConnectionDetails(Object.fromEntries(connected));
+      setConnectionCounts(Object.fromEntries(connected.map(([appId, items]) => [appId, items.length])));
     } catch {
       toast.error(isAr ? "تعذر تحميل سوق التطبيقات." : "Unable to load the apps marketplace.");
     } finally {
@@ -178,6 +181,34 @@ export function AppsMarketplaceSection() {
                       </span>
                     ))}
                   </div>
+                  {installed && (
+                    <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
+                      <button type="button" className="flex min-h-8 w-full items-center justify-between gap-2 text-start text-xs font-medium"
+                        aria-expanded={expandedAppId === app.id}
+                        onClick={() => setExpandedAppId((current) => current === app.id ? null : app.id)}>
+                        <span>{isAr ? "إدارة الاتصالات والحسابات" : "Manage accounts & connections"}</span>
+                        <span className="text-muted-foreground">{expandedAppId === app.id ? "−" : "+"}</span>
+                      </button>
+                      {expandedAppId === app.id && (
+                        <div className="space-y-2 border-t pt-2">
+                          {(connectionDetails[app.id] ?? []).length === 0 ? (
+                            <p className="text-xs text-muted-foreground">{isAr ? "لا توجد اتصالات بعد. أضف اتصالاً من مركز الخدمات." : "No connections yet. Add one from the Services Hub."}</p>
+                          ) : (connectionDetails[app.id] ?? []).map((connection) => (
+                            <div key={connection.id} className="flex min-w-0 items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <p className="truncate font-medium">{connection.name}</p>
+                                <p className="truncate text-muted-foreground">{connection.kind} · {connection.endpointUrl}</p>
+                              </div>
+                              <span className="shrink-0 rounded-md border px-2 py-1">{connection.status}</span>
+                            </div>
+                          ))}
+                          <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => { window.location.href = "/services"; }}>
+                            {isAr ? "فتح مركز الخدمات" : "Open Services Hub"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-1">
                     {app.capabilities.slice(0, 3).map((capability) => (
                       <span key={capability} className="max-w-full truncate text-[10px] text-muted-foreground">{capability}</span>
