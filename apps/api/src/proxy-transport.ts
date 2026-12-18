@@ -15,7 +15,7 @@ function isBlockedIpv4(address: string): boolean {
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && (b === 0 || b === 168 || (b === 88 && c === 99))) return true;
+  if (a === 192 && ((b === 0 && (c === 0 || c === 2)) || b === 168 || (b === 88 && c === 99))) return true;
   if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
   if (a === 203 && b === 0 && c === 113) return true;
   if (a === 255 && b === 255 && b === 255) return true;
@@ -84,7 +84,14 @@ export async function fetchDirectService(
 ): Promise<{ response: Response; truncated: boolean }> {
   const url = new URL(rawUrl);
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported-url-scheme");
-  const addresses = await resolveDns(url.hostname, { all: true, verbatim: true });
+  input.signal.throwIfAborted();
+  const addresses = await new Promise<ResolvedAddress[]>((resolve, reject) => {
+    const onAbort = () => reject(input.signal.reason ?? new Error("request-aborted"));
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    resolveDns(url.hostname, { all: true, verbatim: true })
+      .then(resolve, reject)
+      .finally(() => input.signal.removeEventListener("abort", onAbort));
+  });
   if (!validateResolvedAddresses(addresses)) throw new Error("private-host-requires-device-tunnel");
   const pinned = addresses[0];
   const expectedHostname = url.hostname.toLowerCase();
