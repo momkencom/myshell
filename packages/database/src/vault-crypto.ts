@@ -7,17 +7,16 @@ export interface EncryptedSecretPayload {
   maskedHint: string;
 }
 
-let ephemeralFallbackKey: Buffer | null = null;
-
 function resolveVaultKey(customKeyMaterial?: string): Buffer {
-  const configured = customKeyMaterial ?? process.env["MYSHELL_VAULT_KEY"]?.trim();
-  if (configured && configured.length > 0) {
-    return crypto.createHash("sha256").update(configured, "utf8").digest();
+  const configured =
+    customKeyMaterial?.trim() || process.env["MYSHELL_VAULT_KEY"]?.trim();
+  if (!configured) {
+    throw new Error(
+      "MYSHELL_VAULT_KEY is required to encrypt or decrypt stored secrets. " +
+        "Configure a stable key before using Vault, Service tokens, or secret environment variables.",
+    );
   }
-  if (!ephemeralFallbackKey) {
-    ephemeralFallbackKey = crypto.randomBytes(32);
-  }
-  return ephemeralFallbackKey;
+  return crypto.createHash("sha256").update(configured, "utf8").digest();
 }
 
 export function maskSecretValue(plaintext: string): string {
