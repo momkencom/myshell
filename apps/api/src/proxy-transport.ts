@@ -89,7 +89,7 @@ export function validateDirectRequestInput(input: Pick<DirectServiceRequest, "me
       return "unsafe-upstream-request-header";
     }
     if (/\r|\n|\u0000/.test(value)) return "unsafe-upstream-request-header";
-    if (name !== "authorization" && name !== "content-type" &&
+    if (name !== "authorization" && name !== "content-type" && name !== "accept" &&
         (!name.startsWith("x-") || name.startsWith("x-forwarded-") || name === "x-real-ip")) {
       return "unsupported-upstream-request-header";
     }
