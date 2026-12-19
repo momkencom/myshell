@@ -136,6 +136,16 @@ export class RelayCoordinator {
     return Boolean(entry && entry.socket.readyState === 1);
   }
 
+  listConnectedDeviceIds(): string[] {
+    const ids: string[] = [];
+    for (const [deviceId, entry] of this.sockets) {
+      if (entry.socket.readyState === 1) {
+        ids.push(deviceId);
+      }
+    }
+    return ids;
+  }
+
   handleAgentResponse(payload: LiveAgentResponsePayload): void {
     const waiter = this.pending.get(payload.requestId);
     if (!waiter) return;

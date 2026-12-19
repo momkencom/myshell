@@ -32,8 +32,15 @@ async function bootstrap() {
   });
   const nextHandler = nextApp.getRequestHandler();
 
-  await nextApp.prepare();
+  const adminNextApp = next({
+    dev,
+    dir: path.resolve(process.cwd(), "apps/admin_web"),
+  });
+  const adminNextHandler = adminNextApp.getRequestHandler();
+
+  await Promise.all([nextApp.prepare(), adminNextApp.prepare()]);
   const nextUpgradeHandler = nextApp.getUpgradeHandler();
+  const adminNextUpgradeHandler = adminNextApp.getUpgradeHandler();
 
   const apiApp = express();
   apiApp.use(express.urlencoded({ extended: false }));
@@ -188,6 +195,9 @@ async function bootstrap() {
       req.url = "/";
       return mcpApp(req, res, nextFn);
     }
+    if (pathname === "/admin" || pathname.startsWith("/admin/")) {
+      return adminNextHandler(req, res);
+    }
     return nextHandler(req, res);
   });
 
@@ -196,6 +206,9 @@ async function bootstrap() {
 
   server.on("upgrade", async (req, socket, head) => {
     const pathname = (req.url ?? "/").split("?")[0] ?? "/";
+    if (dev && pathname.startsWith("/admin/_next/")) {
+      return adminNextUpgradeHandler(req, socket, head);
+    }
     if (dev && pathname.startsWith("/_next/")) {
       return nextUpgradeHandler(req, socket, head);
     }

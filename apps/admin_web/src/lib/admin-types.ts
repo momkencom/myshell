@@ -1,0 +1,316 @@
+export type AdminLocale = "en" | "ar";
+
+export interface AdminAuthUser {
+  uid: string;
+  email: string;
+  displayName?: string | null;
+  role: "admin" | "member";
+  isAdmin: boolean;
+}
+
+export interface OAuthProviderStatus {
+  appId: string;
+  configured: boolean;
+  clientIdEnvVar: string;
+  clientSecretEnvVar: string;
+  scopes: string[];
+  callbackPath: string;
+  setupUrl: string;
+}
+
+export interface AdminOverviewResponse {
+  generatedAt: string;
+  users: {
+    total: number;
+    admins: number;
+    members: number;
+    activeSessions: number;
+  };
+  devices: {
+    total: number;
+    online: number;
+    offline: number;
+    revoked: number;
+    liveTunnels: number;
+  };
+  services: {
+    total: number;
+    healthy: number;
+    unreachable: number;
+  };
+  apps: {
+    installations: number;
+    accountsTotal: number;
+    accountsHealthy: number;
+    accountsNeedsReconnect: number;
+    accountsOAuth: number;
+    accountsToken: number;
+    triggersTotal: number;
+    triggersEnabled: number;
+    triggerEventsTotal: number;
+  };
+  executions: {
+    total: number;
+    success: number;
+    error: number;
+    denied: number;
+    approvalRequired: number;
+  };
+  security: {
+    pendingApprovals: number;
+    totalApprovals: number;
+    activeMcpTokens: number;
+    revokedMcpTokens: number;
+    auditEvents: number;
+    deniedOps: number;
+    vaultSecrets: number;
+    envVars: number;
+    secretEnvVars: number;
+  };
+  jobs: {
+    total: number;
+    running: number;
+    queued: number;
+    activePairingCodes: number;
+  };
+  system: {
+    nodeVersion: string;
+    uptimeSeconds: number;
+    dbPath: string;
+    dbSizeBytes: number;
+    vaultKeyConfigured: boolean;
+    oauthConfiguredCount: number;
+    oauthTotalCount: number;
+    oauthProviders: OAuthProviderStatus[];
+    tableCounts: Record<string, number>;
+  };
+}
+
+export interface AdminManagedUser {
+  uid: string;
+  email: string;
+  displayName: string | null;
+  role: "admin" | "member";
+  createdAt: string;
+  deviceCount?: number;
+  lastLoginAt?: string | null;
+}
+
+export interface AdminSessionRecord {
+  id: string;
+  userUid: string;
+  userEmail: string;
+  userName: string | null;
+  userRole: string;
+  createdAt: string;
+  expiresAt: string;
+  active: boolean;
+}
+
+export interface AdminDeviceMetrics {
+  cpuPercent?: number;
+  memoryPercent?: number;
+  memoryUsedBytes?: number;
+  memoryTotalBytes?: number;
+  diskPercent?: number;
+  loadAvg1m?: number;
+  uptimeSeconds?: number;
+}
+
+export interface AdminDeviceRecord {
+  id: string;
+  userUid: string;
+  ownerEmail: string;
+  ownerName: string | null;
+  name: string;
+  hostname: string;
+  platform: string;
+  status: string;
+  agentVersion: string;
+  region: string;
+  lastHeartbeatAt: string;
+  enrolledAt: string;
+  policyMode: "read-only" | "restricted" | "full";
+  shellEnabled: boolean;
+  liveTunnelConnected: boolean;
+  metrics: AdminDeviceMetrics | null;
+}
+
+export interface AdminIntegrationsResponse {
+  appAccounts: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    appId: string;
+    authMethod: string;
+    accountLabel: string;
+    endpointUrl: string | null;
+    tokenMasked: string | null;
+    expiresAt: string | null;
+    mcpEnabled: boolean;
+    allowedRisks: string[];
+    requireApprovalFor: string[];
+    status: string;
+    lastStatusMessage: string | null;
+    updatedAt: string;
+  }>;
+  triggers: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    appId: string;
+    eventType: string;
+    name: string;
+    secretMasked: string | null;
+    enabled: boolean;
+    triggerCount: number;
+    lastTriggeredAt: string | null;
+  }>;
+  services: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    name: string;
+    kind: string;
+    transport: string;
+    endpointUrl: string;
+    tokenMasked: string | null;
+    aiEnabled: boolean;
+    status: string;
+    lastCheckedAt: string | null;
+  }>;
+}
+
+export interface AdminExecutionLogRecord {
+  id: string;
+  ownerEmail: string;
+  appId: string;
+  accountLabel: string | null;
+  actionId: string;
+  source: string;
+  risk: string;
+  status: string;
+  httpStatus: number | null;
+  durationMs: number | null;
+  actor: string;
+  paramsSummary: string | null;
+  outputPreview: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface AdminPlatformAuditResponse {
+  auditEvents: Array<{
+    id: string;
+    ownerEmail: string;
+    timestamp: string;
+    deviceId: string;
+    deviceName: string;
+    toolGroup: string;
+    action: string;
+    risk: string;
+    decision: string;
+    reason: string;
+    actor: string;
+    lifecycleState: string;
+  }>;
+  roleEvents: Array<{
+    id: string;
+    actorEmail: string;
+    targetEmail: string;
+    previousRole: string;
+    newRole: string;
+    createdAt: string;
+  }>;
+}
+
+export interface AdminSecurityResponse {
+  approvals: Array<{
+    id: string;
+    ownerEmail: string;
+    createdAt: string;
+    resolvedAt: string | null;
+    deviceId: string;
+    deviceName: string;
+    toolName: string;
+    risk: string;
+    command: string;
+    requestedBy: string;
+    status: string;
+    reason: string | null;
+  }>;
+  mcpTokens: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    name: string;
+    prefix: string;
+    scopes: string[];
+    createdAt: string;
+    lastUsedAt: string | null;
+    revokedAt: string | null;
+    status: string;
+  }>;
+  vaultSecrets: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    name: string;
+    scope: string;
+    version: number;
+    maskedHint: string | null;
+    updatedAt: string;
+  }>;
+  envVariables: Array<{
+    id: string;
+    userUid: string;
+    ownerEmail: string;
+    key: string;
+    isSecret: boolean;
+    scope: string;
+    syncDirection: string;
+    syncStatus: string;
+    updatedAt: string;
+  }>;
+}
+
+export async function adminFetch<T>(
+  input: string,
+  init?: RequestInit,
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+  try {
+    const res = await fetch(input, {
+      ...init,
+      credentials: "include",
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers ?? {}),
+      },
+      cache: "no-store",
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok) {
+      const errObj = parsed as { error?: string; message?: string } | null;
+      return {
+        ok: false,
+        status: res.status,
+        error: errObj?.error || errObj?.message || `HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, data: parsed as T };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: err instanceof Error ? err.message : "network-error",
+    };
+  }
+}

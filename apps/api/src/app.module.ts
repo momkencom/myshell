@@ -3,6 +3,7 @@ import { Module } from "@nestjs/common";
 import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { AdminUsersController } from "./admin/admin-users.controller.js";
+import { AdminPlatformController } from "./admin/admin-platform.controller.js";
 import { AdminSessionGuard } from "./auth/local-session.guard.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
@@ -35,6 +36,7 @@ import { AppsController } from "./apps/apps.controller.js";
     OAuthController,
     LocalAuthController,
     AdminUsersController,
+    AdminPlatformController,
     VaultController,
     EnvController,
     ServicesController,

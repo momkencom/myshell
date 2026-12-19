@@ -736,6 +736,19 @@ export function MyShellDashboard() {
 
           <Separator />
 
+          {user.isAdmin ? (
+            <a
+              href="/admin"
+              className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/8 px-2.5 py-2 text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{locale === "ar" ? "لوحة المشرف العام" : "Super Admin"}</span>
+              </span>
+              <span className="font-mono text-[10px] opacity-80">/admin</span>
+            </a>
+          ) : null}
+
           <div className="flex items-center justify-between gap-2 px-1 py-1">
             <div className="flex items-center gap-3 min-w-0">
               {!avatarFailed ? (
@@ -1075,6 +1088,20 @@ export function MyShellDashboard() {
             </SheetTitle>
           </SheetHeader>
           {renderSidebarNavContent(() => setMobileMenuOpen(false))}
+          {user.isAdmin ? (
+            <div className="px-3 pb-2">
+              <a
+                href="/admin"
+                className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/8 px-2.5 py-2 text-xs font-medium text-primary"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{locale === "ar" ? "لوحة المشرف العام" : "Super Admin"}</span>
+                </span>
+                <span className="font-mono text-[10px] opacity-80">/admin</span>
+              </a>
+            </div>
+          ) : null}
           <div className="p-3 border-t flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-semibold truncate">{user.displayName ?? t.owner.name}</div>
