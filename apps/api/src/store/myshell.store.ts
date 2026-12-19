@@ -2636,6 +2636,52 @@ export class MyShellStore {
         }
       }
 
+      // Enforce GitHub App granted repository allowlist (when scoped to specific repos)
+      if (
+        appId === "github" &&
+        appAccount.installationId &&
+        Array.isArray(appAccount.selectedRepos) &&
+        appAccount.selectedRepos.length > 0
+      ) {
+        const rawOwner =
+          typeof input.params?.["owner"] === "string" ? input.params["owner"].trim() : "";
+        const rawRepo =
+          typeof input.params?.["repo"] === "string" ? input.params["repo"].trim() : "";
+        const targetRepo =
+          rawRepo.includes("/")
+            ? rawRepo
+            : rawOwner && rawRepo
+              ? `${rawOwner}/${rawRepo}`
+              : "";
+        if (targetRepo) {
+          const allowedSet = new Set(appAccount.selectedRepos.map((r) => r.trim().toLowerCase()));
+          if (!allowedSet.has(targetRepo.toLowerCase())) {
+            await this.repo.appendAppExecutionLog(userUid, {
+              appId,
+              accountId: appAccount.id,
+              accountLabel: appAccount.accountLabel,
+              actionId: built.action.id,
+              source,
+              risk: built.action.risk,
+              status: "denied",
+              durationMs: Date.now() - startedAt,
+              actor: input.actor,
+              paramsSummary,
+              outputPreview: "",
+              redactedCount: 0,
+              errorMessage: `repo-not-granted-by-github-app:${targetRepo}`,
+            });
+            return {
+              ok: false,
+              allowed: false,
+              reason: "repo-not-granted-by-github-app",
+              action: built.action,
+              redactedCount: 0,
+            };
+          }
+        }
+      }
+
       if (appAccount.requireApprovalFor.includes(built.action.risk) && !input.approvalGranted && source === "mcp") {
         const approvalId = `appr-${crypto.randomUUID().slice(0, 10)}`;
         await this.repo.insertApprovalRequest(userUid, {

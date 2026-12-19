@@ -504,5 +504,16 @@ export const marketplaceAppToolDefinitions = sqliteTable("marketplace_app_tool_d
   index("idx_marketplace_app_tools_app_id").on(table.appId),
 ]);
 
-
-
+export const webauthnCredentials = sqliteTable("webauthn_credentials", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  publicKeySpki: text("public_key_spki").notNull(),
+  algorithm: integer("algorithm").notNull(),
+  counter: integer("counter").notNull().default(0),
+  transportsJson: text("transports_json", { mode: "json" }).$type<string[]>(),
+  createdAt: text("created_at").notNull(),
+  lastUsedAt: text("last_used_at"),
+}, (table) => [
+  index("idx_webauthn_credentials_user_uid").on(table.userUid),
+]);

@@ -11,6 +11,7 @@ import {
   Cpu,
   FileCheck2,
   FileText,
+  Fingerprint,
   Globe,
   KeyRound,
   Laptop,
@@ -49,6 +50,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
+import { AccountSecurityPanel } from "./account-security-panel";
 import { AdminUsersSection } from "./admin-users-section";
 import { AuditSection } from "./audit-section";
 import { DeviceDetailSection } from "./device-detail-section";
@@ -210,6 +212,7 @@ export function MyShellDashboard() {
     }>
   >([]);
   const [socialBusy, setSocialBusy] = React.useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = React.useState(false);
   const socialPopupRef = React.useRef<Window | null>(null);
   const socialPollRef = React.useRef<number | null>(null);
 
@@ -395,6 +398,110 @@ export function MyShellDashboard() {
     }
   };
 
+  const handlePasskeySignIn = async () => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.PublicKeyCredential === "undefined" ||
+      !navigator.credentials?.get
+    ) {
+      toast.error(
+        locale === "ar"
+          ? "متصفحك لا يدعم تسجيل الدخول بمفتاح المرور."
+          : "This browser does not support passkey sign-in.",
+      );
+      return;
+    }
+    const b64urlToBuf = (b64url: string): ArrayBuffer => {
+      const pad = "=".repeat((4 - (b64url.length % 4)) % 4);
+      const raw = window.atob((b64url + pad).replace(/-/g, "+").replace(/_/g, "/"));
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return bytes.buffer;
+    };
+    const bufToB64url = (buffer: ArrayBuffer): string => {
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]!);
+      return window.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+
+    setPasskeyBusy(true);
+    try {
+      const optRes = await authFetch("/v1/auth/passkeys/login/options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(authEmail.trim() ? { email: authEmail.trim() } : {}),
+      });
+      if (!optRes.ok) {
+        toast.error(locale === "ar" ? "تعذر بدء التحقق بمفتاح المرور." : "Could not start passkey sign-in.");
+        return;
+      }
+      const { challengeId, publicKey } = (await optRes.json()) as {
+        challengeId: string;
+        publicKey: {
+          challenge: string;
+          rpId?: string;
+          timeout?: number;
+          userVerification?: UserVerificationRequirement;
+          allowCredentials?: Array<{ id: string; type: "public-key"; transports?: AuthenticatorTransport[] }>;
+        };
+      };
+      const credential = (await navigator.credentials.get({
+        publicKey: {
+          challenge: b64urlToBuf(publicKey.challenge),
+          ...(publicKey.rpId ? { rpId: publicKey.rpId } : {}),
+          ...(publicKey.timeout ? { timeout: publicKey.timeout } : {}),
+          ...(publicKey.userVerification ? { userVerification: publicKey.userVerification } : {}),
+          ...(publicKey.allowCredentials
+            ? {
+                allowCredentials: publicKey.allowCredentials.map((c) => ({
+                  type: "public-key" as const,
+                  id: b64urlToBuf(c.id),
+                  ...(c.transports ? { transports: c.transports } : {}),
+                })),
+              }
+            : {}),
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!credential) {
+        toast.error(locale === "ar" ? "تم إلغاء تسجيل الدخول بمفتاح المرور." : "Passkey sign-in canceled.");
+        return;
+      }
+      const response = credential.response as AuthenticatorAssertionResponse;
+      const verifyRes = await authFetch("/v1/auth/passkeys/login/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challengeId,
+          credential: {
+            id: credential.id,
+            rawId: bufToB64url(credential.rawId),
+            response: {
+              clientDataJSON: bufToB64url(response.clientDataJSON),
+              authenticatorData: bufToB64url(response.authenticatorData),
+              signature: bufToB64url(response.signature),
+              userHandle: response.userHandle ? bufToB64url(response.userHandle) : null,
+            },
+          },
+        }),
+      });
+      if (!verifyRes.ok) {
+        toast.error(locale === "ar" ? "مفتاح المرور غير صالح أو غير مسجل." : "Passkey verification failed.");
+        return;
+      }
+      await refreshUser();
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotAllowedError") {
+        toast.error(locale === "ar" ? "تم إلغاء طلب مفتاح المرور." : "Passkey prompt canceled.");
+      } else {
+        toast.error(locale === "ar" ? "تعذر تسجيل الدخول بمفتاح المرور." : "Unable to sign in with passkey.");
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const handleDemoSignIn = async (account: { email: string; password: string }) => {
     setAuthMode("login");
     setAuthEmail(account.email);
@@ -519,7 +626,11 @@ export function MyShellDashboard() {
       groupLabel: t.navGroups.gateway,
       items: [
         { id: "mcp", label: t.nav.mcp, icon: Blocks },
-        ...(user?.isAdmin ? [{ id: "users" as const, label: t.nav.users, icon: Users }] : []),
+        {
+          id: "users" as const,
+          label: user?.isAdmin ? t.nav.users : locale === "ar" ? "الحساب والأمان" : "Account & Security",
+          icon: Users,
+        },
       ],
     },
   ];
@@ -557,13 +668,17 @@ export function MyShellDashboard() {
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
-    users: { title: t.sections.usersTitle, desc: t.sections.usersDesc },
+    users: user?.isAdmin
+      ? { title: t.sections.usersTitle, desc: t.sections.usersDesc }
+      : {
+          title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
+          desc:
+            locale === "ar"
+              ? "إدارة مفاتيح المرور (Passkeys) والجلسات النشطة لحسابك."
+              : "Manage passkeys and active signed-in sessions for your account.",
+        },
   };
   const activeSectionMeta = sectionMeta[activeTab];
-
-  React.useEffect(() => {
-    if (!authLoading && activeTab === "users" && !user?.isAdmin) router.replace("/console");
-  }, [activeTab, authLoading, router, user?.isAdmin]);
 
   const renderSidebarNavContent = (closeDrawer?: () => void) => (
     <div className="flex flex-col flex-1 overflow-y-auto">
@@ -773,7 +888,7 @@ export function MyShellDashboard() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={Boolean(socialBusy) || signingIn}
+                      disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
                       onClick={() => void handleSocialSignIn("google")}
                       className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
                     >
@@ -781,6 +896,27 @@ export function MyShellDashboard() {
                       <span>{socialBusy === "google" ? "..." : "Google"}</span>
                     </Button>
                   </div>
+                  {authMode === "login" && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
+                      onClick={() => void handlePasskeySignIn()}
+                      className="min-h-[40px] w-full gap-1.5 text-xs whitespace-nowrap"
+                    >
+                      <Fingerprint className="size-4 text-primary" aria-hidden="true" />
+                      <span>
+                        {passkeyBusy
+                          ? locale === "ar"
+                            ? "جارٍ التحقق..."
+                            : "Verifying passkey..."
+                          : locale === "ar"
+                            ? "تسجيل الدخول بمفتاح مرور (Passkey)"
+                            : "Sign in with Passkey"}
+                      </span>
+                    </Button>
+                  )}
                 </div>
               </form>
 
@@ -1278,7 +1414,12 @@ export function MyShellDashboard() {
                     onUpdated={fetchOverview}
                   />
                 )}
-                {activeTab === "users" && user.isAdmin && <AdminUsersSection />}
+                {activeTab === "users" && (
+                  <div className="space-y-6">
+                    <AccountSecurityPanel />
+                    {user.isAdmin && <AdminUsersSection />}
+                  </div>
+                )}
               </motion.div>
             </AnimatePresence>
           )}

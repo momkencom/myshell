@@ -454,4 +454,95 @@ describe("MCP Gateway HTTP runtime handler", () => {
       ["devices_list", "denied", "gateway-disabled"],
     ]);
   });
+
+  it("exposes and executes @myshell/mcp-toolkit tools on default /mcp and enforces gateway group filter", async () => {
+    const defaultHandler = createMcpHttpHandler({
+      async verifyMcpToken(rawToken) {
+        if (rawToken !== "valid-secret-token") return undefined;
+        return {
+          userUid: "user-1",
+          token: {
+            id: "tok-tk",
+            name: "Toolkit Client",
+            prefix: "msh_tok_tk",
+            scopes: ["toolkit:read"],
+            createdAt: "2026-12-18T00:00:00.000Z",
+            status: "active",
+          },
+        };
+      },
+      async listDevices() { return []; },
+      async listJobs() { return []; },
+      async getJob() { return undefined; },
+      async listMcpToolGroups() { return []; },
+      async listServiceConnections() { return []; },
+      async invokeServiceConnection() {
+        return { allowed: false, reason: "unused", redactedCount: 0 };
+      },
+      async listAppAccounts() { return []; },
+      listAppActions() { return []; },
+      async runAppAction() {
+        return { ok: false, allowed: false, reason: "unused", redactedCount: 0 };
+      },
+      async listAiReadableEnvVariables() { return []; },
+      async evaluateOperation() { return undefined; },
+      async dispatchMcpToolCall() {
+        return { allowed: false, reason: "unused", redactedCount: 0, lifecycleState: "denied" };
+      },
+    });
+
+    const listRes = await invokeHandler(defaultHandler, {
+      method: "POST",
+      authorization: "Bearer valid-secret-token",
+      body: { jsonrpc: "2.0", id: 10, method: "tools/list", params: {} },
+    });
+    expect(listRes.statusCode).toBe(200);
+    const toolNames = (
+      (listRes.jsonBody as { result: { tools: Array<{ name: string }> } }).result.tools
+    ).map((t) => t.name);
+    expect(toolNames).toContain("util_hash_digest");
+    expect(toolNames).toContain("ops_cron_explain");
+    expect(toolNames).toContain("net_tls_inspect");
+
+    const callRes = await invokeHandler(defaultHandler, {
+      method: "POST",
+      authorization: "Bearer valid-secret-token",
+      body: {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "util_hash_digest", arguments: { text: "myshell" } },
+      },
+    });
+    expect(callRes.statusCode).toBe(200);
+    const payload = callRes.jsonBody as {
+      result: { isError: boolean; content: Array<{ text: string }>; meta: { source: string } };
+    };
+    expect(payload.result.isError).toBe(false);
+    expect(payload.result.meta.source).toBe("myshell-mcp-toolkit");
+    expect(JSON.parse(payload.result.content[0]!.text).algorithm).toBe("sha256");
+
+    // On scoped gateway 'ops' (includeBuiltInGroups: ['devices']), toolkit group is denied
+    const { handler } = createHarness();
+    const deniedRes = await invokeHandler(handler, {
+      method: "POST",
+      slug: "ops",
+      authorization: "Bearer valid-secret-token",
+      body: {
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: { name: "util_hash_digest", arguments: { text: "myshell" } },
+      },
+    });
+    expect(deniedRes.statusCode).toBe(200);
+    expect(
+      (deniedRes.jsonBody as { result: { isError: boolean; meta: { decision: string } } }).result,
+    ).toMatchObject({
+      isError: true,
+      meta: { decision: "denied" },
+    });
+  });
 });
+
+

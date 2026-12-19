@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
+import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
 
 interface OverviewSectionProps {
@@ -89,6 +90,12 @@ export function OverviewSection({
 
   return (
     <div className="space-y-6">
+      <OnboardingChecklist
+        totalDevices={overview.totalDevices}
+        totalServices={overview.totalServices ?? 0}
+        onOpenPairing={onOpenPairing}
+      />
+
       {overview.pendingApprovals > 0 && (
         <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/25">
           <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200">

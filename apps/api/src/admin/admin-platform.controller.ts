@@ -25,6 +25,7 @@ import {
   upsertAdminOAuthProviderConfig,
 } from "../services/app-oauth.js";
 import { probeMarketplaceAppEndpoint } from "../services/dynamic-marketplace.js";
+import { importOpenApiSpec } from "../services/openapi-importer.js";
 import {
   listAllAdminSubscriptions,
   resetAdminSubscriptionUsage,
@@ -585,6 +586,22 @@ export class AdminPlatformController {
       });
     } catch (error) {
       this.mapMarketplaceError(error);
+    }
+  }
+
+  @Post("marketplace-catalog/import-openapi")
+  async importMarketplaceOpenApi(
+    @Body() body: { url?: string; spec?: string | Record<string, unknown> },
+  ) {
+    try {
+      const result = await importOpenApiSpec({
+        ...(typeof body?.url === "string" ? { url: body.url } : {}),
+        ...(body?.spec !== undefined ? { spec: body.spec } : {}),
+      });
+      return { ok: true, spec: result };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "openapi-import-failed";
+      throw new BadRequestException({ error: code });
     }
   }
 

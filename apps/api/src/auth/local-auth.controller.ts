@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -21,12 +22,24 @@ import {
   createInitialAdmin,
   getDemoLoginAccounts,
   getInitialSetupStatus,
+  listUserSessions,
   loginLocalUser,
   registerLocalUser,
   resolveLocalSession,
   revokeLocalSession,
+  revokeOtherUserSessions,
+  revokeUserSessionById,
   changeLocalPassword,
 } from "./local-auth.js";
+import {
+  createAuthenticationOptions,
+  createRegistrationOptions,
+  deleteUserPasskey,
+  listUserPasskeys,
+  resolveWebAuthnRpFromRequest,
+  verifyAndStoreRegistration,
+  verifyAuthenticationAndCreateSession,
+} from "./webauthn.js";
 import {
   buildSocialAuthorizeUrl,
   isSocialProviderId,
@@ -274,5 +287,162 @@ export class LocalAuthController {
     const token = tokenFrom(req);
     const user = token ? await resolveLocalSession(token) : null;
     return { user };
+  }
+
+  @Get("sessions")
+  async sessions(@Req() req: Request) {
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    return { sessions: listUserSessions(user.uid, token) };
+  }
+
+  @Post("sessions/revoke-others")
+  async revokeOtherSessions(@Req() req: Request) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    const revokedCount = revokeOtherUserSessions(user.uid, token);
+    return { ok: true, revokedCount };
+  }
+
+  @Delete("sessions/:id")
+  async revokeSessionById(@Req() req: Request, @Param("id") sessionId: string) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    const deleted = revokeUserSessionById(user.uid, sessionId);
+    if (!deleted) throw new NotFoundException({ error: "session-not-found" });
+    return { ok: true, deleted: true };
+  }
+
+  @Get("passkeys")
+  async listPasskeys(@Req() req: Request) {
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    return { passkeys: await listUserPasskeys(user.uid) };
+  }
+
+  @Delete("passkeys/:id")
+  async deletePasskey(@Req() req: Request, @Param("id") credentialId: string) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    const deleted = deleteUserPasskey(user.uid, credentialId);
+    if (!deleted) throw new NotFoundException({ error: "passkey-not-found" });
+    return { ok: true, deleted: true };
+  }
+
+  @Post("passkeys/register/options")
+  async passkeyRegisterOptions(@Req() req: Request) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    const { rpId, origin } = resolveWebAuthnRpFromRequest({
+      hostHeader: req.get("x-forwarded-host") || req.get("host"),
+      protocol: isHttpsRequest(req) ? "https" : "http",
+      originHeader: req.get("origin"),
+    });
+    return createRegistrationOptions({ user, rpId, origin });
+  }
+
+  @Post("passkeys/register/verify")
+  async passkeyRegisterVerify(
+    @Req() req: Request,
+    @Body()
+    body: {
+      challengeId?: string;
+      label?: string;
+      credential?: {
+        id?: string;
+        rawId?: string;
+        response?: {
+          clientDataJSON?: string;
+          attestationObject?: string;
+          transports?: string[];
+        };
+      };
+    },
+  ) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    if (typeof body?.challengeId !== "string" || !body.credential) {
+      throw new BadRequestException({ error: "invalid-attestation-payload" });
+    }
+    try {
+      const passkey = await verifyAndStoreRegistration({
+        user,
+        challengeId: body.challengeId,
+        ...(typeof body.label === "string" ? { label: body.label } : {}),
+        credential: body.credential,
+      });
+      return { ok: true, passkey };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "passkey-registration-failed";
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Post("passkeys/login/options")
+  async passkeyLoginOptions(
+    @Req() req: Request,
+    @Body() body: { email?: string },
+  ) {
+    assertSameOrigin(req);
+    enforceRateLimit(req, "login", (body?.email ?? "passkey").trim().toLowerCase());
+    const { rpId, origin } = resolveWebAuthnRpFromRequest({
+      hostHeader: req.get("x-forwarded-host") || req.get("host"),
+      protocol: isHttpsRequest(req) ? "https" : "http",
+      originHeader: req.get("origin"),
+    });
+    return createAuthenticationOptions({
+      rpId,
+      origin,
+      ...(typeof body?.email === "string" && body.email.trim() ? { email: body.email } : {}),
+    });
+  }
+
+  @Post("passkeys/login/verify")
+  async passkeyLoginVerify(
+    @Req() req: Request,
+    @Body()
+    body: {
+      challengeId?: string;
+      credential?: {
+        id?: string;
+        rawId?: string;
+        response?: {
+          clientDataJSON?: string;
+          authenticatorData?: string;
+          signature?: string;
+          userHandle?: string | null;
+        };
+      };
+    },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertSameOrigin(req);
+    enforceRateLimit(req, "login", "passkey-verify");
+    if (typeof body?.challengeId !== "string" || !body.credential) {
+      throw new BadRequestException({ error: "invalid-assertion-payload" });
+    }
+    try {
+      const result = await verifyAuthenticationAndCreateSession({
+        challengeId: body.challengeId,
+        credential: body.credential,
+      });
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
+      return { user: result.user };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "passkey-auth-failed";
+      throw new UnauthorizedException({ error: code });
+    }
   }
 }

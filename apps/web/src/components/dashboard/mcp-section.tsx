@@ -77,6 +77,7 @@ const AVAILABLE_SCOPES = [
   "docker:read",
   "nginx:read",
   "systemctl:read",
+  "toolkit:read",
 ] as const;
 
 const RISK_LEVELS: OperationRisk[] = ["read", "write", "destructive", "privileged"];

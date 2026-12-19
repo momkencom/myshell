@@ -8,7 +8,7 @@ import type {
   ServiceConnectionRecord,
   ServiceTransport,
 } from "@myshell/contracts";
-import { Activity, KeyRound, Plus, Trash2, X } from "lucide-react";
+import { Activity, FileJson, KeyRound, Plus, SearchCode, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,19 @@ export function CustomAppsPanel() {
   const [description, setDescription] = React.useState("");
   const [aiEnabled, setAiEnabled] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+
+  // OpenAPI import & MCP discovery state
+  const [showOpenApi, setShowOpenApi] = React.useState(false);
+  const [openApiMode, setOpenApiMode] = React.useState<"url" | "json">("url");
+  const [openApiUrl, setOpenApiUrl] = React.useState("");
+  const [openApiJson, setOpenApiJson] = React.useState("");
+  const [importingSpec, setImportingSpec] = React.useState(false);
+  const [importedToolsPreview, setImportedToolsPreview] = React.useState<
+    Array<{ name: string; method: string; path: string; riskLevel: string }>
+  >([]);
+  const [discoveredByService, setDiscoveredByService] = React.useState<
+    Record<string, Array<{ name: string; description?: string }>>
+  >({});
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -83,6 +96,90 @@ export function CustomAppsPanel() {
     setToken("");
     setDescription("");
     setAiEnabled(true);
+    setShowOpenApi(false);
+    setOpenApiUrl("");
+    setOpenApiJson("");
+    setImportedToolsPreview([]);
+  };
+
+  const handleImportOpenApi = async () => {
+    const body =
+      openApiMode === "url" ? { url: openApiUrl.trim() } : { spec: openApiJson.trim() };
+    if (openApiMode === "url" && !openApiUrl.trim()) {
+      toast.error(isAr ? "أدخل رابط OpenAPI بصيغة HTTPS." : "Enter an HTTPS OpenAPI URL.");
+      return;
+    }
+    if (openApiMode === "json" && !openApiJson.trim()) {
+      toast.error(isAr ? "الصق مواصفة OpenAPI بصيغة JSON." : "Paste an OpenAPI JSON spec.");
+      return;
+    }
+    setImportingSpec(true);
+    try {
+      const res = await authFetch("/v1/services/import-openapi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        spec?: {
+          name: string;
+          description: string;
+          baseUrl: string;
+          sourceSpecVersion: string;
+          tools: Array<{ name: string; method: string; path: string; riskLevel: string }>;
+        };
+      };
+      if (!res.ok || !data.spec) {
+        toast.error(data.error ?? (isAr ? "تعذر استيراد المواصفة." : "Failed to import OpenAPI spec."));
+        return;
+      }
+      if (data.spec.name && !name.trim()) setName(data.spec.name);
+      if (data.spec.baseUrl) setEndpointUrl(data.spec.baseUrl);
+      if (data.spec.description && !description.trim()) setDescription(data.spec.description);
+      setKind("api");
+      setImportedToolsPreview(data.spec.tools);
+      setShowOpenApi(false);
+      toast.success(
+        isAr
+          ? `تم تحليل OpenAPI ${data.spec.sourceSpecVersion} (${data.spec.tools.length} أداة).`
+          : `Parsed OpenAPI ${data.spec.sourceSpecVersion} (${data.spec.tools.length} operations).`,
+      );
+    } catch {
+      toast.error(isAr ? "تعذر الاتصال بالخادم." : "Unable to reach the server.");
+    } finally {
+      setImportingSpec(false);
+    }
+  };
+
+  const handleDiscoverTools = async (svc: ServiceConnectionRecord) => {
+    setBusyId(svc.id);
+    try {
+      const res = await authFetch(`/v1/services/${encodeURIComponent(svc.id)}/discover-tools`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        tools?: Array<{ name: string; description?: string }>;
+      };
+      if (!res.ok || !Array.isArray(data.tools)) {
+        toast.error(data.error ?? data.message ?? (isAr ? "تعذر اكتشاف الأدوات." : "Could not discover MCP tools."));
+        return;
+      }
+      setDiscoveredByService((prev) => ({ ...prev, [svc.id]: data.tools ?? [] }));
+      toast.success(
+        isAr
+          ? `تم اكتشاف ${data.tools.length} أداة في ${svc.name}.`
+          : `Discovered ${data.tools.length} tools from ${svc.name}.`,
+      );
+      await load();
+    } catch {
+      toast.error(isAr ? "تعذر اكتشاف الأدوات." : "Unable to discover MCP tools.");
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -225,6 +322,108 @@ export function CustomAppsPanel() {
           onSubmit={(e) => void handleCreate(e)}
           className="space-y-4 rounded-xl border bg-card p-5"
         >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+            <span className="text-xs font-semibold text-foreground">
+              {isAr ? "إعداد التطبيق المخصص" : "Custom App Configuration"}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowOpenApi((v) => !v)}
+              className="h-8 gap-1.5 text-xs whitespace-nowrap shrink-0"
+            >
+              <FileJson className="size-3.5 text-primary" aria-hidden="true" />
+              <span>{isAr ? "استيراد OpenAPI" : "Import OpenAPI"}</span>
+            </Button>
+          </div>
+
+          {showOpenApi && (
+            <div className="space-y-2.5 rounded-lg border bg-muted/30 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOpenApiMode("url")}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                    openApiMode === "url"
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-background text-muted-foreground"
+                  }`}
+                >
+                  {isAr ? "رابط HTTPS" : "HTTPS URL"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenApiMode("json")}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                    openApiMode === "json"
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border bg-background text-muted-foreground"
+                  }`}
+                >
+                  {isAr ? "لصق JSON" : "Paste JSON"}
+                </button>
+              </div>
+              {openApiMode === "url" ? (
+                <Input
+                  type="url"
+                  dir="ltr"
+                  value={openApiUrl}
+                  onChange={(e) => setOpenApiUrl(e.target.value)}
+                  placeholder="https://api.example.com/openapi.json"
+                  className="min-h-9 font-mono text-xs"
+                />
+              ) : (
+                <textarea
+                  rows={4}
+                  dir="ltr"
+                  value={openApiJson}
+                  onChange={(e) => setOpenApiJson(e.target.value)}
+                  placeholder='{"openapi":"3.0.3","info":{"title":"My API"},"servers":[{"url":"https://api.example.com"}],"paths":{...}}'
+                  className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                />
+              )}
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={importingSpec}
+                  onClick={() => void handleImportOpenApi()}
+                  className="h-8 text-xs"
+                >
+                  {importingSpec
+                    ? isAr ? "جارٍ الاستيراد..." : "Importing..."
+                    : isAr ? "تعبئة الحقول تلقائياً" : "Auto-Fill From Spec"}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {importedToolsPreview.length > 0 && (
+            <div className="rounded-lg border bg-muted/20 p-3 space-y-1.5">
+              <p className="text-[11px] font-medium text-foreground tabular-nums">
+                {isAr
+                  ? `تم اكتشاف ${importedToolsPreview.length} عملية من OpenAPI:`
+                  : `Detected ${importedToolsPreview.length} operations from OpenAPI:`}
+              </p>
+              <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto" dir="ltr">
+                {importedToolsPreview.slice(0, 12).map((tool) => (
+                  <span
+                    key={`${tool.method}:${tool.path}`}
+                    className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    {tool.method} {tool.path}
+                  </span>
+                ))}
+                {importedToolsPreview.length > 12 && (
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    +{importedToolsPreview.length - 12}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor="custom-app-name" className="text-xs">
@@ -434,59 +633,76 @@ export function CustomAppsPanel() {
           {services.map((svc) => {
             const isBusy = busyId === svc.id;
             const confirming = confirmDeleteId === svc.id;
+            const isMcp = svc.kind === "mcp" || /\/mcp(?:\/|$)/i.test(svc.endpointUrl);
+            const discoveredTools = discoveredByService[svc.id];
             return (
               <div
                 key={svc.id}
-                className="flex flex-wrap items-center justify-between gap-4 p-4"
+                className="space-y-2.5 p-4"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <span className="text-sm font-semibold text-foreground">{svc.name}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {svc.kind} · {svc.authType} · {svc.transport}
-                    </span>
-                    <span
-                      className={`text-[11px] font-medium ${
-                        svc.status === "healthy"
-                          ? "text-emerald-700 dark:text-emerald-400"
-                          : svc.status === "error" || svc.status === "unreachable"
-                            ? "text-destructive"
-                            : "text-muted-foreground"
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span className="text-sm font-semibold text-foreground">{svc.name}</span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {svc.kind} · {svc.authType} · {svc.transport}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          svc.status === "healthy"
+                            ? "text-emerald-700 dark:text-emerald-400"
+                            : svc.status === "error" || svc.status === "unreachable"
+                              ? "text-destructive"
+                              : "text-muted-foreground"
+                        }`}
+                      >
+                        {svc.status}
+                      </span>
+                    </div>
+                    <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground rtl:text-right ltr:text-left">
+                      {svc.endpointUrl}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleToggleMcp(svc)}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        svc.aiEnabled
+                          ? "border-primary/40 bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground"
                       }`}
                     >
-                      {svc.status}
-                    </span>
-                  </div>
-                  <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground rtl:text-right ltr:text-left">
-                    {svc.endpointUrl}
-                  </p>
-                </div>
+                      {svc.aiEnabled ? (isAr ? "MCP مفعّل" : "MCP On") : isAr ? "MCP معطّل" : "MCP Off"}
+                    </button>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleToggleMcp(svc)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                      svc.aiEnabled
-                        ? "border-primary/40 bg-primary/10 text-primary"
-                        : "border-border bg-background text-muted-foreground"
-                    }`}
-                  >
-                    {svc.aiEnabled ? (isAr ? "MCP مفعّل" : "MCP On") : isAr ? "MCP معطّل" : "MCP Off"}
-                  </button>
+                    {isMcp && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isBusy}
+                        onClick={() => void handleDiscoverTools(svc)}
+                        className="h-8 gap-1.5 whitespace-nowrap"
+                      >
+                        <SearchCode className="size-3.5" aria-hidden="true" />
+                        <span>{isAr ? "اكتشاف الأدوات" : "Discover Tools"}</span>
+                      </Button>
+                    )}
 
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={isBusy}
-                    onClick={() => void handleTest(svc)}
-                    className="h-8 whitespace-nowrap"
-                  >
-                    <Activity className="size-3.5" aria-hidden="true" />
-                    <span>{isAr ? "اختبار" : "Test"}</span>
-                  </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isBusy}
+                      onClick={() => void handleTest(svc)}
+                      className="h-8 whitespace-nowrap"
+                    >
+                      <Activity className="size-3.5" aria-hidden="true" />
+                      <span>{isAr ? "اختبار" : "Test"}</span>
+                    </Button>
 
                   {confirming ? (
                     <div className="flex items-center gap-1">
@@ -524,6 +740,28 @@ export function CustomAppsPanel() {
                     </Button>
                   )}
                 </div>
+                </div>
+
+                {discoveredTools && discoveredTools.length > 0 && (
+                  <div className="rounded-lg border bg-muted/20 p-2.5 space-y-1.5">
+                    <p className="text-[11px] font-medium text-foreground tabular-nums">
+                      {isAr
+                        ? `الأدوات المكتشفة (${discoveredTools.length}):`
+                        : `Discovered MCP Tools (${discoveredTools.length}):`}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5" dir="ltr">
+                      {discoveredTools.map((tool) => (
+                        <span
+                          key={tool.name}
+                          title={tool.description ?? tool.name}
+                          className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+                        >
+                          {tool.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

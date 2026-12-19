@@ -66,6 +66,13 @@ export default function AdminMarketplacePage() {
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
 
+  // OpenAPI import state
+  const [showOpenApiImport, setShowOpenApiImport] = useState(false);
+  const [openApiMode, setOpenApiMode] = useState<"url" | "json">("url");
+  const [openApiUrl, setOpenApiUrl] = useState("");
+  const [openApiJson, setOpenApiJson] = useState("");
+  const [importingOpenApi, setImportingOpenApi] = useState(false);
+
   const loadApps = async () => {
     setLoading(true);
     const res = await adminFetch<{ apps: MarketplaceAppRecord[] }>("/v1/admin/marketplace-catalog");
@@ -119,6 +126,66 @@ export default function AdminMarketplacePage() {
     setIsPublished(app.isPublished);
     setIconUrl(app.iconUrl ?? "");
     setToolsJson(JSON.stringify(app.tools, null, 2));
+    setShowOpenApiImport(false);
+  };
+
+  const handleImportOpenApi = async () => {
+    const payload =
+      openApiMode === "url" ? { url: openApiUrl.trim() } : { spec: openApiJson.trim() };
+    if (openApiMode === "url" && !openApiUrl.trim()) {
+      toast.error(ar ? "أدخل رابط OpenAPI بصيغة HTTPS" : "Enter an HTTPS OpenAPI URL");
+      return;
+    }
+    if (openApiMode === "json" && !openApiJson.trim()) {
+      toast.error(ar ? "الصق مواصفة OpenAPI بصيغة JSON" : "Paste an OpenAPI JSON specification");
+      return;
+    }
+    setImportingOpenApi(true);
+    const res = await adminFetch<{
+      ok: boolean;
+      spec?: {
+        name: string;
+        description: string;
+        baseUrl: string;
+        sourceSpecVersion: string;
+        truncatedTools: boolean;
+        tools: Array<{
+          name: string;
+          description: string;
+          method: string;
+          path: string;
+          riskLevel: string;
+          parametersSchemaJson: Record<string, unknown>;
+        }>;
+      };
+    }>("/v1/admin/marketplace-catalog/import-openapi", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setImportingOpenApi(false);
+    if (!res.ok || !res.data.spec) {
+      toast.error(res.ok ? "OpenAPI import failed" : res.error);
+      return;
+    }
+    const spec = res.data.spec;
+    if (spec.name && (!name.trim() || isCreating)) setName(spec.name);
+    if (spec.name && isCreating && !slug.trim()) {
+      const derivedSlug = spec.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 48);
+      if (derivedSlug) setSlug(derivedSlug);
+    }
+    if (spec.baseUrl) setBaseUrl(spec.baseUrl);
+    if (spec.description && !description.trim()) setDescription(spec.description);
+    setToolsJson(JSON.stringify(spec.tools, null, 2));
+    setShowOpenApiImport(false);
+    toast.success(
+      ar
+        ? `تم استيراد ${spec.tools.length} أداة من OpenAPI ${spec.sourceSpecVersion}${spec.truncatedTools ? " (الحد الأقصى 50)" : ""}`
+        : `Imported ${spec.tools.length} tools from OpenAPI ${spec.sourceSpecVersion}${spec.truncatedTools ? " (capped at 50)" : ""}`,
+    );
   };
 
   const handleSaveApp = async (e: React.FormEvent) => {
@@ -415,12 +482,99 @@ export default function AdminMarketplacePage() {
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-foreground">
-                {ar ? "تعريفات أدوات MCP (JSON)" : "MCP Tool Definitions (JSON Array)"}
-              </label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "تعريفات أدوات MCP (JSON)" : "MCP Tool Definitions (JSON Array)"}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowOpenApiImport((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0"
+                >
+                  <Wrench className="h-3 w-3 text-primary" />
+                  <span>
+                    {showOpenApiImport
+                      ? ar
+                        ? "إخفاء الاستيراد"
+                        : "Hide Importer"
+                      : ar
+                        ? "استيراد OpenAPI"
+                        : "Import OpenAPI"}
+                  </span>
+                </button>
+              </div>
+
+              {showOpenApiImport && (
+                <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOpenApiMode("url")}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                        openApiMode === "url"
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground"
+                      }`}
+                    >
+                      {ar ? "رابط HTTPS" : "HTTPS URL"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOpenApiMode("json")}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
+                        openApiMode === "json"
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground"
+                      }`}
+                    >
+                      {ar ? "لصق JSON" : "Paste JSON"}
+                    </button>
+                    <span className="text-[11px] text-muted-foreground">
+                      {ar ? "يدعم OpenAPI 3.x و Swagger 2.0" : "Supports OpenAPI 3.x & Swagger 2.0 JSON"}
+                    </span>
+                  </div>
+                  {openApiMode === "url" ? (
+                    <input
+                      type="url"
+                      dir="ltr"
+                      value={openApiUrl}
+                      onChange={(e) => setOpenApiUrl(e.target.value)}
+                      placeholder="https://api.example.com/openapi.json"
+                      className="h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                    />
+                  ) : (
+                    <textarea
+                      rows={4}
+                      dir="ltr"
+                      value={openApiJson}
+                      onChange={(e) => setOpenApiJson(e.target.value)}
+                      placeholder='{"openapi":"3.0.3","info":{"title":"My API"},"servers":[{"url":"https://api.example.com"}],"paths":{...}}'
+                      className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                    />
+                  )}
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={importingOpenApi}
+                      onClick={() => void handleImportOpenApi()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                    >
+                      {importingOpenApi
+                        ? ar
+                          ? "جارٍ الاستيراد..."
+                          : "Importing..."
+                        : ar
+                          ? "تحليل واستيراد الأدوات"
+                          : "Parse & Import Tools"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <textarea
                 rows={6}
+                dir="ltr"
                 value={toolsJson}
                 onChange={(e) => setToolsJson(e.target.value)}
                 className="mt-1 w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground"

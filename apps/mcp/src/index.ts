@@ -22,6 +22,13 @@ import {
   redactSensitiveOutput,
   riskRank,
 } from "@myshell/security";
+import {
+  executeToolkitTool,
+  isToolkitTool,
+  TOOLKIT_GATEWAY_META,
+  TOOLKIT_REQUIRED_SCOPES,
+  TOOLKIT_TOOL_DEFINITIONS,
+} from "@myshell/mcp-toolkit";
 
 export const MCP_TRANSPORT = "streamable-http" as const;
 export const MCP_ENDPOINT = "/mcp" as const;
@@ -577,6 +584,7 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
+  ...TOOLKIT_TOOL_DEFINITIONS,
 ] as const;
 
 const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
@@ -608,6 +616,7 @@ const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
   docker_inspect: ["docker:read", "devices:read"],
   nginx_status: ["nginx:read", "devices:read"],
   systemctl_status: ["systemctl:read", "devices:read"],
+  ...TOOLKIT_REQUIRED_SCOPES,
 };
 
 const TOOL_GATEWAY_META: Record<string, { toolGroup: string; risk: OperationRisk }> = {
@@ -639,6 +648,7 @@ const TOOL_GATEWAY_META: Record<string, { toolGroup: string; risk: OperationRisk
   docker_inspect: { toolGroup: "docker", risk: "read" },
   nginx_status: { toolGroup: "nginx", risk: "read" },
   systemctl_status: { toolGroup: "systemctl", risk: "read" },
+  ...TOOLKIT_GATEWAY_META,
 };
 
 function hasUnknownKeys(obj: Record<string, unknown>, allowedKeys: string[]): boolean {
@@ -877,9 +887,16 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                 const approvalNote = acc.requireApprovalFor.includes(action.risk)
                   ? " [Requires Owner Approval]"
                   : "";
+                const repoScopeNote =
+                  acc.appId === "github" &&
+                  acc.installationId &&
+                  Array.isArray(acc.selectedRepos) &&
+                  acc.selectedRepos.length > 0
+                    ? ` [Repos: ${acc.selectedRepos.slice(0, 5).join(", ")}${acc.selectedRepos.length > 5 ? ` +${acc.selectedRepos.length - 5}` : ""}]`
+                    : "";
                 dynamicTools.push({
                   name: safeToolName,
-                  description: `[${acc.appId} · ${acc.accountLabel}] ${action.labelEn}: ${action.descriptionEn}${approvalNote}`,
+                  description: `[${acc.appId} · ${acc.accountLabel}] ${action.labelEn}: ${action.descriptionEn}${repoScopeNote}${approvalNote}`,
                   inputSchema: {
                     type: "object",
                     properties,
@@ -2896,6 +2913,47 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             },
           });
           return;
+        }
+
+        if (isToolkitTool(toolName)) {
+          if (!hasScope(verifiedToken, TOOLKIT_REQUIRED_SCOPES[toolName] ?? ["toolkit:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: `Forbidden: missing scope for ${toolName}` },
+            });
+            return;
+          }
+          if (
+            gateway &&
+            gateway.includeBuiltInGroups.length > 0 &&
+            !gateway.includeBuiltInGroups.includes("toolkit")
+          ) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: `Forbidden: toolkit group disabled on gateway '${gateway.slug}'` },
+            });
+            return;
+          }
+          const toolkitResult = await executeToolkitTool(toolName, args);
+          if (toolkitResult) {
+            res.status(200).json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `${toolkitResult.text}${quotaWarningSuffix}` }],
+                isError: Boolean(toolkitResult.isError || !toolkitResult.ok),
+                meta: {
+                  allowed: toolkitResult.ok,
+                  reason: toolkitResult.ok ? "permitted" : "toolkit-error",
+                  redactedCount: toolkitResult.redactedCount ?? 0,
+                  source: "myshell-mcp-toolkit",
+                },
+              },
+            });
+            return;
+          }
         }
 
         res.status(400).json({

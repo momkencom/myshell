@@ -20,6 +20,7 @@ import type {
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { getUnifiedAppManifest } from "./dynamic-marketplace.js";
+import { importOpenApiSpec } from "./openapi-importer.js";
 
 const VALID_KINDS = new Set<ServiceConnectionKind>([
   "coolify",
@@ -133,6 +134,22 @@ export class ServicesController {
       throw new BadRequestException({ error: res.error });
     }
     return { connection: res.connection };
+  }
+
+  @Post("import-openapi")
+  async importOpenApi(
+    @Body() body: { url?: string; spec?: string | Record<string, unknown> },
+  ) {
+    try {
+      const result = await importOpenApiSpec({
+        ...(typeof body?.url === "string" ? { url: body.url } : {}),
+        ...(body?.spec !== undefined ? { spec: body.spec } : {}),
+      });
+      return { ok: true, spec: result };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "openapi-import-failed";
+      throw new BadRequestException({ error: code });
+    }
   }
 
   @Patch(":id")

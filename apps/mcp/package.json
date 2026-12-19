@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@myshell/contracts": "*",
+    "@myshell/mcp-toolkit": "*",
     "@myshell/security": "*"
   },
   "scripts": {

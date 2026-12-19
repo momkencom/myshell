@@ -281,3 +281,65 @@ export async function resolveLocalSession(sessionToken: string): Promise<LocalAu
 export function revokeLocalSession(sessionToken: string): void {
   db.delete(authSessions).where(eq(authSessions.tokenHash, hashToken(sessionToken))).run();
 }
+
+export interface UserSessionSummary {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export function listUserSessions(userUid: string, currentSessionToken?: string): UserSessionSummary[] {
+  const now = new Date().toISOString();
+  const currentHash = currentSessionToken ? hashToken(currentSessionToken) : null;
+  const rows = db
+    .select({
+      id: authSessions.id,
+      tokenHash: authSessions.tokenHash,
+      createdAt: authSessions.createdAt,
+      expiresAt: authSessions.expiresAt,
+    })
+    .from(authSessions)
+    .where(and(eq(authSessions.userUid, userUid), gt(authSessions.expiresAt, now)))
+    .all();
+
+  return rows
+    .map((row) => ({
+      id: row.id,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      isCurrent: currentHash !== null && row.tokenHash === currentHash,
+    }))
+    .sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+}
+
+export function revokeUserSessionById(userUid: string, sessionId: string): boolean {
+  const deleted = db
+    .delete(authSessions)
+    .where(and(eq(authSessions.userUid, userUid), eq(authSessions.id, sessionId)))
+    .returning({ id: authSessions.id })
+    .all();
+  return deleted.length > 0;
+}
+
+export function revokeOtherUserSessions(userUid: string, currentSessionToken?: string): number {
+  const currentHash = currentSessionToken ? hashToken(currentSessionToken) : null;
+  const existing = db
+    .select({ id: authSessions.id, tokenHash: authSessions.tokenHash })
+    .from(authSessions)
+    .where(eq(authSessions.userUid, userUid))
+    .all();
+  let revoked = 0;
+  for (const row of existing) {
+    if (currentHash && row.tokenHash === currentHash) continue;
+    db.delete(authSessions)
+      .where(and(eq(authSessions.userUid, userUid), eq(authSessions.id, row.id)))
+      .run();
+    revoked += 1;
+  }
+  return revoked;
+}
+
