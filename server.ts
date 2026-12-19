@@ -1,6 +1,9 @@
 import "reflect-metadata";
+import { fork, type ChildProcess } from "node:child_process";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { WebSocketServer } from "ws";
@@ -25,6 +28,115 @@ const HOST = "0.0.0.0";
 const PORT = 3000;
 const dev = process.env.NODE_ENV !== "production";
 
+function startAdminChildServer(): Promise<{ port: number; child: ChildProcess }> {
+  return new Promise((resolve, reject) => {
+    const childPath = path.resolve(process.cwd(), "apps/admin_web/server-child.mjs");
+    const child = fork(childPath, [], {
+      execArgv: [],
+      env: { ...process.env },
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    });
+
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGTERM");
+      reject(new Error("Timed out waiting for admin Next.js child server"));
+    }, 60_000);
+    timeout.unref();
+
+    child.on("message", (msg: unknown) => {
+      if (settled || typeof msg !== "object" || msg === null) return;
+      const record = msg as { type?: string; port?: number; message?: string };
+      if (record.type === "ready" && typeof record.port === "number" && record.port > 0) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve({ port: record.port, child });
+      } else if (record.type === "error") {
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error(record.message || "Admin Next.js child server failed"));
+      }
+    });
+
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(err);
+    });
+
+    child.once("exit", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(new Error(`Admin Next.js child exited unexpectedly (code=${code}, signal=${signal})`));
+    });
+  });
+}
+
+function proxyHttpToAdmin(
+  adminPort: number,
+  req: express.Request,
+  res: express.Response,
+) {
+  const upstreamPath = req.originalUrl || req.url || "/admin";
+  const proxyReq = http.request(
+    {
+      hostname: "127.0.0.1",
+      port: adminPort,
+      path: upstreamPath,
+      method: req.method,
+      headers: { ...req.headers },
+    },
+    (proxyRes) => {
+      res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on("error", (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({ error: "admin-upstream-unavailable", message: err.message });
+    } else {
+      res.destroy();
+    }
+  });
+
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      proxyReq.destroy();
+    }
+  });
+
+  req.pipe(proxyReq);
+}
+
+function proxyUpgradeToAdmin(
+  adminPort: number,
+  req: http.IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+) {
+  const upstream = net.connect(adminPort, "127.0.0.1", () => {
+    let rawRequest = `${req.method ?? "GET"} ${req.url ?? "/admin"} HTTP/${req.httpVersion}\r\n`;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      rawRequest += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
+    }
+    rawRequest += "\r\n";
+    upstream.write(rawRequest);
+    if (head.length > 0) {
+      upstream.write(head);
+    }
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+
+  upstream.on("error", () => socket.destroy());
+  socket.on("error", () => upstream.destroy());
+}
+
 async function bootstrap() {
   const nextApp = next({
     dev,
@@ -32,15 +144,21 @@ async function bootstrap() {
   });
   const nextHandler = nextApp.getRequestHandler();
 
-  const adminNextApp = next({
-    dev,
-    dir: path.resolve(process.cwd(), "apps/admin_web"),
-  });
-  const adminNextHandler = adminNextApp.getRequestHandler();
+  const [, adminRuntime] = await Promise.all([
+    nextApp.prepare(),
+    startAdminChildServer(),
+  ]);
+  const adminPort = adminRuntime.port;
+  const adminChild = adminRuntime.child;
 
-  await Promise.all([nextApp.prepare(), adminNextApp.prepare()]);
+  const cleanupAdminChild = () => {
+    if (!adminChild.killed) {
+      adminChild.kill("SIGTERM");
+    }
+  };
+  process.on("exit", cleanupAdminChild);
+
   const nextUpgradeHandler = nextApp.getUpgradeHandler();
-  const adminNextUpgradeHandler = adminNextApp.getUpgradeHandler();
 
   const apiApp = express();
   apiApp.use(express.urlencoded({ extended: false }));
@@ -192,7 +310,7 @@ async function bootstrap() {
       return mcpApp(req, res, nextFn);
     }
     if (pathname === "/admin" || pathname.startsWith("/admin/")) {
-      return adminNextHandler(req, res);
+      return proxyHttpToAdmin(adminPort, req, res);
     }
     return nextHandler(req, res);
   });
@@ -203,7 +321,7 @@ async function bootstrap() {
   server.on("upgrade", async (req, socket, head) => {
     const pathname = (req.url ?? "/").split("?")[0] ?? "/";
     if (dev && pathname.startsWith("/admin/_next/")) {
-      return adminNextUpgradeHandler(req, socket, head);
+      return proxyUpgradeToAdmin(adminPort, req, socket, head);
     }
     if (dev && pathname.startsWith("/_next/")) {
       return nextUpgradeHandler(req, socket, head);
