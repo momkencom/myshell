@@ -81,7 +81,7 @@ export class AppsController {
     });
 
     const url = buildProviderAuthorizeUrl(
-      provider,
+      creds.scopesOverride ? { ...provider, scopes: creds.scopesOverride } : provider,
       creds.clientId,
       state,
       redirectUri,

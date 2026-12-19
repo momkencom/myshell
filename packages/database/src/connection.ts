@@ -32,6 +32,14 @@ function openDatabase(): Database.Database {
   return globalThis._myShellSqlite;
 }
 
+export function getSqliteFilePath(): string | null {
+  const configuredPath = process.env["SQLITE_PATH"];
+  const useMemoryForVitest = !configuredPath && process.env["VITEST"] === "true";
+  if (useMemoryForVitest) return null;
+  return resolve(configuredPath ?? "./data/myshell.sqlite");
+}
+
 const sqlite = openDatabase();
+export const sqliteDatabase: Database.Database = sqlite;
 export const db = drizzle(sqlite, { schema });
 export type MyShellDb = typeof db;

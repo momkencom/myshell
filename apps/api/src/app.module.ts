@@ -21,6 +21,7 @@ import { VaultController } from "./vault/vault.controller.js";
 import { EnvController } from "./env/env.controller.js";
 import { ServicesController } from "./services/services.controller.js";
 import { AppsController } from "./apps/apps.controller.js";
+import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
 
 @Module({
   controllers: [
@@ -41,6 +42,7 @@ import { AppsController } from "./apps/apps.controller.js";
     EnvController,
     ServicesController,
     AppsController,
+    McpGatewayController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],

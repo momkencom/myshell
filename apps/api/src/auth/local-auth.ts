@@ -11,7 +11,7 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-async function hashPassword(password: string): Promise<string> {
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
   const derived = (await scrypt(password, salt, KEY_LENGTH)) as Buffer;
   return `scrypt:${salt}:${derived.toString("hex")}`;

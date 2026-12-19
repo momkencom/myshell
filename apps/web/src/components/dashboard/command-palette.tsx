@@ -116,7 +116,7 @@ export function CommandPalette({
       { id: "nav-vault", group: navLabel, label: t.nav.vault, hint: "/vault", icon: Lock, action: () => router.push("/vault") },
       { id: "nav-env", group: navLabel, label: t.nav.env, hint: "/env", icon: SlidersHorizontal, action: () => router.push("/env") },
       { id: "nav-audit", group: navLabel, label: t.nav.audit, hint: "/audit", icon: FileCheck2, action: () => router.push("/audit") },
-      { id: "nav-mcp", group: navLabel, label: t.nav.mcp, hint: "/mcp", icon: Shield, action: () => router.push("/mcp") },
+      { id: "nav-mcp", group: navLabel, label: t.nav.mcp, hint: "/mcp · gateway", icon: Shield, action: () => router.push("/mcp") },
     ];
     if (isAdmin) {
       list.push({ id: "nav-accounts", group: navLabel, label: t.nav.users, hint: "/accounts", icon: Users, action: () => router.push("/accounts") });

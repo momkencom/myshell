@@ -286,6 +286,7 @@ export interface AppExecutionLogRecord {
 export interface AppOAuthProviderStatus {
   appId: string;
   configured: boolean;
+  source?: "database" | "env" | "missing";
   clientIdEnvVar: string;
   clientSecretEnvVar: string;
   scopes: string[];
@@ -345,6 +346,89 @@ export interface ServiceConnectionRecord {
   updatedAt: string;
 }
 
+export type McpGatewayAuthMode = "bearer" | "oauth-or-bearer";
+export type McpGatewayDefaultDecision = "allow" | "deny";
+export type McpGatewayUpstreamType = "mcp-server" | "app-toolkit" | "device-group" | "gateway";
+export type McpGatewayPolicyDecision = "permitted" | "denied" | "approval-required";
+export type McpGatewayLogStatus = "success" | "error" | "denied" | "approval-required";
+
+export interface McpGatewayDiscoveredTool {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  risk?: OperationRisk;
+}
+
+export interface McpGatewayServerBindingRecord {
+  id: string;
+  gatewayId: string;
+  serviceId: string;
+  serviceName: string;
+  serviceKind: ServiceConnectionKind;
+  serviceTransport: ServiceTransport;
+  serviceEndpointUrl: string;
+  serviceStatus: ServiceConnectionStatus;
+  aiEnabled: boolean;
+  toolPrefix: string;
+  enabled: boolean;
+  discoveredTools: McpGatewayDiscoveredTool[];
+  allowedTools: string[];
+  blockedTools: string[];
+  requireApprovalTools: string[];
+  maxRisk: OperationRisk;
+  lastSyncedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpGatewayRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  authMode: McpGatewayAuthMode;
+  defaultDecision: McpGatewayDefaultDecision;
+  maxRisk: OperationRisk;
+  requireApprovalFor: OperationRisk[];
+  rateLimitPerMin: number;
+  allowedTokenIds: string[];
+  includeBuiltInGroups: string[];
+  includeAppIds: string[];
+  servers: McpGatewayServerBindingRecord[];
+  totalCalls: number;
+  deniedCalls: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpGatewayLogRecord {
+  id: string;
+  gatewayId: string;
+  gatewaySlug: string;
+  gatewayName: string;
+  tokenId?: string;
+  tokenName: string;
+  tokenPrefix?: string;
+  clientAgent: string;
+  rpcMethod: string;
+  upstreamType: McpGatewayUpstreamType;
+  upstreamId?: string;
+  upstreamName: string;
+  toolName: string;
+  originalToolName: string;
+  risk: OperationRisk;
+  decision: McpGatewayPolicyDecision;
+  policyReason: string;
+  status: McpGatewayLogStatus;
+  httpStatus: number;
+  latencyMs: number;
+  redactedCount: number;
+  argsPreview: string;
+  resultPreview: string;
+  createdAt: string;
+}
+
 export interface PlatformOverviewResponse {
   totalDevices: number;
   onlineDevices: number;
@@ -366,3 +450,4 @@ export interface PlatformOverviewResponse {
   mcpTokens: McpClientTokenRecord[];
   jobs: JobRecord[];
 }
+

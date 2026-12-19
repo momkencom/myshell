@@ -171,8 +171,8 @@ export default function AdminOverviewPage() {
               title={ar ? "جاهزية مزودي OAuth" : "OAuth Provider Readiness"}
               description={
                 ar
-                  ? `${overview.system.oauthConfiguredCount} من ${overview.system.oauthTotalCount} مزود جاهز في البيئة الحالية`
-                  : `${overview.system.oauthConfiguredCount} of ${overview.system.oauthTotalCount} providers configured via environment variables`
+                  ? `${overview.system.oauthConfiguredCount} من ${overview.system.oauthTotalCount} مزود جاهز (قاعدة البيانات أو البيئة)`
+                  : `${overview.system.oauthConfiguredCount} of ${overview.system.oauthTotalCount} providers ready (DB or env)`
               }
               actions={
                 <Link
@@ -233,15 +233,19 @@ export default function AdminOverviewPage() {
                   </dd>
                 </div>
                 <div className="flex items-center justify-between px-4 py-2.5">
-                  <dt className="text-muted-foreground">{ar ? "مفتاح الخزنة" : "MYSHELL_VAULT_KEY"}</dt>
+                  <dt className="text-muted-foreground">{ar ? "مفتاح الخزنة" : "Vault Key"}</dt>
                   <dd>
                     <StatusDot
                       tone={overview.system.vaultKeyConfigured ? "positive" : "warning"}
                       label={
                         overview.system.vaultKeyConfigured
-                          ? ar
-                            ? "مضبوط"
-                            : "Configured"
+                          ? overview.system.vaultKeySource === "local-file"
+                            ? ar
+                              ? "محلي تلقائي"
+                              : "Auto (local)"
+                            : ar
+                              ? "بيئة الخادم"
+                              : "Env"
                           : ar
                             ? "غير مضبوط"
                             : "Unset"
@@ -271,6 +275,15 @@ export default function AdminOverviewPage() {
                     {overview.apps.triggersEnabled}/{overview.apps.triggersTotal} ({overview.apps.triggerEventsTotal})
                   </dd>
                 </div>
+                {overview.mcpGateway ? (
+                  <div className="flex items-center justify-between px-4 py-2.5">
+                    <dt className="text-muted-foreground">{ar ? "بوابات MCP" : "MCP Gateways"}</dt>
+                    <dd className="tabular-nums text-foreground">
+                      {overview.mcpGateway.gatewaysEnabled}/{overview.mcpGateway.gatewaysTotal} ·{" "}
+                      {overview.mcpGateway.logsTotal} {ar ? "استدعاء" : "calls"}
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
             </SurfaceCard>
           </div>

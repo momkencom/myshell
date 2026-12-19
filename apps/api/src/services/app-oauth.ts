@@ -1,5 +1,13 @@
 import crypto from "node:crypto";
+import { eq } from "drizzle-orm";
 import type { AppOAuthProviderStatus } from "@myshell/contracts";
+import {
+  db,
+  decryptSecretValue,
+  encryptSecretValue,
+  maskSecretValue,
+  platformOAuthConfigs,
+} from "@myshell/database";
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
@@ -133,25 +141,231 @@ export function getOAuthRedirectUri(): string {
   return `${getAppUrl()}${OAUTH_CALLBACK_PATH}`;
 }
 
+function readDbOAuthConfigRow(appId: string): typeof platformOAuthConfigs.$inferSelect | undefined {
+  try {
+    return db
+      .select()
+      .from(platformOAuthConfigs)
+      .where(eq(platformOAuthConfigs.appId, appId))
+      .limit(1)
+      .get();
+  } catch {
+    return undefined;
+  }
+}
+
 export function getOAuthProviderCredentials(
   provider: AppOAuthProviderConfig,
-): { clientId: string; clientSecret: string } | null {
+): { clientId: string; clientSecret: string; source: "database" | "env"; scopesOverride?: string[] } | null {
+  const dbRow = readDbOAuthConfigRow(provider.appId);
+  if (dbRow) {
+    if (!dbRow.enabled) return null;
+    try {
+      const clientSecret = decryptSecretValue({
+        ciphertext: dbRow.clientSecretCiphertext,
+        iv: dbRow.clientSecretIv,
+        authTag: dbRow.clientSecretAuthTag,
+      });
+      const scopesOverride = dbRow.scopesOverride
+        ? dbRow.scopesOverride
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+      return {
+        clientId: dbRow.clientId,
+        clientSecret,
+        source: "database",
+        ...(scopesOverride && scopesOverride.length > 0 ? { scopesOverride } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   const clientId = process.env[provider.clientIdEnvVar]?.trim();
   const clientSecret = process.env[provider.clientSecretEnvVar]?.trim();
   if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret };
+  return { clientId, clientSecret, source: "env" };
 }
 
 export function listOAuthProviderStatuses(): AppOAuthProviderStatus[] {
-  return Object.values(APP_OAUTH_PROVIDERS).map((provider) => ({
-    appId: provider.appId,
-    configured: Boolean(getOAuthProviderCredentials(provider)),
-    clientIdEnvVar: provider.clientIdEnvVar,
-    clientSecretEnvVar: provider.clientSecretEnvVar,
-    scopes: provider.scopes,
-    callbackPath: OAUTH_CALLBACK_PATH,
-    setupUrl: provider.setupUrl,
-  }));
+  return Object.values(APP_OAUTH_PROVIDERS).map((provider) => {
+    const creds = getOAuthProviderCredentials(provider);
+    return {
+      appId: provider.appId,
+      configured: Boolean(creds),
+      source: creds?.source ?? "missing",
+      clientIdEnvVar: provider.clientIdEnvVar,
+      clientSecretEnvVar: provider.clientSecretEnvVar,
+      scopes: creds?.scopesOverride ?? provider.scopes,
+      callbackPath: OAUTH_CALLBACK_PATH,
+      setupUrl: provider.setupUrl,
+    };
+  });
+}
+
+export interface AdminOAuthProviderView {
+  appId: string;
+  name: string;
+  configured: boolean;
+  source: "database" | "env" | "missing";
+  enabled: boolean;
+  clientIdMasked: string | null;
+  clientSecretMasked: string | null;
+  defaultScopes: string[];
+  scopesOverride: string | null;
+  clientIdEnvVar: string;
+  clientSecretEnvVar: string;
+  redirectUri: string;
+  setupUrl: string;
+  updatedAt: string | null;
+}
+
+export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
+  const redirectUri = getOAuthRedirectUri();
+  let dbRows: Array<typeof platformOAuthConfigs.$inferSelect> = [];
+  try {
+    dbRows = db.select().from(platformOAuthConfigs).all();
+  } catch {
+    dbRows = [];
+  }
+  const byApp = new Map(dbRows.map((row) => [row.appId, row]));
+
+  return Object.values(APP_OAUTH_PROVIDERS).map((provider) => {
+    const dbRow = byApp.get(provider.appId);
+    const envId = process.env[provider.clientIdEnvVar]?.trim();
+    const envSecret = process.env[provider.clientSecretEnvVar]?.trim();
+    const hasEnv = Boolean(envId && envSecret);
+
+    if (dbRow) {
+      let decryptable = true;
+      try {
+        decryptSecretValue({
+          ciphertext: dbRow.clientSecretCiphertext,
+          iv: dbRow.clientSecretIv,
+          authTag: dbRow.clientSecretAuthTag,
+        });
+      } catch {
+        decryptable = false;
+      }
+      return {
+        appId: provider.appId,
+        name: provider.name,
+        configured: Boolean(dbRow.enabled && decryptable),
+        source: "database",
+        enabled: Boolean(dbRow.enabled),
+        clientIdMasked: maskSecretValue(dbRow.clientId),
+        clientSecretMasked: dbRow.clientSecretMasked,
+        defaultScopes: provider.scopes,
+        scopesOverride: dbRow.scopesOverride ?? null,
+        clientIdEnvVar: provider.clientIdEnvVar,
+        clientSecretEnvVar: provider.clientSecretEnvVar,
+        redirectUri,
+        setupUrl: provider.setupUrl,
+        updatedAt: dbRow.updatedAt,
+      };
+    }
+
+    return {
+      appId: provider.appId,
+      name: provider.name,
+      configured: hasEnv,
+      source: hasEnv ? "env" : "missing",
+      enabled: hasEnv,
+      clientIdMasked: envId ? maskSecretValue(envId) : null,
+      clientSecretMasked: envSecret ? maskSecretValue(envSecret) : null,
+      defaultScopes: provider.scopes,
+      scopesOverride: null,
+      clientIdEnvVar: provider.clientIdEnvVar,
+      clientSecretEnvVar: provider.clientSecretEnvVar,
+      redirectUri,
+      setupUrl: provider.setupUrl,
+      updatedAt: null,
+    };
+  });
+}
+
+export function upsertAdminOAuthProviderConfig(input: {
+  actorUid: string;
+  appId: string;
+  clientId?: string;
+  clientSecret?: string;
+  scopesOverride?: string;
+  enabled?: boolean;
+}): AdminOAuthProviderView | null {
+  const provider = getOAuthProviderConfig(input.appId);
+  if (!provider) return null;
+
+  const existing = readDbOAuthConfigRow(provider.appId);
+  const clientId = input.clientId?.trim() || existing?.clientId;
+  if (!clientId) {
+    throw new Error("oauth-client-id-required");
+  }
+
+  let secretPayload:
+    | { ciphertext: string; iv: string; authTag: string; maskedHint: string }
+    | undefined;
+  const rawSecret = input.clientSecret?.trim();
+  if (rawSecret) {
+    secretPayload = encryptSecretValue(rawSecret);
+  } else if (existing) {
+    secretPayload = {
+      ciphertext: existing.clientSecretCiphertext,
+      iv: existing.clientSecretIv,
+      authTag: existing.clientSecretAuthTag,
+      maskedHint: existing.clientSecretMasked,
+    };
+  } else {
+    throw new Error("oauth-client-secret-required");
+  }
+
+  const now = new Date().toISOString();
+  const enabled = input.enabled ?? existing?.enabled ?? true;
+  const scopesOverride =
+    input.scopesOverride !== undefined
+      ? input.scopesOverride.trim() || null
+      : existing?.scopesOverride ?? null;
+
+  db.insert(platformOAuthConfigs)
+    .values({
+      appId: provider.appId,
+      clientId,
+      clientSecretCiphertext: secretPayload.ciphertext,
+      clientSecretIv: secretPayload.iv,
+      clientSecretAuthTag: secretPayload.authTag,
+      clientSecretMasked: secretPayload.maskedHint,
+      scopesOverride,
+      enabled,
+      updatedByUid: input.actorUid,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: platformOAuthConfigs.appId,
+      set: {
+        clientId,
+        clientSecretCiphertext: secretPayload.ciphertext,
+        clientSecretIv: secretPayload.iv,
+        clientSecretAuthTag: secretPayload.authTag,
+        clientSecretMasked: secretPayload.maskedHint,
+        scopesOverride,
+        enabled,
+        updatedByUid: input.actorUid,
+        updatedAt: now,
+      },
+    })
+    .run();
+
+  return listAdminOAuthProviderConfigs().find((item) => item.appId === provider.appId) ?? null;
+}
+
+export function deleteAdminOAuthProviderConfig(appId: string): boolean {
+  const deleted = db
+    .delete(platformOAuthConfigs)
+    .where(eq(platformOAuthConfigs.appId, appId))
+    .returning({ appId: platformOAuthConfigs.appId })
+    .all();
+  return deleted.length > 0;
 }
 
 export function parseCookieHeader(header: string | undefined, name: string): string | undefined {

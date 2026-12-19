@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { KeyRound, Search, Shield, Users } from "lucide-react";
+import { KeyRound, Plus, Search, Shield, Users, X } from "lucide-react";
 import { useAdmin } from "@/components/admin-providers";
 import {
   EmptyState,
@@ -27,6 +27,19 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useState("");
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
+
+  // Create user form state
+  const [showCreate, setShowCreate] = useState(false);
+  const [newEmail, setNewEmail] = useState("");
+  const [newDisplayName, setNewDisplayName] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [newRole, setNewRole] = useState<"member" | "admin">("member");
+  const [creating, setCreating] = useState(false);
+
+  // Reset password target state
+  const [resetTarget, setResetTarget] = useState<AdminManagedUser | null>(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState("");
+  const [resetting, setResetting] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -68,6 +81,100 @@ export default function AdminUsersPage() {
     () => sessions.filter((s) => s.active),
     [sessions],
   );
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 12) {
+      toast.error(ar ? "كلمة المرور يجب أن تكون 12 حرفاً على الأقل" : "Password must be at least 12 characters");
+      return;
+    }
+    setCreating(true);
+    const res = await adminFetch<{ ok: boolean; user?: AdminManagedUser; error?: string }>("/v1/admin/users", {
+      method: "POST",
+      body: JSON.stringify({
+        email: newEmail.trim(),
+        displayName: newDisplayName.trim() || undefined,
+        password: newPassword,
+        role: newRole,
+      }),
+    });
+    setCreating(false);
+    if (!res.ok) {
+      const msg =
+        res.error === "email-already-registered"
+          ? ar
+            ? "البريد الإلكتروني مسجل بالفعل"
+            : "Email is already registered"
+          : res.error === "weak-password"
+            ? ar
+              ? "كلمة المرور ضعيفة (12 حرفاً على الأقل)"
+              : "Password must be at least 12 characters"
+            : res.error;
+      toast.error(msg);
+      return;
+    }
+    toast.success(ar ? `تم إنشاء الحساب ${newEmail.trim()}` : `Created user ${newEmail.trim()}`);
+    setNewEmail("");
+    setNewDisplayName("");
+    setNewPassword("");
+    setNewRole("member");
+    setShowCreate(false);
+    void loadData();
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPasswordVal.length < 12) {
+      toast.error(ar ? "كلمة المرور الجديدة 12 حرفاً على الأقل" : "New password must be at least 12 characters");
+      return;
+    }
+    setResetting(true);
+    const res = await adminFetch<{ ok: boolean; revokedSessions?: number }>(
+      `/v1/admin/users/${encodeURIComponent(resetTarget.uid)}/reset-password`,
+      {
+        method: "POST",
+        body: JSON.stringify({ newPassword: resetPasswordVal }),
+      },
+    );
+    setResetting(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success(
+      ar
+        ? `تم تعيين كلمة مرور جديدة لـ ${resetTarget.email} وإنهاء ${res.data.revokedSessions ?? 0} جلسة`
+        : `Password reset for ${resetTarget.email} (${res.data.revokedSessions ?? 0} session(s) revoked)`,
+    );
+    setResetTarget(null);
+    setResetPasswordVal("");
+    void loadData();
+  };
+
+  const handleDeleteUser = async (target: AdminManagedUser) => {
+    setBusyUid(target.uid);
+    const res = await adminFetch(`/v1/admin/users/${encodeURIComponent(target.uid)}`, {
+      method: "DELETE",
+    });
+    setBusyUid(null);
+    if (!res.ok) {
+      const msg =
+        res.error === "cannot-delete-self"
+          ? ar
+            ? "لا يمكنك حذف حسابك الحالي"
+            : "Cannot delete your own account"
+          : res.error === "last-admin-required"
+            ? ar
+              ? "لا يمكن حذف آخر مشرف في المنصة"
+              : "Cannot delete the last admin"
+            : res.error;
+      toast.error(msg);
+      return;
+    }
+    toast.success(ar ? `تم حذف الحساب ${target.email}` : `Deleted user ${target.email}`);
+    void loadData();
+  };
 
   const handleRoleToggle = async (target: AdminManagedUser) => {
     const nextRole = target.role === "admin" ? "member" : "admin";
@@ -142,10 +249,163 @@ export default function AdminUsersPage() {
         title={ar ? "إدارة المستخدمين والجلسات النشطة" : "Users & Active Sessions"}
         description={
           ar
-            ? "ترقية أو خفض أدوار المشرفين، ومراقبة جلسات تسجيل الدخول الحية مع إمكانية الإنهاء الفوري."
-            : "Manage admin/member roles with built-in last-admin protection and force-revoke active sessions."
+            ? "إنشاء الحسابات وإعادة تعيين كلمات المرور وترقية الأدوار والحذف الآمن مع إدارة الجلسات الحية."
+            : "Create accounts, reset passwords, manage admin/member roles, delete accounts safely, and force-revoke active sessions."
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => setShowCreate((prev) => !prev)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            {showCreate ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            <span>
+              {showCreate
+                ? ar
+                  ? "إغلاق"
+                  : "Close"
+                : ar
+                  ? "إضافة مستخدم"
+                  : "Create User"}
+            </span>
+          </button>
         }
       />
+
+      {showCreate ? (
+        <SurfaceCard
+          title={ar ? "إنشاء حساب مستخدم جديد" : "Create Platform User"}
+          description={
+            ar
+              ? "يُحفظ المرور بتشفير scrypt مباشرة في قاعدة البيانات."
+              : "Passwords are hashed with scrypt server-side and require at least 12 characters."
+          }
+        >
+          <form onSubmit={handleCreateUser} className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label htmlFor="new-user-email" className="block text-xs font-medium text-foreground">
+                {ar ? "البريد الإلكتروني" : "Email"}
+              </label>
+              <input
+                id="new-user-email"
+                type="email"
+                required
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="operator@company.com"
+                className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-user-name" className="block text-xs font-medium text-foreground">
+                {ar ? "الاسم (اختياري)" : "Display Name"}
+              </label>
+              <input
+                id="new-user-name"
+                type="text"
+                value={newDisplayName}
+                onChange={(e) => setNewDisplayName(e.target.value)}
+                placeholder={ar ? "اسم العضو" : "Ops Operator"}
+                className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-user-pass" className="block text-xs font-medium text-foreground">
+                {ar ? "كلمة المرور (12+ حرف)" : "Password (12+ chars)"}
+              </label>
+              <input
+                id="new-user-pass"
+                type="password"
+                required
+                minLength={12}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="••••••••••••"
+                className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="new-user-role" className="block text-xs font-medium text-foreground">
+                {ar ? "الصلاحية" : "Role"}
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <select
+                  id="new-user-role"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as "member" | "admin")}
+                  className="h-8.5 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="member">member</option>
+                  <option value="admin">admin</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="h-8.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                >
+                  {creating ? "..." : ar ? "إنشاء" : "Create"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </SurfaceCard>
+      ) : null}
+
+      {resetTarget ? (
+        <SurfaceCard
+          title={
+            ar
+              ? `إعادة تعيين كلمة مرور: ${resetTarget.email}`
+              : `Reset Password: ${resetTarget.email}`
+          }
+          description={
+            ar
+              ? "سيتم إنهاء جميع جلسات هذا المستخدم تلقائياً عند الحفظ."
+              : "All active sessions for this user will be immediately invalidated."
+          }
+          actions={
+            <button
+              type="button"
+              onClick={() => {
+                setResetTarget(null);
+                setResetPasswordVal("");
+              }}
+              className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              {ar ? "إلغاء" : "Cancel"}
+            </button>
+          }
+        >
+          <form onSubmit={handleResetPasswordSubmit} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-end">
+            <div className="flex-1 sm:max-w-sm">
+              <label htmlFor="reset-pass-input" className="block text-xs font-medium text-foreground">
+                {ar ? "كلمة المرور الجديدة (12 حرفاً على الأقل)" : "New Password (min 12 chars)"}
+              </label>
+              <input
+                id="reset-pass-input"
+                type="password"
+                required
+                minLength={12}
+                value={resetPasswordVal}
+                onChange={(e) => setResetPasswordVal(e.target.value)}
+                placeholder="••••••••••••"
+                className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:border-ring focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={resetting}
+              className="h-8.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {resetting
+                ? "..."
+                : ar
+                  ? "تأكيد إعادة التعيين"
+                  : "Save & Revoke Sessions"}
+            </button>
+          </form>
+        </SurfaceCard>
+      ) : null}
 
       <SurfaceCard
         title={ar ? `الحسابات المسجلة (${users.length})` : `Registered Accounts (${users.length})`}
@@ -171,7 +431,7 @@ export default function AdminUsersPage() {
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-start text-xs">
+            <table className="w-full min-w-[840px] text-start text-xs">
               <thead className="border-b border-border/80 bg-muted/40 text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "المستخدم" : "User"}</th>
@@ -197,7 +457,9 @@ export default function AdminUsersPage() {
                             </span>
                           ) : null}
                         </p>
-                        <p className="font-mono text-[11px] text-muted-foreground">{u.email}</p>
+                        <p dir="ltr" className="font-mono text-[11px] text-muted-foreground rtl:text-right">
+                          {u.email}
+                        </p>
                       </td>
                       <td className="px-4 py-3">
                         <StatusDot
@@ -210,7 +472,7 @@ export default function AdminUsersPage() {
                         {formatDateTime(u.createdAt, ar)}
                       </td>
                       <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <InlineConfirmButton
                             destructive={u.role === "admin"}
                             disabled={isBusy || (isSelf && u.role === "admin")}
@@ -226,11 +488,28 @@ export default function AdminUsersPage() {
                             confirmLabel={ar ? "تأكيد" : "Confirm"}
                             onConfirm={() => handleRoleToggle(u)}
                           />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setResetTarget(u);
+                              setResetPasswordVal("");
+                            }}
+                            className="inline-flex items-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                          >
+                            {ar ? "تعيين كلمة مرور" : "Reset password"}
+                          </button>
                           <InlineConfirmButton
                             disabled={isBusy || count === 0}
                             label={ar ? "إنهاء الجلسات" : "Revoke sessions"}
                             confirmLabel={ar ? "تأكيد الإنهاء" : "Confirm"}
                             onConfirm={() => handleRevokeUserSessions(u)}
+                          />
+                          <InlineConfirmButton
+                            disabled={isBusy || isSelf}
+                            label={ar ? "حذف" : "Delete"}
+                            confirmLabel={ar ? "تأكيد الحذف" : "Confirm delete"}
+                            onConfirm={() => handleDeleteUser(u)}
                           />
                         </div>
                       </td>

@@ -49,7 +49,9 @@ async function bootstrap() {
 
   const mcpApp = express();
   mcpApp.use(express.json({ limit: "64kb" }));
-  mcpApp.all("/", createMcpHttpHandler(store));
+  const mcpHandler = createMcpHttpHandler(store);
+  mcpApp.all("/", mcpHandler);
+  mcpApp.all("/gw/:slug", mcpHandler);
 
   const rootApp = express();
   // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
@@ -149,15 +151,7 @@ async function bootstrap() {
 
   rootApp.use(async (req, res, nextFn) => {
     const pathname = req.url.split("?")[0] ?? "/";
-    if (
-      pathname === "/v1" ||
-      pathname.startsWith("/v1/") ||
-      pathname === "/.well-known/oauth-protected-resource" ||
-      pathname === "/.well-known/oauth-authorization-server" ||
-      pathname === "/oauth/register" ||
-      pathname === "/oauth/authorize" ||
-      pathname === "/oauth/token"
-    ) {
+    if (pathname === "/.well-known/oauth-protected-resource" || pathname.startsWith("/.well-known/oauth-protected-resource/") || pathname === "/.well-known/oauth-authorization-server" || pathname === "/oauth/register" || pathname === "/oauth/authorize" || pathname === "/oauth/token" || pathname === "/v1" || pathname.startsWith("/v1/")) {
       return apiApp(req, res, nextFn);
     }
 
@@ -191,8 +185,10 @@ async function bootstrap() {
       (Boolean(req.headers.rsc) ||
         Boolean(req.headers["next-router-state-tree"]) ||
         accept.includes("text/html"));
-    if (pathname === MCP_ENDPOINT && !isNextMcpUiRequest) {
-      req.url = "/";
+    const isMcpGatewayRoute =
+      pathname === MCP_ENDPOINT || /^\/mcp\/gw\/[a-zA-Z0-9_-]{2,48}$/.test(pathname);
+    if (isMcpGatewayRoute && !isNextMcpUiRequest) {
+      req.url = pathname === MCP_ENDPOINT ? "/" : pathname.slice(MCP_ENDPOINT.length);
       return mcpApp(req, res, nextFn);
     }
     if (pathname === "/admin" || pathname.startsWith("/admin/")) {

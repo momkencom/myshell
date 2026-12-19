@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   Inject,
+  Param,
   Post,
   Query,
   Req,
@@ -26,6 +27,12 @@ const ALL_SCOPES = [
   "jobs:write",
   "terminal:exec",
   "security:read",
+  "services:read",
+  "services:invoke",
+  "env:read",
+  "docker:read",
+  "nginx:read",
+  "systemctl:read",
 ];
 
 function resolveOrigin(req: Request): string {
@@ -65,7 +72,20 @@ export class OAuthController {
       authorization_servers: [origin],
       scopes_supported: ALL_SCOPES,
       bearer_methods_supported: ["header"],
-      resource_documentation: `${origin}/`,
+      resource_documentation: `${origin}/documentation/mcp`,
+    };
+  }
+
+  @Get(".well-known/oauth-protected-resource/mcp/gw/:slug")
+  gatewayProtectedResourceMetadata(@Req() req: Request, @Param("slug") slug: string) {
+    const origin = resolveOrigin(req);
+    const cleanSlug = /^[a-zA-Z0-9_-]{2,48}$/.test(slug) ? slug : "default";
+    return {
+      resource: `${origin}/mcp/gw/${cleanSlug}`,
+      authorization_servers: [origin],
+      scopes_supported: ALL_SCOPES,
+      bearer_methods_supported: ["header"],
+      resource_documentation: `${origin}/documentation/mcp`,
     };
   }
 

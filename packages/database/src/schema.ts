@@ -350,3 +350,99 @@ export const serviceConnections = sqliteTable("service_connections", {
   index("idx_service_connections_user_uid").on(table.userUid),
 ]);
 
+export const platformOAuthConfigs = sqliteTable("platform_oauth_configs", {
+  appId: text("app_id").primaryKey(),
+  clientId: text("client_id").notNull(),
+  clientSecretCiphertext: text("client_secret_ciphertext").notNull(),
+  clientSecretIv: text("client_secret_iv").notNull(),
+  clientSecretAuthTag: text("client_secret_auth_tag").notNull(),
+  clientSecretMasked: text("client_secret_masked").notNull(),
+  scopesOverride: text("scopes_override"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  updatedByUid: text("updated_by_uid"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export interface DbGatewayDiscoveredTool {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  risk?: DbRisk;
+}
+
+export const mcpGateways = sqliteTable("mcp_gateways", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  authMode: text("auth_mode").notNull().default("oauth-or-bearer"),
+  defaultDecision: text("default_decision").notNull().default("allow"),
+  maxRisk: text("max_risk").notNull().default("write"),
+  requireApprovalForJson: text("require_approval_for_json", { mode: "json" }).$type<DbRisk[]>().notNull(),
+  rateLimitPerMin: integer("rate_limit_per_min").notNull().default(120),
+  allowedTokenIdsJson: text("allowed_token_ids_json", { mode: "json" }).$type<string[]>().notNull(),
+  includeBuiltInGroupsJson: text("include_built_in_groups_json", { mode: "json" }).$type<string[]>().notNull(),
+  includeAppIdsJson: text("include_app_ids_json", { mode: "json" }).$type<string[]>().notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_mcp_gateways_user_slug").on(table.userUid, table.slug),
+  index("idx_mcp_gateways_user_uid").on(table.userUid),
+]);
+
+export const mcpGatewayServers = sqliteTable("mcp_gateway_servers", {
+  id: text("id").primaryKey(),
+  gatewayId: text("gateway_id").notNull().references(() => mcpGateways.id, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  serviceId: text("service_id").notNull().references(() => serviceConnections.id, { onDelete: "cascade" }),
+  toolPrefix: text("tool_prefix").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  discoveredToolsJson: text("discovered_tools_json", { mode: "json" }).$type<DbGatewayDiscoveredTool[]>().notNull(),
+  allowedToolsJson: text("allowed_tools_json", { mode: "json" }).$type<string[]>().notNull(),
+  blockedToolsJson: text("blocked_tools_json", { mode: "json" }).$type<string[]>().notNull(),
+  requireApprovalToolsJson: text("require_approval_tools_json", { mode: "json" }).$type<string[]>().notNull(),
+  maxRisk: text("max_risk").notNull().default("write"),
+  lastSyncedAt: text("last_synced_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_mcp_gateway_servers_gw_svc").on(table.gatewayId, table.serviceId),
+  index("idx_mcp_gateway_servers_gateway").on(table.gatewayId),
+  index("idx_mcp_gateway_servers_user").on(table.userUid),
+]);
+
+export const mcpGatewayLogs = sqliteTable("mcp_gateway_logs", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  gatewayId: text("gateway_id").notNull(),
+  gatewaySlug: text("gateway_slug").notNull(),
+  gatewayName: text("gateway_name").notNull(),
+  tokenId: text("token_id"),
+  tokenName: text("token_name").notNull(),
+  tokenPrefix: text("token_prefix"),
+  clientAgent: text("client_agent").notNull().default("mcp-client"),
+  rpcMethod: text("rpc_method").notNull(),
+  upstreamType: text("upstream_type").notNull(),
+  upstreamId: text("upstream_id"),
+  upstreamName: text("upstream_name").notNull(),
+  toolName: text("tool_name").notNull(),
+  originalToolName: text("original_tool_name").notNull(),
+  risk: text("risk").notNull().default("read"),
+  decision: text("decision").notNull(),
+  policyReason: text("policy_reason").notNull(),
+  status: text("status").notNull(),
+  httpStatus: integer("http_status").notNull().default(200),
+  latencyMs: integer("latency_ms").notNull().default(0),
+  redactedCount: integer("redacted_count").notNull().default(0),
+  argsPreview: text("args_preview").notNull().default(""),
+  resultPreview: text("result_preview").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_mcp_gateway_logs_user_uid").on(table.userUid),
+  index("idx_mcp_gateway_logs_gateway").on(table.gatewayId),
+  index("idx_mcp_gateway_logs_created_at").on(table.createdAt),
+]);
+
+

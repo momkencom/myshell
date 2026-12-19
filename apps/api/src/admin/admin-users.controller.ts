@@ -2,20 +2,25 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  NotFoundException,
   Param,
   Patch,
+  Post,
   Query,
   UseGuards,
 } from "@nestjs/common";
 import {
+  createManagedUser,
+  deleteManagedUser,
   listAdminAuditEvents,
-  updateManagedUserRole,
   listManagedUsers,
+  resetManagedUserPassword,
+  updateManagedUserRole,
   type ManagedUserRole,
 } from "./admin-users.js";
-import { AdminSessionGuard } from "../auth/local-session.guard.js";
-import { CurrentUid } from "../auth/local-session.guard.js";
+import { AdminSessionGuard, CurrentUid } from "../auth/local-session.guard.js";
 
 @Controller("v1/admin")
 @UseGuards(AdminSessionGuard)
@@ -23,6 +28,80 @@ export class AdminUsersController {
   @Get("users")
   async listUsers() {
     return { users: await listManagedUsers() };
+  }
+
+  @Post("users")
+  async createUser(
+    @CurrentUid() actorUid: string,
+    @Body() body: { email?: string; password?: string; displayName?: string; role?: string },
+  ) {
+    const role = body?.role === "admin" ? "admin" : body?.role === "member" || !body?.role ? "member" : null;
+    if (!role) {
+      throw new BadRequestException({ error: "invalid-role" });
+    }
+    try {
+      const user = await createManagedUser({
+        actorUid,
+        email: typeof body?.email === "string" ? body.email : "",
+        password: typeof body?.password === "string" ? body.password : "",
+        ...(typeof body?.displayName === "string" ? { displayName: body.displayName } : {}),
+        role,
+      });
+      return { ok: true, user };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "user-create-failed";
+      if (
+        code === "invalid-email" ||
+        code === "weak-password" ||
+        code === "invalid-role" ||
+        code === "email-already-registered"
+      ) {
+        throw new BadRequestException({ error: code });
+      }
+      throw error;
+    }
+  }
+
+  @Post("users/:uid/reset-password")
+  async resetPassword(
+    @CurrentUid() actorUid: string,
+    @Param("uid") targetUid: string,
+    @Body() body: { newPassword?: string },
+  ) {
+    try {
+      const res = await resetManagedUserPassword({
+        actorUid,
+        targetUid,
+        newPassword: typeof body?.newPassword === "string" ? body.newPassword : "",
+      });
+      return { ok: true, uid: targetUid, revokedSessions: res.revokedSessions };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "password-reset-failed";
+      if (code === "user-not-found") {
+        throw new NotFoundException({ error: code });
+      }
+      if (code === "weak-password") {
+        throw new BadRequestException({ error: code });
+      }
+      throw error;
+    }
+  }
+
+  @Delete("users/:uid")
+  deleteUser(@CurrentUid() actorUid: string, @Param("uid") targetUid: string) {
+    try {
+      const res = deleteManagedUser({ actorUid, targetUid });
+      return { ok: true, uid: targetUid, email: res.email };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "user-delete-failed";
+      if (code === "user-not-found") {
+        throw new NotFoundException({ error: code });
+      }
+      if (code === "cannot-delete-self" || code === "last-admin-required") {
+        throw new BadRequestException({ error: code });
+      }
+      throw error;
+    }
   }
 
   @Get("audit-events")

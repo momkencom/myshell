@@ -3,13 +3,25 @@ import type {
   AppAccountRecord,
   AppActionDefinition,
   AppExecutionSource,
+  ApprovalRequestRecord,
   DeviceRecord,
   JobRecord,
   McpClientTokenRecord,
+  McpGatewayLogRecord,
+  McpGatewayRecord,
+  McpGatewayUpstreamType,
   McpToolGroupRecord,
   OperationRisk,
   ServiceConnectionRecord,
 } from "@myshell/contracts";
+import {
+  buildFederatedToolName,
+  evaluateGatewayToolPolicy,
+  inferToolRisk,
+  isUpstreamToolAdvertised,
+  redactSensitiveOutput,
+  riskRank,
+} from "@myshell/security";
 
 export const MCP_TRANSPORT = "streamable-http" as const;
 export const MCP_ENDPOINT = "/mcp" as const;
@@ -19,6 +31,39 @@ export interface McpGatewayBackend {
   verifyMcpToken(
     rawToken: string,
   ): Promise<{ token: McpClientTokenRecord; userUid: string } | undefined>;
+  getMcpGatewayBySlug?(userUid: string, slug: string): Promise<McpGatewayRecord | undefined>;
+  countRecentGatewayCalls?(userUid: string, gatewayId: string, windowMs?: number): Promise<number>;
+  appendMcpGatewayLog?(
+    userUid: string,
+    entry: Omit<McpGatewayLogRecord, "id" | "createdAt">,
+  ): Promise<McpGatewayLogRecord>;
+  invokeGatewayUpstreamMcpTool?(
+    userUid: string,
+    serviceId: string,
+    mcpToolName: string,
+    mcpArguments: Record<string, unknown>,
+    actor: string,
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    httpStatus?: number;
+    output?: string;
+    isError?: boolean;
+    redactedCount: number;
+  }>;
+  queueGatewayApprovalRequest?(
+    userUid: string,
+    input: {
+      deviceId: string;
+      deviceName: string;
+      toolName: string;
+      risk: OperationRisk;
+      requestedBy: string;
+      reason: string;
+      argsSummary?: string;
+    },
+  ): Promise<ApprovalRequestRecord>;
   listDevices(userUid: string): Promise<DeviceRecord[]>;
   listJobs(
     userUid: string,
@@ -548,6 +593,37 @@ const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
   systemctl_status: ["systemctl:read", "devices:read"],
 };
 
+const TOOL_GATEWAY_META: Record<string, { toolGroup: string; risk: OperationRisk }> = {
+  devices_list: { toolGroup: "devices", risk: "read" },
+  files_list: { toolGroup: "files", risk: "read" },
+  files_read: { toolGroup: "files", risk: "read" },
+  files_search: { toolGroup: "files", risk: "read" },
+  files_write_patch: { toolGroup: "files", risk: "write" },
+  files_edit_block: { toolGroup: "files", risk: "write" },
+  processes_list: { toolGroup: "processes", risk: "read" },
+  process_start: { toolGroup: "processes", risk: "privileged" },
+  process_output: { toolGroup: "processes", risk: "read" },
+  process_terminate: { toolGroup: "processes", risk: "destructive" },
+  jobs_list: { toolGroup: "jobs", risk: "read" },
+  jobs_start: { toolGroup: "jobs", risk: "write" },
+  jobs_status: { toolGroup: "jobs", risk: "read" },
+  terminal_exec: { toolGroup: "terminal", risk: "privileged" },
+  browser_navigate: { toolGroup: "browser", risk: "read" },
+  browser_extract: { toolGroup: "browser", risk: "read" },
+  browser_screenshot: { toolGroup: "browser", risk: "read" },
+  browser_click: { toolGroup: "browser", risk: "write" },
+  browser_type: { toolGroup: "browser", risk: "write" },
+  security_evaluate: { toolGroup: "security", risk: "read" },
+  services_list: { toolGroup: "proxy", risk: "read" },
+  services_invoke: { toolGroup: "proxy", risk: "write" },
+  app_actions_list: { toolGroup: "apps", risk: "read" },
+  app_action_invoke: { toolGroup: "apps", risk: "write" },
+  env_list_scoped: { toolGroup: "env", risk: "read" },
+  docker_inspect: { toolGroup: "docker", risk: "read" },
+  nginx_status: { toolGroup: "nginx", risk: "read" },
+  systemctl_status: { toolGroup: "systemctl", risk: "read" },
+};
+
 function hasUnknownKeys(obj: Record<string, unknown>, allowedKeys: string[]): boolean {
   return Object.keys(obj).some((k) => !allowedKeys.includes(k));
 }
@@ -557,9 +633,20 @@ function hasScope(token: McpClientTokenRecord, requiredAny: string[]): boolean {
   return requiredAny.some((scope) => token.scopes.includes(scope));
 }
 
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
 export function createMcpHttpHandler(backend: McpGatewayBackend) {
   return async (req: Request, res: Response): Promise<void> => {
     try {
+      const rawSlug = typeof req.params?.["slug"] === "string" ? req.params["slug"].trim().toLowerCase() : "";
+      const gatewaySlug = rawSlug || "default";
+      const clientAgent =
+        (typeof req.headers["user-agent"] === "string"
+          ? req.headers["user-agent"].trim().slice(0, 80)
+          : "") || "mcp-client";
+
       const authHeader = req.headers.authorization;
       const rawToken =
         typeof authHeader === "string" && authHeader.startsWith("Bearer ")
@@ -576,9 +663,10 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         const hostHeader = req.headers["x-forwarded-host"] ?? req.headers.host ?? "127.0.0.1:3000";
         const host =
           typeof hostHeader === "string" ? hostHeader.split(",")[0]?.trim() : "127.0.0.1:3000";
+        const resourceSuffix = gatewaySlug !== "default" ? `/mcp/gw/${gatewaySlug}` : "";
         res.setHeader(
           "WWW-Authenticate",
-          `Bearer resource_metadata="${proto}://${host}/.well-known/oauth-protected-resource"`,
+          `Bearer resource_metadata="${proto}://${host}/.well-known/oauth-protected-resource${resourceSuffix}"`,
         );
         res.status(401).json({
           jsonrpc: "2.0",
@@ -589,15 +677,39 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
       }
 
       const { token: verifiedToken, userUid } = authMatch;
+      const gateway = backend.getMcpGatewayBySlug
+        ? await backend.getMcpGatewayBySlug(userUid, gatewaySlug)
+        : undefined;
+
+      if (backend.getMcpGatewayBySlug && !gateway) {
+        res.status(404).json({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32004, message: `MCP Gateway '${gatewaySlug}' not found` },
+        });
+        return;
+      }
 
       if (req.method === "GET") {
         const toolGroups = await backend.listMcpToolGroups(userUid);
         res.status(200).json({
           transport: MCP_TRANSPORT,
-          endpoint: MCP_ENDPOINT,
+          endpoint: gatewaySlug === "default" ? MCP_ENDPOINT : `/mcp/gw/${gatewaySlug}`,
           status: MCP_STATUS,
           client: verifiedToken.name,
           scopes: verifiedToken.scopes,
+          ...(gateway
+            ? {
+                gateway: {
+                  id: gateway.id,
+                  slug: gateway.slug,
+                  name: gateway.name,
+                  enabled: gateway.enabled,
+                  maxRisk: gateway.maxRisk,
+                  serversCount: gateway.servers.length,
+                },
+              }
+            : {}),
           toolGroups,
         });
         return;
@@ -644,16 +756,68 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           result: {
             protocolVersion: "2025-03-26",
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "myshell-mcp", version: "0.2.0" },
+            serverInfo: {
+              name: gateway ? `myshell-gateway:${gateway.slug}` : "myshell-mcp",
+              version: "0.3.0",
+            },
           },
         });
         return;
       }
 
       if (body.method === "tools/list") {
-        const baseTools = TOOL_DEFINITIONS.filter((tool) =>
-          hasScope(verifiedToken, TOOL_REQUIRED_SCOPES[tool.name] ?? []),
-        );
+        const listStartedAt = Date.now();
+        const gatewayPermitsToken =
+          !gateway ||
+          (gateway.enabled &&
+            (gateway.allowedTokenIds.length === 0 ||
+              gateway.allowedTokenIds.includes(verifiedToken.id)));
+
+        if (!gatewayPermitsToken) {
+          if (gateway && backend.appendMcpGatewayLog) {
+            await backend.appendMcpGatewayLog(userUid, {
+              gatewayId: gateway.id,
+              gatewaySlug: gateway.slug,
+              gatewayName: gateway.name,
+              tokenId: verifiedToken.id,
+              tokenName: verifiedToken.name,
+              tokenPrefix: verifiedToken.prefix,
+              clientAgent,
+              rpcMethod: "tools/list",
+              upstreamType: "gateway",
+              upstreamName: gateway.name,
+              toolName: "tools/list",
+              originalToolName: "tools/list",
+              risk: "read",
+              decision: "denied",
+              policyReason: !gateway.enabled
+                ? "gateway-disabled"
+                : "token-not-authorized-for-gateway",
+              status: "denied",
+              httpStatus: 200,
+              latencyMs: Date.now() - listStartedAt,
+              redactedCount: 0,
+              argsPreview: "{}",
+              resultPreview: "0 tools exposed (gateway policy)",
+            });
+          }
+          res.status(200).json({ jsonrpc: "2.0", id, result: { tools: [] } });
+          return;
+        }
+
+        const baseTools = TOOL_DEFINITIONS.filter((tool) => {
+          if (!hasScope(verifiedToken, TOOL_REQUIRED_SCOPES[tool.name] ?? [])) return false;
+          if (!gateway) return true;
+          const meta = TOOL_GATEWAY_META[tool.name] ?? { toolGroup: "devices", risk: "read" };
+          if (
+            gateway.includeBuiltInGroups.length > 0 &&
+            !gateway.includeBuiltInGroups.includes(meta.toolGroup)
+          ) {
+            return false;
+          }
+          return riskRank(meta.risk) <= riskRank(gateway.maxRisk);
+        });
+
         const dynamicTools: Array<Record<string, unknown>> = [];
         if (hasScope(verifiedToken, ["services:invoke"])) {
           try {
@@ -661,9 +825,17 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             const seenToolNames = new Set<string>();
             for (const acc of accounts) {
               if (!acc.mcpEnabled || acc.status === "expired") continue;
+              if (
+                gateway &&
+                gateway.includeAppIds.length > 0 &&
+                !gateway.includeAppIds.includes(acc.appId)
+              ) {
+                continue;
+              }
               const actions = backend.listAppActions(acc.appId);
               for (const action of actions) {
                 if (!acc.allowedRisks.includes(action.risk)) continue;
+                if (gateway && riskRank(action.risk) > riskRank(gateway.maxRisk)) continue;
                 const safeToolName = `app_${action.id.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64);
                 if (seenToolNames.has(safeToolName)) continue;
                 seenToolNames.add(safeToolName);
@@ -697,15 +869,96 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             // Keep static tools working if dynamic discovery encounters a transient error
           }
         }
+
+        const federatedTools: Array<Record<string, unknown>> = [];
+        if (gateway && hasScope(verifiedToken, ["services:read", "services:invoke"])) {
+          const seenFederated = new Set<string>();
+          for (const srv of gateway.servers) {
+            for (const tool of srv.discoveredTools) {
+              const effectiveRisk = inferToolRisk(tool.name, tool.risk);
+              if (
+                !isUpstreamToolAdvertised(
+                  {
+                    enabled: gateway.enabled,
+                    defaultDecision: gateway.defaultDecision,
+                    maxRisk: gateway.maxRisk,
+                    requireApprovalFor: gateway.requireApprovalFor,
+                    rateLimitPerMin: gateway.rateLimitPerMin,
+                    allowedTokenIds: gateway.allowedTokenIds,
+                  },
+                  {
+                    enabled: srv.enabled,
+                    aiEnabled: srv.aiEnabled,
+                    allowedTools: srv.allowedTools,
+                    blockedTools: srv.blockedTools,
+                    requireApprovalTools: srv.requireApprovalTools,
+                    maxRisk: srv.maxRisk,
+                  },
+                  tool.name,
+                  effectiveRisk,
+                )
+              ) {
+                continue;
+              }
+              if (effectiveRisk !== "read" && !hasScope(verifiedToken, ["services:invoke"])) {
+                continue;
+              }
+              const fedName = buildFederatedToolName(srv.toolPrefix, tool.name);
+              if (seenFederated.has(fedName)) continue;
+              seenFederated.add(fedName);
+              const needsApproval =
+                srv.requireApprovalTools.includes(tool.name) ||
+                gateway.requireApprovalFor.includes(effectiveRisk);
+              const approvalNote = needsApproval ? " [Requires Gateway Approval]" : "";
+              federatedTools.push({
+                name: fedName,
+                description: `[${srv.serviceName} · ${srv.toolPrefix}] ${tool.description || tool.name}${approvalNote}`,
+                inputSchema: tool.inputSchema ?? {
+                  type: "object",
+                  properties: {},
+                },
+              });
+            }
+          }
+        }
+
+        const allTools = [...baseTools, ...dynamicTools, ...federatedTools];
+        if (gateway && backend.appendMcpGatewayLog) {
+          await backend.appendMcpGatewayLog(userUid, {
+            gatewayId: gateway.id,
+            gatewaySlug: gateway.slug,
+            gatewayName: gateway.name,
+            tokenId: verifiedToken.id,
+            tokenName: verifiedToken.name,
+            tokenPrefix: verifiedToken.prefix,
+            clientAgent,
+            rpcMethod: "tools/list",
+            upstreamType: "gateway",
+            upstreamName: gateway.name,
+            toolName: "tools/list",
+            originalToolName: "tools/list",
+            risk: "read",
+            decision: "permitted",
+            policyReason: "permitted",
+            status: "success",
+            httpStatus: 200,
+            latencyMs: Date.now() - listStartedAt,
+            redactedCount: 0,
+            argsPreview: "{}",
+            resultPreview: `Exposed ${allTools.length} tools (${federatedTools.length} federated upstream)`,
+          });
+        }
+
         res.status(200).json({
           jsonrpc: "2.0",
           id,
-          result: { tools: [...baseTools, ...dynamicTools] },
+          result: { tools: allTools },
         });
         return;
       }
 
       if (body.method === "tools/call") {
+        const callStartedAt = Date.now();
         const toolName = body.params?.name;
         const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
 
@@ -717,6 +970,396 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           });
           return;
         }
+
+        const argsPreview = redactSensitiveOutput(JSON.stringify(args)).text.slice(0, 600);
+        const recentCalls =
+          gateway && backend.countRecentGatewayCalls
+            ? await backend.countRecentGatewayCalls(userUid, gateway.id, 60_000)
+            : 0;
+
+        // 1. Check federated upstream MCP server tools (`prefix__toolName`)
+        if (gateway) {
+          const matchedBinding = gateway.servers.find((srv) =>
+            toolName.startsWith(`${srv.toolPrefix}__`),
+          );
+          if (matchedBinding) {
+            const rawToolName = toolName.slice(`${matchedBinding.toolPrefix}__`.length);
+            const discovered = matchedBinding.discoveredTools.find(
+              (t) => t.name === rawToolName,
+            );
+            const effectiveRisk = inferToolRisk(rawToolName, discovered?.risk);
+            const requiredScopes =
+              effectiveRisk === "read" ? ["services:read", "services:invoke"] : ["services:invoke"];
+
+            if (!hasScope(verifiedToken, requiredScopes)) {
+              if (backend.appendMcpGatewayLog) {
+                await backend.appendMcpGatewayLog(userUid, {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  gatewayName: gateway.name,
+                  tokenId: verifiedToken.id,
+                  tokenName: verifiedToken.name,
+                  tokenPrefix: verifiedToken.prefix,
+                  clientAgent,
+                  rpcMethod: "tools/call",
+                  upstreamType: "mcp-server",
+                  upstreamId: matchedBinding.serviceId,
+                  upstreamName: matchedBinding.serviceName,
+                  toolName,
+                  originalToolName: rawToolName,
+                  risk: effectiveRisk,
+                  decision: "denied",
+                  policyReason: "insufficient-scope",
+                  status: "denied",
+                  httpStatus: 403,
+                  latencyMs: Date.now() - callStartedAt,
+                  redactedCount: 0,
+                  argsPreview,
+                  resultPreview: "Insufficient token scope",
+                });
+              }
+              res.status(403).json({
+                jsonrpc: "2.0",
+                id,
+                error: {
+                  code: -32003,
+                  message: `Insufficient scope: ${requiredScopes.join(" or ")} required`,
+                },
+              });
+              return;
+            }
+
+            const policyRes = evaluateGatewayToolPolicy({
+              gateway: {
+                enabled: gateway.enabled,
+                defaultDecision: gateway.defaultDecision,
+                maxRisk: gateway.maxRisk,
+                requireApprovalFor: gateway.requireApprovalFor,
+                rateLimitPerMin: gateway.rateLimitPerMin,
+                allowedTokenIds: gateway.allowedTokenIds,
+              },
+              server: {
+                enabled: matchedBinding.enabled,
+                aiEnabled: matchedBinding.aiEnabled,
+                allowedTools: matchedBinding.allowedTools,
+                blockedTools: matchedBinding.blockedTools,
+                requireApprovalTools: matchedBinding.requireApprovalTools,
+                maxRisk: matchedBinding.maxRisk,
+              },
+              toolName: rawToolName,
+              explicitRisk: effectiveRisk,
+              tokenId: verifiedToken.id,
+              recentCallsInWindow: recentCalls,
+              approvalGranted: args.approvalGranted === true,
+            });
+
+            if (policyRes.decision === "denied") {
+              const denialText = `Gateway Policy Denied (${policyRes.reason}) on ${matchedBinding.serviceName}/${rawToolName}`;
+              if (backend.appendMcpGatewayLog) {
+                await backend.appendMcpGatewayLog(userUid, {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  gatewayName: gateway.name,
+                  tokenId: verifiedToken.id,
+                  tokenName: verifiedToken.name,
+                  tokenPrefix: verifiedToken.prefix,
+                  clientAgent,
+                  rpcMethod: "tools/call",
+                  upstreamType: "mcp-server",
+                  upstreamId: matchedBinding.serviceId,
+                  upstreamName: matchedBinding.serviceName,
+                  toolName,
+                  originalToolName: rawToolName,
+                  risk: policyRes.effectiveRisk,
+                  decision: "denied",
+                  policyReason: policyRes.reason,
+                  status: "denied",
+                  httpStatus: 403,
+                  latencyMs: Date.now() - callStartedAt,
+                  redactedCount: 0,
+                  argsPreview,
+                  resultPreview: denialText,
+                });
+              }
+              res.status(200).json({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [{ type: "text", text: denialText }],
+                  isError: true,
+                  meta: {
+                    gatewayId: gateway.id,
+                    gatewaySlug: gateway.slug,
+                    upstreamId: matchedBinding.serviceId,
+                    decision: "denied",
+                    reason: policyRes.reason,
+                  },
+                },
+              });
+              return;
+            }
+
+            if (policyRes.decision === "approval-required") {
+              const approval = backend.queueGatewayApprovalRequest
+                ? await backend.queueGatewayApprovalRequest(userUid, {
+                    deviceId: "mcp-gateway",
+                    deviceName: `${gateway.name} · ${matchedBinding.serviceName}`,
+                    toolName: `${matchedBinding.toolPrefix}__${rawToolName}`,
+                    risk: policyRes.effectiveRisk,
+                    requestedBy: verifiedToken.name,
+                    reason: `Gateway approval gate (${policyRes.reason})`,
+                    argsSummary: argsPreview,
+                  })
+                : undefined;
+              const waitText = `Gateway Approval Required (${policyRes.reason}) before invoking ${rawToolName}.${approval ? ` Approve request ${approval.id} in MyShell Approvals.` : ""}`;
+              if (backend.appendMcpGatewayLog) {
+                await backend.appendMcpGatewayLog(userUid, {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  gatewayName: gateway.name,
+                  tokenId: verifiedToken.id,
+                  tokenName: verifiedToken.name,
+                  tokenPrefix: verifiedToken.prefix,
+                  clientAgent,
+                  rpcMethod: "tools/call",
+                  upstreamType: "mcp-server",
+                  upstreamId: matchedBinding.serviceId,
+                  upstreamName: matchedBinding.serviceName,
+                  toolName,
+                  originalToolName: rawToolName,
+                  risk: policyRes.effectiveRisk,
+                  decision: "approval-required",
+                  policyReason: policyRes.reason,
+                  status: "approval-required",
+                  httpStatus: 202,
+                  latencyMs: Date.now() - callStartedAt,
+                  redactedCount: 0,
+                  argsPreview,
+                  resultPreview: waitText,
+                });
+              }
+              res.status(200).json({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [{ type: "text", text: waitText }],
+                  isError: true,
+                  meta: {
+                    gatewayId: gateway.id,
+                    gatewaySlug: gateway.slug,
+                    upstreamId: matchedBinding.serviceId,
+                    decision: "approval-required",
+                    reason: policyRes.reason,
+                    ...(approval ? { approvalId: approval.id } : {}),
+                  },
+                },
+              });
+              return;
+            }
+
+            const upstreamArgs: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(args)) {
+              if (k !== "approvalGranted") upstreamArgs[k] = v;
+            }
+            const execRes = backend.invokeGatewayUpstreamMcpTool
+              ? await backend.invokeGatewayUpstreamMcpTool(
+                  userUid,
+                  matchedBinding.serviceId,
+                  rawToolName,
+                  upstreamArgs,
+                  verifiedToken.name,
+                )
+              : await backend.invokeServiceConnection(userUid, matchedBinding.serviceId, {
+                  actor: verifiedToken.name,
+                  mcpToolName: rawToolName,
+                  mcpArguments: upstreamArgs,
+                });
+
+            const failed = !execRes.allowed || ("isError" in execRes && execRes.isError === true);
+            const rawResultText = execRes.allowed
+              ? (execRes.output ?? "OK")
+              : `Upstream Error (${execRes.reason})`;
+            const gatewayRedacted = redactSensitiveOutput(rawResultText);
+            const resultText = gatewayRedacted.text;
+            const totalRedactedCount = execRes.redactedCount + gatewayRedacted.redactedCount;
+
+            if (backend.appendMcpGatewayLog) {
+              await backend.appendMcpGatewayLog(userUid, {
+                gatewayId: gateway.id,
+                gatewaySlug: gateway.slug,
+                gatewayName: gateway.name,
+                tokenId: verifiedToken.id,
+                tokenName: verifiedToken.name,
+                tokenPrefix: verifiedToken.prefix,
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: "mcp-server",
+                upstreamId: matchedBinding.serviceId,
+                upstreamName: matchedBinding.serviceName,
+                toolName,
+                originalToolName: rawToolName,
+                risk: policyRes.effectiveRisk,
+                decision: "permitted",
+                policyReason: "permitted",
+                status: failed ? "error" : "success",
+                httpStatus: execRes.httpStatus ?? (failed ? 502 : 200),
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: totalRedactedCount,
+                argsPreview,
+                resultPreview: resultText.slice(0, 1000),
+              });
+            }
+
+            res.status(200).json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: resultText }],
+                isError: failed,
+                meta: {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  upstreamId: matchedBinding.serviceId,
+                  upstreamName: matchedBinding.serviceName,
+                  executionMode: execRes.executionMode,
+                  httpStatus: execRes.httpStatus,
+                  redactedCount: totalRedactedCount,
+                },
+              },
+            });
+            return;
+          }
+
+          // 2. Gateway-level guardrails for built-in device tools & app_* tools
+          const isAppDynamicTool = toolName.startsWith("app_") && toolName !== "app_actions_list" && toolName !== "app_action_invoke";
+          const toolMeta = TOOL_GATEWAY_META[toolName] ?? {
+            toolGroup: isAppDynamicTool ? "apps" : "devices",
+            risk: "read" as OperationRisk,
+          };
+          const upstreamTypeForBuiltIn: McpGatewayUpstreamType =
+            toolMeta.toolGroup === "apps" || isAppDynamicTool ? "app-toolkit" : "device-group";
+          const upstreamNameForBuiltIn =
+            upstreamTypeForBuiltIn === "app-toolkit"
+              ? "Apps Marketplace"
+              : `MyShell (${toolMeta.toolGroup})`;
+
+          if (
+            !isAppDynamicTool &&
+            gateway.includeBuiltInGroups.length > 0 &&
+            !gateway.includeBuiltInGroups.includes(toolMeta.toolGroup)
+          ) {
+            const reason = "tool-group-not-attached-to-gateway";
+            if (backend.appendMcpGatewayLog) {
+              await backend.appendMcpGatewayLog(userUid, {
+                gatewayId: gateway.id,
+                gatewaySlug: gateway.slug,
+                gatewayName: gateway.name,
+                tokenId: verifiedToken.id,
+                tokenName: verifiedToken.name,
+                tokenPrefix: verifiedToken.prefix,
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: upstreamTypeForBuiltIn,
+                upstreamName: upstreamNameForBuiltIn,
+                toolName,
+                originalToolName: toolName,
+                risk: toolMeta.risk,
+                decision: "denied",
+                policyReason: reason,
+                status: "denied",
+                httpStatus: 403,
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: 0,
+                argsPreview,
+                resultPreview: `Gateway Policy Denied (${reason})`,
+              });
+            }
+            res.status(200).json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `Denied (${reason})` }],
+                isError: true,
+                meta: { gatewayId: gateway.id, decision: "denied", reason },
+              },
+            });
+            return;
+          }
+
+          const builtInPolicy = evaluateGatewayToolPolicy({
+            gateway: {
+              enabled: gateway.enabled,
+              defaultDecision: gateway.defaultDecision,
+              maxRisk: gateway.maxRisk,
+              // Device-level policy & app-level policy already enforce risk-based approvals with device/app execution payloads
+              requireApprovalFor: [],
+              rateLimitPerMin: gateway.rateLimitPerMin,
+              allowedTokenIds: gateway.allowedTokenIds,
+            },
+            toolName,
+            explicitRisk: toolMeta.risk,
+            tokenId: verifiedToken.id,
+            recentCallsInWindow: recentCalls,
+            approvalGranted: args.approvalGranted === true,
+          });
+
+          if (builtInPolicy.decision === "denied") {
+            if (backend.appendMcpGatewayLog) {
+              await backend.appendMcpGatewayLog(userUid, {
+                gatewayId: gateway.id,
+                gatewaySlug: gateway.slug,
+                gatewayName: gateway.name,
+                tokenId: verifiedToken.id,
+                tokenName: verifiedToken.name,
+                tokenPrefix: verifiedToken.prefix,
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: upstreamTypeForBuiltIn,
+                upstreamName: upstreamNameForBuiltIn,
+                toolName,
+                originalToolName: toolName,
+                risk: builtInPolicy.effectiveRisk,
+                decision: "denied",
+                policyReason: builtInPolicy.reason,
+                status: "denied",
+                httpStatus: 403,
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: 0,
+                argsPreview,
+                resultPreview: `Gateway Policy Denied (${builtInPolicy.reason})`,
+              });
+            }
+            res.status(200).json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `Denied (${builtInPolicy.reason})` }],
+                isError: true,
+                meta: {
+                  gatewayId: gateway.id,
+                  decision: "denied",
+                  reason: builtInPolicy.reason,
+                },
+              },
+            });
+            return;
+          }
+        }
+
+        let capturedStatus = 200;
+        let capturedBody: unknown = null;
+        const captureRes = {
+          status(code: number) {
+            capturedStatus = code;
+            return this;
+          },
+          json(payload: unknown) {
+            capturedBody = payload;
+            return this;
+          },
+        } as unknown as Response;
+
+        await (async (res: Response) => {
 
         if (toolName === "devices_list") {
           if (!hasScope(verifiedToken, ["devices:read"])) {
@@ -1903,10 +2546,29 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           for (const acc of accounts) {
             if (requestedAccountId && acc.id !== requestedAccountId) continue;
             if (!acc.mcpEnabled) continue;
+            if (
+              gateway &&
+              gateway.includeAppIds.length > 0 &&
+              !gateway.includeAppIds.includes(acc.appId)
+            ) {
+              continue;
+            }
             const foundAction = backend
               .listAppActions(acc.appId)
               .find((a) => `app_${a.id.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64) === toolName);
             if (foundAction) {
+              if (gateway && riskRank(foundAction.risk) > riskRank(gateway.maxRisk)) {
+                res.status(200).json({
+                  jsonrpc: "2.0",
+                  id,
+                  result: {
+                    content: [{ type: "text", text: "Denied (exceeds-max-risk)" }],
+                    isError: true,
+                    meta: { allowed: false, reason: "exceeds-max-risk" },
+                  },
+                });
+                return;
+              }
               matched = { account: acc, action: foundAction };
               break;
             }
@@ -2143,6 +2805,81 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           id,
           error: { code: -32601, message: `Unknown tool '${toolName}' denied fail-closed` },
         });
+        return;
+        })(captureRes);
+
+        if (gateway && backend.appendMcpGatewayLog && capturedBody) {
+          const bodyObj = isPlainRecord(capturedBody) ? capturedBody : {};
+          const rpcError = isPlainRecord(bodyObj.error) ? bodyObj.error : undefined;
+          const rpcResult = isPlainRecord(bodyObj.result) ? bodyObj.result : undefined;
+          const metaObj = rpcResult && isPlainRecord(rpcResult.meta) ? rpcResult.meta : undefined;
+          const isError = Boolean(rpcError) || rpcResult?.isError === true;
+          const rawReason =
+            (typeof metaObj?.reason === "string" && metaObj.reason) ||
+            (typeof rpcError?.message === "string" && rpcError.message) ||
+            (isError ? "denied-or-error" : "permitted");
+          const isApproval =
+            rawReason === "approval-required" ||
+            (metaObj?.allowed === false && rawReason.includes("approval"));
+          const isDenied =
+            capturedStatus === 403 ||
+            (!isApproval &&
+              (metaObj?.allowed === false ||
+                (Boolean(rpcError) && capturedStatus >= 400)));
+          const decision = isApproval ? "approval-required" : isDenied ? "denied" : "permitted";
+          const status = isApproval
+            ? "approval-required"
+            : isDenied
+              ? "denied"
+              : isError
+                ? "error"
+                : "success";
+
+          let preview = "";
+          if (rpcError && typeof rpcError.message === "string") {
+            preview = rpcError.message;
+          } else if (rpcResult && Array.isArray(rpcResult.content)) {
+            const firstText = rpcResult.content.find(
+              (c): c is { text: string } => isPlainRecord(c) && typeof c.text === "string",
+            );
+            if (firstText) preview = firstText.text;
+          }
+          const isAppTool =
+            toolName.startsWith("app_") ||
+            toolName === "app_actions_list" ||
+            toolName === "app_action_invoke";
+          const toolMeta = TOOL_GATEWAY_META[toolName] ?? {
+            toolGroup: isAppTool ? "apps" : "devices",
+            risk: "read" as OperationRisk,
+          };
+
+          await backend.appendMcpGatewayLog(userUid, {
+            gatewayId: gateway.id,
+            gatewaySlug: gateway.slug,
+            gatewayName: gateway.name,
+            tokenId: verifiedToken.id,
+            tokenName: verifiedToken.name,
+            tokenPrefix: verifiedToken.prefix,
+            clientAgent,
+            rpcMethod: "tools/call",
+            upstreamType: isAppTool ? "app-toolkit" : "device-group",
+            upstreamName: isAppTool ? "Apps Marketplace" : `MyShell (${toolMeta.toolGroup})`,
+            toolName,
+            originalToolName: toolName,
+            risk: toolMeta.risk,
+            decision,
+            policyReason: rawReason,
+            status,
+            httpStatus: capturedStatus,
+            latencyMs: Date.now() - callStartedAt,
+            redactedCount:
+              typeof metaObj?.redactedCount === "number" ? metaObj.redactedCount : 0,
+            argsPreview,
+            resultPreview: preview.slice(0, 1000),
+          });
+        }
+
+        res.status(capturedStatus).json(capturedBody);
         return;
       }
 

@@ -8,7 +8,12 @@ coverage
 .DS_Store
 data/*.sqlite*
 **/data/*.sqlite*
+data/.myshell-vault.key
+**/data/.myshell-vault.key
+data/backups/
+**/data/backups/
 apps/*/node_modules
 packages/*/node_modules
 apps/web/.next
+apps/admin_web/.next
 *.tsbuildinfo
