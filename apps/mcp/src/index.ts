@@ -637,11 +637,39 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
 }
 
+function isAllowedMcpOrigin(origin: string | undefined, requestHost: string): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const normalizedOrigin = parsed.origin.toLowerCase();
+    const normalizedHost = requestHost.split(",")[0]?.trim().toLowerCase() ?? "";
+    const configuredOrigins = (process.env.MCP_ALLOWED_ORIGINS ?? "")
+      .split(",")
+      .map((value) => value.trim().toLowerCase())
+      .filter(Boolean);
+    return parsed.host.toLowerCase() === normalizedHost || configuredOrigins.includes(normalizedOrigin);
+  } catch {
+    return false;
+  }
+}
+
 export function createMcpHttpHandler(backend: McpGatewayBackend) {
   return async (req: Request, res: Response): Promise<void> => {
     try {
       const rawSlug = typeof req.params?.["slug"] === "string" ? req.params["slug"].trim().toLowerCase() : "";
       const gatewaySlug = rawSlug || "default";
+      const hostHeader = req.headers["x-forwarded-host"] ?? req.headers.host ?? "";
+      const requestHost = typeof hostHeader === "string" ? hostHeader : "";
+      const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+      if (!isAllowedMcpOrigin(origin, requestHost)) {
+        res.status(403).json({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32003, message: "Forbidden: untrusted MCP Origin" },
+        });
+        return;
+      }
       const clientAgent =
         (typeof req.headers["user-agent"] === "string"
           ? req.headers["user-agent"].trim().slice(0, 80)

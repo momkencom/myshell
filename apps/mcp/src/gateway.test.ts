@@ -13,6 +13,8 @@ function invokeHandler(
     method: "GET" | "POST";
     slug?: string;
     authorization?: string;
+    origin?: string;
+    host?: string;
     body?: unknown;
   },
 ) {
@@ -25,9 +27,10 @@ function invokeHandler(
     protocol: "https",
     params: input.slug ? { slug: input.slug } : {},
     headers: {
-      host: "myshell.local",
+      host: input.host ?? "myshell.local",
       "user-agent": "vitest-mcp-client",
       ...(input.authorization ? { authorization: input.authorization } : {}),
+      ...(input.origin ? { origin: input.origin } : {}),
     },
     body: input.body ?? {},
   } as unknown as Request;
@@ -252,6 +255,34 @@ function createHarness() {
 }
 
 describe("MCP Gateway HTTP runtime handler", () => {
+  it("rejects cross-origin requests that could enable DNS rebinding", async () => {
+    const { handler } = createHarness();
+    const res = await invokeHandler(handler, {
+      method: "POST",
+      slug: "ops",
+      host: "myshell.local",
+      origin: "https://attacker.example",
+      authorization: "Bearer valid-secret-token",
+      body: { jsonrpc: "2.0", id: 1, method: "ping", params: {} },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.jsonBody).toMatchObject({ error: { message: "Forbidden: untrusted MCP Origin" } });
+  });
+
+  it("accepts same-origin MCP requests", async () => {
+    const { handler } = createHarness();
+    const res = await invokeHandler(handler, {
+      method: "POST",
+      slug: "ops",
+      host: "myshell.local",
+      origin: "https://myshell.local",
+      authorization: "Bearer valid-secret-token",
+      body: { jsonrpc: "2.0", id: 1, method: "ping", params: {} },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.jsonBody).toMatchObject({ result: {} });
+  });
+
   it("rejects standalone GET streams for the stateless Streamable HTTP endpoint", async () => {
     const { handler } = createHarness();
     const res = await invokeHandler(handler, {
