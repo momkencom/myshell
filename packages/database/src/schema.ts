@@ -445,4 +445,46 @@ export const mcpGatewayLogs = sqliteTable("mcp_gateway_logs", {
   index("idx_mcp_gateway_logs_created_at").on(table.createdAt),
 ]);
 
+export const subscriptions = sqliteTable("subscriptions", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  tier: text("tier").notNull().default("free"),
+  monthlyQuota: integer("monthly_quota").notNull().default(500),
+  currentCalls: integer("current_calls").notNull().default(0),
+  burstRateLimit: integer("burst_rate_limit").notNull().default(30),
+  renewsAt: text("renews_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_subscriptions_user_uid").on(table.userUid),
+]);
+
+export const marketplaceAppCatalog = sqliteTable("marketplace_app_catalog", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  category: text("category").notNull(),
+  description: text("description").notNull(),
+  authType: text("auth_type").notNull().default("bearer_token"),
+  authConfigJson: text("auth_config_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  baseUrl: text("base_url").notNull(),
+  isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
+  iconUrl: text("icon_url"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const marketplaceAppToolDefinitions = sqliteTable("marketplace_app_tool_definitions", {
+  id: text("id").primaryKey(),
+  appId: text("app_id").notNull().references(() => marketplaceAppCatalog.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  method: text("method").notNull().default("POST"),
+  path: text("path").notNull(),
+  parametersSchemaJson: text("parameters_schema_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  riskLevel: text("risk_level").notNull().default("read"),
+}, (table) => [
+  index("idx_marketplace_app_tools_app_id").on(table.appId),
+]);
+
+
 
