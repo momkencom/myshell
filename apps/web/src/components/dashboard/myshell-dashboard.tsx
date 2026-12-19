@@ -52,6 +52,11 @@ import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { AdminUsersSection } from "./admin-users-section";
 import { AuditSection } from "./audit-section";
 import { DeviceDetailSection } from "./device-detail-section";
+import {
+  type DeviceSubPage,
+  getDeviceSubPageMeta,
+  isDeviceSubPage,
+} from "./device-subpage-nav";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { DockerSection } from "./docker-section";
 import { EnvSection } from "./env-section";
@@ -105,10 +110,22 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   users: "/accounts",
 };
 
-function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: string } {
+function resolveTabFromPath(pathname: string): {
+  tab: NavTab;
+  deviceDetailId?: string;
+  deviceSubPage?: DeviceSubPage;
+} {
   if (pathname.startsWith("/devices/")) {
-    const id = decodeURIComponent(pathname.slice("/devices/".length).split("/")[0] || "");
-    if (id) return { tab: "deviceDetail", deviceDetailId: id };
+    const segments = pathname.slice("/devices/".length).split("/").filter(Boolean);
+    const id = segments[0] ? decodeURIComponent(segments[0]) : "";
+    const subSegment = segments[1] ? decodeURIComponent(segments[1]) : undefined;
+    if (id) {
+      return {
+        tab: "deviceDetail",
+        deviceDetailId: id,
+        deviceSubPage: isDeviceSubPage(subSegment) ? subSegment : "overview",
+      };
+    }
   }
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/files") return { tab: "files" };
@@ -129,13 +146,13 @@ function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: s
 
 export function MyShellDashboard() {
   const { t, locale, dir, toggleLocale } = useLocale();
-  const { user, authLoading, signingIn, signIn, register, signOutUser } = useAuth();
+  const { user, authLoading, signingIn, signIn, register, signOutUser, refreshUser } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
 
   const pathname = usePathname();
   const router = useRouter();
-  const { tab: activeTab, deviceDetailId } = React.useMemo(
+  const { tab: activeTab, deviceDetailId, deviceSubPage = "overview" } = React.useMemo(
     () => resolveTabFromPath(pathname),
     [pathname],
   );
@@ -182,6 +199,19 @@ export function MyShellDashboard() {
       password: string;
     }>
   >([]);
+  const [socialProviders, setSocialProviders] = React.useState<
+    Array<{
+      id: "github" | "google";
+      name: string;
+      configured: boolean;
+      redirectUri: string;
+      clientIdEnvVar: string;
+      clientSecretEnvVar: string;
+    }>
+  >([]);
+  const [socialBusy, setSocialBusy] = React.useState<string | null>(null);
+  const socialPopupRef = React.useRef<Window | null>(null);
+  const socialPollRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     setMounted(true);
@@ -247,17 +277,114 @@ export function MyShellDashboard() {
       authFetch("/v1/auth/setup/status", { cache: "no-store" }).then(
         (r) => r.json() as Promise<{ needsSetup?: boolean }>,
       ),
+      authFetch("/v1/auth/social/providers", { cache: "no-store" }).then(
+        (r) =>
+          r.json() as Promise<{
+            providers?: Array<{
+              id: "github" | "google";
+              name: string;
+              configured: boolean;
+              redirectUri: string;
+              clientIdEnvVar: string;
+              clientSecretEnvVar: string;
+            }>;
+          }>,
+      ),
     ])
-      .then(([demoData, setupData]) => {
+      .then(([demoData, setupData, socialData]) => {
         if (!active) return;
         setDemoAccounts(demoData.enabled && Array.isArray(demoData.accounts) ? demoData.accounts : []);
         setNeedsSetup(Boolean(setupData.needsSetup));
+        setSocialProviders(Array.isArray(socialData.providers) ? socialData.providers : []);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, [authLoading, user]);
+
+  React.useEffect(() => {
+    const stopPoll = () => {
+      if (socialPollRef.current !== null) {
+        window.clearInterval(socialPollRef.current);
+        socialPollRef.current = null;
+      }
+    };
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!socialPopupRef.current || event.source !== socialPopupRef.current) return;
+      const data = event.data as { type?: string; error?: string } | undefined;
+      if (data?.type === "MYSHELL_SOCIAL_AUTH_SUCCESS") {
+        stopPoll();
+        socialPopupRef.current = null;
+        setSocialBusy(null);
+        void refreshUser();
+      } else if (data?.type === "MYSHELL_SOCIAL_AUTH_ERROR") {
+        stopPoll();
+        socialPopupRef.current = null;
+        setSocialBusy(null);
+        toast.error(data.error || t.auth.signInError);
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      stopPoll();
+    };
+  }, [refreshUser, t.auth.signInError]);
+
+  const handleSocialSignIn = async (providerId: "github" | "google") => {
+    const provider = socialProviders.find((p) => p.id === providerId);
+    if (provider && !provider.configured) {
+      toast.error(
+        locale === "ar"
+          ? `أضف ${provider.clientIdEnvVar} و ${provider.clientSecretEnvVar} في الإعدادات لتفعيل الدخول عبر ${provider.name}.`
+          : `Set ${provider.clientIdEnvVar} and ${provider.clientSecretEnvVar} in Settings > Secrets to enable ${provider.name} sign-in.`,
+      );
+      return;
+    }
+    setSocialBusy(providerId);
+    try {
+      const res = await authFetch(`/v1/auth/social/${encodeURIComponent(providerId)}/url`, {
+        cache: "no-store",
+      });
+      const data = (await res.json()) as { url?: string; error?: string; clientIdEnvVar?: string };
+      if (!res.ok || !data.url) {
+        setSocialBusy(null);
+        toast.error(
+          data.error === "social-provider-not-configured"
+            ? `${providerId} OAuth is not configured (${data.clientIdEnvVar ?? ""}).`
+            : data.error || t.auth.signInError,
+        );
+        return;
+      }
+      const popup = window.open(data.url, "myshell_social_oauth", "width=600,height=700");
+      if (!popup) {
+        setSocialBusy(null);
+        toast.error(
+          locale === "ar"
+            ? "يرجى السماح بالنوافذ المنبثقة لإتمام تسجيل الدخول."
+            : "Please allow popups for this site to sign in.",
+        );
+        return;
+      }
+      socialPopupRef.current = popup;
+      if (socialPollRef.current !== null) window.clearInterval(socialPollRef.current);
+      socialPollRef.current = window.setInterval(() => {
+        if (!popup.closed) return;
+        if (socialPollRef.current !== null) {
+          window.clearInterval(socialPollRef.current);
+          socialPollRef.current = null;
+        }
+        socialPopupRef.current = null;
+        setSocialBusy(null);
+        void refreshUser();
+      }, 500);
+    } catch {
+      setSocialBusy(null);
+      toast.error(t.auth.signInError);
+    }
+  };
 
   const handleSignIn = async () => {
     try {
@@ -285,12 +412,61 @@ export function MyShellDashboard() {
     return overview?.devices.find((d) => d.id === selectedDeviceId) ?? null;
   }, [overview, selectedDeviceId, selectedDeviceRecord]);
 
-  const detailDevice = React.useMemo<DeviceRecord | null>(() => {
-    if (!overview || !deviceDetailId) return null;
-    return overview.devices.find((d) => d.id === deviceDetailId) ?? null;
-  }, [overview, deviceDetailId]);
+  const [detailDeviceRecord, setDetailDeviceRecord] = React.useState<DeviceRecord | null>(null);
+  const [detailDeviceLoading, setDetailDeviceLoading] = React.useState(false);
 
-  const handleSelectDevice = async (device: DeviceRecord) => {
+  const fetchDetailDevice = React.useCallback(async (id: string) => {
+    const requestId = ++deviceDetailRequest.current;
+    setDetailDeviceLoading(true);
+    try {
+      const response = await authFetch(`/v1/devices/${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (!response.ok) {
+        if (requestId === deviceDetailRequest.current) setDetailDeviceRecord(null);
+        return;
+      }
+      const data = (await response.json()) as { device?: DeviceRecord };
+      if (requestId === deviceDetailRequest.current) {
+        setDetailDeviceRecord(data.device ?? null);
+      }
+    } catch {
+      // Keep any overview device record visible when refresh fails.
+    } finally {
+      if (requestId === deviceDetailRequest.current) {
+        setDetailDeviceLoading(false);
+      }
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!deviceDetailId || !user) {
+      setDetailDeviceRecord(null);
+      setDetailDeviceLoading(false);
+      return;
+    }
+    void fetchDetailDevice(deviceDetailId);
+  }, [deviceDetailId, user, fetchDetailDevice]);
+
+  const detailDevice = React.useMemo<DeviceRecord | null>(() => {
+    if (!deviceDetailId) return null;
+    if (detailDeviceRecord?.id === deviceDetailId) return detailDeviceRecord;
+    return overview?.devices.find((d) => d.id === deviceDetailId) ?? null;
+  }, [overview, deviceDetailId, detailDeviceRecord]);
+
+  const refreshDetailAndOverview = React.useCallback(async () => {
+    await fetchOverview();
+    if (deviceDetailId) {
+      await fetchDetailDevice(deviceDetailId);
+    }
+  }, [fetchOverview, fetchDetailDevice, deviceDetailId]);
+
+  const handleSelectDevice = React.useCallback(
+    (device: DeviceRecord) => {
+      router.push(`/devices/${encodeURIComponent(device.id)}`);
+    },
+    [router],
+  );
+
+  const handleInspectDevice = async (device: DeviceRecord) => {
     const requestId = ++deviceDetailRequest.current;
     setSelectedDeviceId(device.id);
     setSelectedDeviceRecord(device);
@@ -368,8 +544,8 @@ export function MyShellDashboard() {
     telemetry: { title: t.sections.telemetryTitle, desc: t.sections.telemetryDesc },
     files: { title: t.sections.filesTitle, desc: t.sections.filesDesc },
     deviceDetail: {
-      title: detailDevice ? `${detailDevice.name}` : t.sections.deviceDetailTitle,
-      desc: t.sections.deviceDetailDesc,
+      title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
+      desc: getDeviceSubPageMeta(deviceSubPage, locale).desc,
     },
     services: { title: t.sections.servicesTitle, desc: t.sections.servicesDesc },
     apps: { title: t.sections.appsTitle, desc: t.sections.appsDesc },
@@ -576,6 +752,36 @@ export function MyShellDashboard() {
                 >
                   {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
                 </button>
+
+                <div className="space-y-2.5 border-t border-border/70 pt-3">
+                  <p className="text-center text-[11px] font-medium text-muted-foreground">
+                    {locale === "ar" ? "أو تسجيل الدخول عبر" : "Or continue with"}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(socialBusy) || signingIn}
+                      onClick={() => void handleSocialSignIn("github")}
+                      className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
+                    >
+                      <KeyRound className="size-3.5" aria-hidden="true" />
+                      <span>{socialBusy === "github" ? "..." : "GitHub"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(socialBusy) || signingIn}
+                      onClick={() => void handleSocialSignIn("google")}
+                      className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
+                    >
+                      <Globe className="size-3.5" aria-hidden="true" />
+                      <span>{socialBusy === "google" ? "..." : "Google"}</span>
+                    </Button>
+                  </div>
+                </div>
               </form>
 
               {demoAccounts.length > 0 && (
@@ -858,7 +1064,29 @@ export function MyShellDashboard() {
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
             <span aria-hidden="true">/</span>
-            <span className="truncate">{activeSectionMeta.title}</span>
+            {activeTab === "deviceDetail" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigateTab("devices")}
+                  className="hover:text-foreground transition-colors whitespace-nowrap shrink-0"
+                >
+                  {t.nav.devices}
+                </button>
+                <span aria-hidden="true">/</span>
+                <span className="truncate font-medium text-foreground">{activeSectionMeta.title}</span>
+                {deviceSubPage !== "overview" && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <span className="whitespace-nowrap shrink-0">
+                      {getDeviceSubPageMeta(deviceSubPage, locale).label}
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <span className="truncate">{activeSectionMeta.title}</span>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -918,14 +1146,16 @@ export function MyShellDashboard() {
 
         {/* Main Viewport */}
         <main id="main-content" tabIndex={-1} className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-7 lg:pb-8 max-w-7xl w-full mx-auto space-y-6 outline-none">
-          <div className="space-y-1">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
-              {activeSectionMeta.title}
-            </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
-              {activeSectionMeta.desc}
-            </p>
-          </div>
+          {activeTab !== "deviceDetail" && (
+            <div className="space-y-1">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
+                {activeSectionMeta.title}
+              </h1>
+              <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
+                {activeSectionMeta.desc}
+              </p>
+            </div>
+          )}
 
           {loading ? (
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
@@ -948,7 +1178,7 @@ export function MyShellDashboard() {
           ) : (
             <AnimatePresence mode="wait">
               <motion.div
-                key={`${activeTab}:${deviceDetailId ?? ""}`}
+                key={`${activeTab}:${deviceDetailId ?? ""}:${deviceSubPage}`}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4 }}
@@ -969,6 +1199,7 @@ export function MyShellDashboard() {
                   <DevicesOverviewSection
                     devices={overview.devices}
                     onSelectDevice={handleSelectDevice}
+                    onInspectDevice={handleInspectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
@@ -980,7 +1211,14 @@ export function MyShellDashboard() {
                   />
                 )}
                 {activeTab === "deviceDetail" && (
-                  <DeviceDetailSection device={detailDevice} onUpdated={fetchOverview} />
+                  <DeviceDetailSection
+                    device={detailDevice}
+                    devices={overview.devices}
+                    subPage={deviceSubPage}
+                    loadingDevice={detailDeviceLoading}
+                    onUpdated={refreshDetailAndOverview}
+                    onOpenPairing={() => setPairingOpen(true)}
+                  />
                 )}
                 {activeTab === "services" && (
                   <ServicesHubSection devices={overview.devices} onUpdated={fetchOverview} />

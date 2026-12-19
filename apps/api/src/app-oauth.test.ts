@@ -8,8 +8,14 @@ import {
   listOAuthProviderStatuses,
   parseCookieHeader,
   renderOAuthCallbackHtml,
+  validateOAuthHttpsUrl,
   verifyWebhookSignature,
 } from "./services/app-oauth.js";
+import {
+  buildGitHubAppInstallUrl,
+  isValidGitHubAppSlug,
+  signGitHubAppJwt,
+} from "./services/github-app.js";
 
 describe("app OAuth 2.0 helpers", () => {
   const originalGithubId = process.env["GITHUB_CLIENT_ID"];
@@ -87,5 +93,42 @@ describe("app OAuth 2.0 helpers", () => {
     expect(verifyWebhookSignature(body, secret, { "x-gitlab-token": secret })).toBe(true);
     expect(verifyWebhookSignature(body, secret, { "x-hub-signature-256": "sha256=deadbeef" })).toBe(false);
     expect(verifyWebhookSignature(body, secret, {})).toBe(false);
+  });
+
+  it("validates dynamic OAuth URLs as HTTPS and blocks private/SSRF hosts", () => {
+    expect(validateOAuthHttpsUrl("https://auth.example.com/oauth/authorize", "authorize")).toBe(
+      "https://auth.example.com/oauth/authorize",
+    );
+    expect(() => validateOAuthHttpsUrl("http://auth.example.com/oauth", "authorize")).toThrow();
+    expect(() => validateOAuthHttpsUrl("https://169.254.169.254/latest/meta-data", "token")).toThrow();
+    expect(() => validateOAuthHttpsUrl("https://127.0.0.1/oauth", "token")).toThrow();
+  });
+
+  it("builds GitHub App installation URLs and signs verifiable RS256 JWTs", () => {
+    expect(isValidGitHubAppSlug("myshell-platform")).toBe(true);
+    expect(isValidGitHubAppSlug("../evil")).toBe(false);
+    const installUrl = new URL(buildGitHubAppInstallUrl("myshell-platform", "state-xyz"));
+    expect(installUrl.origin + installUrl.pathname).toBe(
+      "https://github.com/apps/myshell-platform/installations/new",
+    );
+    expect(installUrl.searchParams.get("state")).toBe("state-xyz");
+
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const privatePem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+    const jwt = signGitHubAppJwt("123456", privatePem);
+    const parts = jwt.split(".");
+    expect(parts).toHaveLength(3);
+    const [headerB64, payloadB64, sigB64] = parts as [string, string, string];
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    expect(verifier.verify(publicKey, Buffer.from(sigB64, "base64url"))).toBe(true);
+    const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as {
+      iss: string;
+      exp: number;
+      iat: number;
+    };
+    expect(payload.iss).toBe("123456");
+    expect(payload.exp).toBeGreaterThan(payload.iat);
   });
 });

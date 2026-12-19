@@ -34,6 +34,7 @@ import {
   AppExecutionLogsPanel,
   AppTriggersPanel,
 } from "@/components/dashboard/app-triggers-logs-panel";
+import { CustomAppsPanel } from "@/components/dashboard/custom-apps-panel";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import {
@@ -82,8 +83,18 @@ export function AppsMarketplaceSection() {
   >({});
   const [oauthProviders, setOauthProviders] = React.useState<Record<string, AppOAuthProviderStatus>>({});
   const [redirectUri, setRedirectUri] = React.useState("");
+  const [subscription, setSubscription] = React.useState<{
+    tier: string;
+    monthlyQuota: number;
+    currentCalls: number;
+    burstRateLimit: number;
+    percentUsed: number;
+    warning: boolean;
+    exceeded: boolean;
+    renewsAt: string;
+  } | null>(null);
 
-  const [activeView, setActiveView] = React.useState<"marketplace" | "accounts" | "triggers" | "logs">("marketplace");
+  const [activeView, setActiveView] = React.useState<"marketplace" | "custom" | "accounts" | "triggers" | "logs">("marketplace");
   const [logRefreshSignal, setLogRefreshSignal] = React.useState(0);
   const [query, setQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "available">("all");
@@ -121,11 +132,12 @@ export function AppsMarketplaceSection() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [marketplaceRes, installedRes, accountsRes, providersRes] = await Promise.all([
+      const [marketplaceRes, installedRes, accountsRes, providersRes, subRes] = await Promise.all([
         authFetch("/v1/apps/marketplace", { cache: "no-store" }),
         authFetch("/v1/apps/installed", { cache: "no-store" }),
         authFetch("/v1/apps/accounts", { cache: "no-store" }),
         authFetch("/v1/apps/oauth/providers", { cache: "no-store" }),
+        authFetch("/v1/subscriptions/me", { cache: "no-store" }),
       ]);
       if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
 
@@ -143,12 +155,27 @@ export function AppsMarketplaceSection() {
             providers?: AppOAuthProviderStatus[];
           })
         : { providers: [] };
+      const subPayload = subRes.ok
+        ? ((await subRes.json()) as {
+            subscription?: {
+              tier: string;
+              monthlyQuota: number;
+              currentCalls: number;
+              burstRateLimit: number;
+              percentUsed: number;
+              warning: boolean;
+              exceeded: boolean;
+              renewsAt: string;
+            };
+          })
+        : { subscription: undefined };
 
       const nextApps = Array.isArray(marketplace.apps) ? marketplace.apps : [];
       const nextInstallations = Array.isArray(installed.installations) ? installed.installations : [];
       setApps(nextApps);
       setInstallations(nextInstallations);
       setRedirectUri(providersPayload.redirectUri ?? marketplace.redirectUri ?? "");
+      if (subPayload.subscription) setSubscription(subPayload.subscription);
 
       const groupedAccounts: Record<string, AppAccountRecord[]> = {};
       for (const acc of accountsPayload.accounts ?? []) {
@@ -529,6 +556,64 @@ export function AppsMarketplaceSection() {
         </div>
       </div>
 
+      {/* Subscription Monthly Quota Strip */}
+      {subscription && (
+        <div
+          className={`flex flex-col gap-2 rounded-xl border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            subscription.exceeded
+              ? "border-rose-500/40 bg-rose-500/10"
+              : subscription.warning
+                ? "border-amber-500/40 bg-amber-500/10"
+                : "border-border bg-card"
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle
+              className={`size-4 shrink-0 ${
+                subscription.exceeded
+                  ? "text-rose-600 dark:text-rose-400"
+                  : subscription.warning
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-emerald-600 dark:text-emerald-400"
+              }`}
+            />
+            <div className="min-w-0">
+              <p className="font-medium text-foreground">
+                {subscription.exceeded
+                  ? isAr
+                    ? `تم الوصول إلى حد الاستدعاءات الشهري (${subscription.tier})`
+                    : `Monthly tool-call quota reached (${subscription.tier} plan)`
+                  : subscription.warning
+                    ? isAr
+                      ? `تنبيه قرب بلوغ الحد الشهري (${subscription.percentUsed}% مستخدم)`
+                      : `Approaching monthly quota (${subscription.percentUsed}% used on ${subscription.tier} plan)`
+                    : isAr
+                      ? `خطة الاشتراك: ${subscription.tier.toUpperCase()} · ${subscription.burstRateLimit}/دقيقة`
+                      : `Plan: ${subscription.tier.toUpperCase()} · ${subscription.burstRateLimit} calls/min burst`}
+              </p>
+              <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                {subscription.currentCalls.toLocaleString()} / {subscription.monthlyQuota.toLocaleString()}{" "}
+                {isAr ? "استدعاء هذا الشهر" : "calls this cycle"}
+              </p>
+            </div>
+          </div>
+          <div className="w-full sm:w-44">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={`h-full transition-all ${
+                  subscription.exceeded
+                    ? "bg-rose-500"
+                    : subscription.warning
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                }`}
+                style={{ width: `${Math.min(100, Math.max(0, subscription.percentUsed))}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Reconnect Alert Banner */}
       {(() => {
         const flatAccounts = Object.values(accountsByApp).flat();
@@ -562,7 +647,8 @@ export function AppsMarketplaceSection() {
       {/* Section View Switcher */}
       <div className="flex flex-wrap items-center gap-1 border-b border-border pb-px">
         {([
-          { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر", count: apps.length },
+          { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر الرسمي", count: apps.length },
+          { id: "custom", icon: Wrench, en: "Custom Apps", ar: "تطبيقات مخصصة" },
           { id: "accounts", icon: KeyRound, en: "Accounts & Permissions", ar: "الحسابات والصلاحيات", count: totalAccounts },
           { id: "triggers", icon: Webhook, en: "Webhook Triggers", ar: "محفزات Webhook" },
           { id: "logs", icon: ScrollText, en: "Execution Logs", ar: "سجل التنفيذ" },
@@ -591,6 +677,8 @@ export function AppsMarketplaceSection() {
           );
         })}
       </div>
+
+      {activeView === "custom" && <CustomAppsPanel />}
 
       {activeView === "accounts" && (
         <AppAccountsManagerPanel
@@ -885,7 +973,9 @@ export function AppsMarketplaceSection() {
                 <div className="mt-auto space-y-3 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
                     <span dir="ltr" className="truncate">
-                      {authText}
+                      {app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                        ? "GitHub App"
+                        : authText}
                     </span>
                     {isConnected ? (
                       <button
@@ -898,8 +988,12 @@ export function AppsMarketplaceSection() {
                       </button>
                     ) : (
                       <span className="shrink-0">
-                        {app.oauthSupported && oauthProviders[app.id]?.configured
-                          ? isAr ? "OAuth جاهز" : "OAuth ready"
+                        {app.oauthSupported
+                          ? oauthProviders[app.id]?.configured
+                            ? app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                              ? isAr ? "تثبيت بنقرة واحدة" : "One-click install"
+                              : isAr ? "ربط رسمي جاهز" : "One-click OAuth"
+                            : isAr ? "قيد التفعيل" : "Coming soon"
                           : app.category}
                       </span>
                     )}
@@ -910,7 +1004,7 @@ export function AppsMarketplaceSection() {
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="min-h-10 flex-1"
+                      className="min-h-10 flex-1 whitespace-nowrap"
                       onClick={() => openToolkit(app, actionsCount > 0 ? "tools" : "overview")}
                     >
                       <Wrench className="size-3.5" aria-hidden="true" />
@@ -924,7 +1018,7 @@ export function AppsMarketplaceSection() {
                       type="button"
                       size="sm"
                       variant={isConnected ? "secondary" : "default"}
-                      className="min-h-10 shrink-0"
+                      className="min-h-10 shrink-0 whitespace-nowrap"
                       disabled={isOAuthBusy}
                       onClick={() => handleConnectClick(app)}
                     >
@@ -938,7 +1032,9 @@ export function AppsMarketplaceSection() {
                           ? isAr ? "جارٍ..." : "Opening..."
                           : isConnected
                             ? isAr ? "إضافة حساب" : "Add Account"
-                            : isAr ? "ربط" : "Connect"}
+                            : app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                              ? isAr ? "تثبيت وربط" : "Install & Connect"
+                              : isAr ? "ربط" : "Connect"}
                       </span>
                     </Button>
                   </div>
@@ -951,7 +1047,7 @@ export function AppsMarketplaceSection() {
       </>
       )}
 
-      {/* Connect Dialog (OAuth Setup Guide or Direct Token Connect) */}
+      {/* Connect Dialog (Clean OAuth / GitHub App Authorize OR Direct Token for Non-OAuth apps) */}
       <AppConnectDialog
         app={connectDialogApp}
         oauthStatus={connectDialogApp ? oauthProviders[connectDialogApp.id] ?? null : null}
@@ -959,6 +1055,7 @@ export function AppsMarketplaceSection() {
         onClose={() => setConnectDialogApp(null)}
         onConnected={load}
         onLaunchOAuth={launchOAuthPopup}
+        onOpenCustomApps={() => setActiveView("custom")}
         connectingOAuth={Boolean(connectDialogApp && connectingOAuthAppId === connectDialogApp.id)}
       />
 

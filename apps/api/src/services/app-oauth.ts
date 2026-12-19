@@ -1,13 +1,20 @@
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
-import type { AppOAuthProviderStatus } from "@myshell/contracts";
+import type { AppOAuthProviderStatus, AppOAuthStrategy } from "@myshell/contracts";
 import {
   db,
   decryptSecretValue,
   encryptSecretValue,
+  marketplaceAppCatalog,
   maskSecretValue,
   platformOAuthConfigs,
 } from "@myshell/database";
+import { validateServiceEndpointUrl } from "../proxy-security.js";
+import {
+  isValidGitHubAppSlug,
+  normalizeGitHubAppPrivateKey,
+  type GitHubAppCredentials,
+} from "./github-app.js";
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
@@ -18,16 +25,20 @@ export const OAUTH_CALLBACK_PATH = "/auth/callback";
 export interface AppOAuthProviderConfig {
   appId: string;
   name: string;
+  authStrategy: AppOAuthStrategy;
+  isDynamic?: boolean;
   clientIdEnvVar: string;
   clientSecretEnvVar: string;
   authorizeUrl: string;
   tokenUrl: string;
+  profileUrl?: string;
   apiBaseUrl: string;
   scopes: string[];
   scopeSeparator: string;
   tokenAuthStyle: "body" | "basic";
   usePkce?: boolean;
   extraAuthorizeParams?: Record<string, string>;
+  githubAppSlug?: string;
   setupUrl: string;
 }
 
@@ -35,10 +46,12 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   github: {
     appId: "github",
     name: "GitHub",
+    authStrategy: "oauth2",
     clientIdEnvVar: "GITHUB_CLIENT_ID",
     clientSecretEnvVar: "GITHUB_CLIENT_SECRET",
     authorizeUrl: "https://github.com/login/oauth/authorize",
     tokenUrl: "https://github.com/login/oauth/access_token",
+    profileUrl: "https://api.github.com/user",
     apiBaseUrl: "https://api.github.com",
     scopes: ["repo", "read:user"],
     scopeSeparator: " ",
@@ -48,10 +61,12 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   gitlab: {
     appId: "gitlab",
     name: "GitLab",
+    authStrategy: "oauth2",
     clientIdEnvVar: "GITLAB_CLIENT_ID",
     clientSecretEnvVar: "GITLAB_CLIENT_SECRET",
     authorizeUrl: "https://gitlab.com/oauth/authorize",
     tokenUrl: "https://gitlab.com/oauth/token",
+    profileUrl: "https://gitlab.com/api/v4/user",
     apiBaseUrl: "https://gitlab.com/api/v4",
     scopes: ["read_api", "read_user"],
     scopeSeparator: " ",
@@ -62,6 +77,7 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   slack: {
     appId: "slack",
     name: "Slack",
+    authStrategy: "oauth2",
     clientIdEnvVar: "SLACK_CLIENT_ID",
     clientSecretEnvVar: "SLACK_CLIENT_SECRET",
     authorizeUrl: "https://slack.com/oauth/v2/authorize",
@@ -75,6 +91,7 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   linear: {
     appId: "linear",
     name: "Linear",
+    authStrategy: "oauth2",
     clientIdEnvVar: "LINEAR_CLIENT_ID",
     clientSecretEnvVar: "LINEAR_CLIENT_SECRET",
     authorizeUrl: "https://linear.app/oauth/authorize",
@@ -88,6 +105,7 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   notion: {
     appId: "notion",
     name: "Notion",
+    authStrategy: "oauth2",
     clientIdEnvVar: "NOTION_CLIENT_ID",
     clientSecretEnvVar: "NOTION_CLIENT_SECRET",
     authorizeUrl: "https://api.notion.com/v1/oauth/authorize",
@@ -102,10 +120,12 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
   discord: {
     appId: "discord",
     name: "Discord",
+    authStrategy: "oauth2",
     clientIdEnvVar: "DISCORD_CLIENT_ID",
     clientSecretEnvVar: "DISCORD_CLIENT_SECRET",
     authorizeUrl: "https://discord.com/api/oauth2/authorize",
     tokenUrl: "https://discord.com/api/oauth2/token",
+    profileUrl: "https://discord.com/api/v10/users/@me",
     apiBaseUrl: "https://discord.com/api/v10",
     scopes: ["identify", "guilds"],
     scopeSeparator: " ",
@@ -128,17 +148,44 @@ const globalStore = globalThis as typeof globalThis & {
 
 const pendingStates = (globalStore.__myshellAppOAuthStates ??= new Map());
 
-export function getOAuthProviderConfig(appId: string): AppOAuthProviderConfig | undefined {
-  return APP_OAUTH_PROVIDERS[appId];
+function normalizeSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
 }
 
-export function getAppUrl(): string {
-  const raw = process.env["APP_URL"]?.trim() || "http://localhost:3000";
-  return raw.replace(/\/+$/, "");
+function parseScopesList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
-export function getOAuthRedirectUri(): string {
-  return `${getAppUrl()}${OAUTH_CALLBACK_PATH}`;
+export function validateOAuthHttpsUrl(raw: string, fieldName: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error(`invalid-${fieldName}`);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`invalid-${fieldName}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`oauth-url-must-be-https:${fieldName}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`oauth-url-credentials-not-allowed:${fieldName}`);
+  }
+  const check = validateServiceEndpointUrl(parsed.toString(), "direct-http");
+  if (!check.ok) {
+    throw new Error(`oauth-url-blocked:${fieldName}`);
+  }
+  return check.url.toString();
 }
 
 function readDbOAuthConfigRow(appId: string): typeof platformOAuthConfigs.$inferSelect | undefined {
@@ -154,28 +201,184 @@ function readDbOAuthConfigRow(appId: string): typeof platformOAuthConfigs.$infer
   }
 }
 
+function readCatalogOAuthRow(appId: string): typeof marketplaceAppCatalog.$inferSelect | undefined {
+  try {
+    return db
+      .select()
+      .from(marketplaceAppCatalog)
+      .where(eq(marketplaceAppCatalog.slug, appId))
+      .limit(1)
+      .get();
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveAuthStrategy(raw?: string | null): AppOAuthStrategy {
+  return raw === "github-app" || raw === "github_app" ? "github-app" : "oauth2";
+}
+
+function buildDynamicProviderFromRows(
+  appId: string,
+  dbRow?: typeof platformOAuthConfigs.$inferSelect,
+  catalogRow?: typeof marketplaceAppCatalog.$inferSelect,
+): AppOAuthProviderConfig | undefined {
+  const builtIn = APP_OAUTH_PROVIDERS[appId];
+  if (!builtIn && !dbRow && !catalogRow) return undefined;
+  if (!builtIn && catalogRow && catalogRow.authType !== "oauth2" && catalogRow.authType !== "github_app" && !dbRow) {
+    return undefined;
+  }
+
+  const authConfig =
+    catalogRow?.authConfigJson && typeof catalogRow.authConfigJson === "object"
+      ? (catalogRow.authConfigJson as Record<string, unknown>)
+      : {};
+  const strOpt = (val: unknown): string | undefined =>
+    typeof val === "string" && val.trim() ? val.trim() : undefined;
+
+  const authStrategy: AppOAuthStrategy = dbRow?.authStrategy
+    ? resolveAuthStrategy(dbRow.authStrategy)
+    : catalogRow?.authType === "github_app"
+      ? "github-app"
+      : builtIn?.authStrategy ?? "oauth2";
+
+  const authorizeUrl =
+    strOpt(dbRow?.authorizeUrl) ?? strOpt(authConfig["authorizeUrl"]) ?? builtIn?.authorizeUrl ?? "";
+  const tokenUrl =
+    strOpt(dbRow?.tokenUrl) ?? strOpt(authConfig["tokenUrl"]) ?? builtIn?.tokenUrl ?? "";
+  const profileUrl =
+    strOpt(dbRow?.profileUrl) ?? strOpt(authConfig["profileUrl"]) ?? builtIn?.profileUrl;
+  const apiBaseUrl =
+    strOpt(dbRow?.apiBaseUrl) ?? strOpt(catalogRow?.baseUrl) ?? builtIn?.apiBaseUrl ?? "";
+  const scopes =
+    dbRow?.scopesOverride
+      ? parseScopesList(dbRow.scopesOverride)
+      : Array.isArray(authConfig["scopes"])
+        ? authConfig["scopes"].filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+        : typeof authConfig["scopes"] === "string"
+          ? parseScopesList(authConfig["scopes"])
+          : builtIn?.scopes ?? [];
+  const scopeSeparator =
+    dbRow?.scopeSeparator || strOpt(authConfig["scopeSeparator"]) || builtIn?.scopeSeparator || " ";
+  const tokenAuthStyle: "body" | "basic" =
+    dbRow?.tokenAuthStyle === "basic" || authConfig["tokenAuthStyle"] === "basic"
+      ? "basic"
+      : builtIn?.tokenAuthStyle ?? "body";
+  const usePkce =
+    dbRow?.usePkce !== undefined
+      ? Boolean(dbRow.usePkce)
+      : typeof authConfig["usePkce"] === "boolean"
+        ? authConfig["usePkce"]
+        : Boolean(builtIn?.usePkce);
+  const githubAppSlug =
+    strOpt(dbRow?.githubAppSlug) ??
+    strOpt(authConfig["githubAppSlug"]) ??
+    (appId === "github" ? process.env["GITHUB_APP_SLUG"]?.trim() || undefined : undefined);
+
+  const upper = appId.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  const config: AppOAuthProviderConfig = {
+    appId,
+    name: dbRow?.providerName?.trim() || catalogRow?.name?.trim() || builtIn?.name || appId,
+    authStrategy,
+    isDynamic: !builtIn,
+    clientIdEnvVar: builtIn?.clientIdEnvVar ?? `${upper}_CLIENT_ID`,
+    clientSecretEnvVar: builtIn?.clientSecretEnvVar ?? `${upper}_CLIENT_SECRET`,
+    authorizeUrl,
+    tokenUrl,
+    apiBaseUrl,
+    scopes,
+    scopeSeparator,
+    tokenAuthStyle,
+    usePkce,
+    ...(profileUrl ? { profileUrl } : {}),
+    ...(builtIn?.extraAuthorizeParams
+      ? { extraAuthorizeParams: builtIn.extraAuthorizeParams }
+      : dbRow?.extraParamsJson
+        ? { extraAuthorizeParams: dbRow.extraParamsJson }
+        : {}),
+    ...(githubAppSlug ? { githubAppSlug } : {}),
+    setupUrl: builtIn?.setupUrl ?? (authorizeUrl || apiBaseUrl || ""),
+  };
+  return config;
+}
+
+export function getOAuthProviderConfig(appId: string): AppOAuthProviderConfig | undefined {
+  const cleanId = normalizeSlug(appId);
+  if (!cleanId) return undefined;
+  const dbRow = readDbOAuthConfigRow(cleanId);
+  const catalogRow = readCatalogOAuthRow(cleanId);
+  return buildDynamicProviderFromRows(cleanId, dbRow, catalogRow);
+}
+
+export function getAppUrl(): string {
+  const raw = process.env["APP_URL"]?.trim() || "http://localhost:3000";
+  return raw.replace(/\/+$/, "");
+}
+
+export function getOAuthRedirectUri(): string {
+  return `${getAppUrl()}${OAUTH_CALLBACK_PATH}`;
+}
+
+export interface ResolvedOAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+  source: "database" | "env";
+  authStrategy: AppOAuthStrategy;
+  scopesOverride?: string[];
+  githubApp?: GitHubAppCredentials;
+}
+
 export function getOAuthProviderCredentials(
   provider: AppOAuthProviderConfig,
-): { clientId: string; clientSecret: string; source: "database" | "env"; scopesOverride?: string[] } | null {
+): ResolvedOAuthCredentials | null {
   const dbRow = readDbOAuthConfigRow(provider.appId);
   if (dbRow) {
     if (!dbRow.enabled) return null;
+
+    const strategy = resolveAuthStrategy(dbRow.authStrategy);
+    if (strategy === "github-app") {
+      const appId = dbRow.githubAppId?.trim();
+      const appSlug = dbRow.githubAppSlug?.trim();
+      if (!appId || !appSlug || !dbRow.privateKeyCiphertext || !dbRow.privateKeyIv || !dbRow.privateKeyAuthTag) {
+        return null;
+      }
+      try {
+        const privateKeyPem = normalizeGitHubAppPrivateKey(
+          decryptSecretValue({
+            ciphertext: dbRow.privateKeyCiphertext,
+            iv: dbRow.privateKeyIv,
+            authTag: dbRow.privateKeyAuthTag,
+          }),
+        );
+        return {
+          clientId: dbRow.clientId || appId,
+          clientSecret: "",
+          source: "database",
+          authStrategy: "github-app",
+          githubApp: { appId, appSlug, privateKeyPem },
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    if (!provider.authorizeUrl || !provider.tokenUrl) {
+      return null;
+    }
+
     try {
       const clientSecret = decryptSecretValue({
         ciphertext: dbRow.clientSecretCiphertext,
         iv: dbRow.clientSecretIv,
         authTag: dbRow.clientSecretAuthTag,
       });
-      const scopesOverride = dbRow.scopesOverride
-        ? dbRow.scopesOverride
-            .split(/[\s,]+/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : undefined;
+      if (!dbRow.clientId || !clientSecret) return null;
+      const scopesOverride = dbRow.scopesOverride ? parseScopesList(dbRow.scopesOverride) : undefined;
       return {
         clientId: dbRow.clientId,
         clientSecret,
         source: "database",
+        authStrategy: "oauth2",
         ...(scopesOverride && scopesOverride.length > 0 ? { scopesOverride } : {}),
       };
     } catch {
@@ -183,36 +386,106 @@ export function getOAuthProviderCredentials(
     }
   }
 
+  // Env fallback for GitHub App
+  if (provider.appId === "github") {
+    const ghAppId = process.env["GITHUB_APP_ID"]?.trim();
+    const ghAppSlug = process.env["GITHUB_APP_SLUG"]?.trim();
+    const ghPrivateKey = process.env["GITHUB_APP_PRIVATE_KEY"]?.trim();
+    if (ghAppId && ghAppSlug && ghPrivateKey) {
+      return {
+        clientId: process.env["GITHUB_CLIENT_ID"]?.trim() || ghAppId,
+        clientSecret: process.env["GITHUB_CLIENT_SECRET"]?.trim() || "",
+        source: "env",
+        authStrategy: "github-app",
+        githubApp: {
+          appId: ghAppId,
+          appSlug: ghAppSlug,
+          privateKeyPem: normalizeGitHubAppPrivateKey(ghPrivateKey),
+        },
+      };
+    }
+  }
+
   const clientId = process.env[provider.clientIdEnvVar]?.trim();
   const clientSecret = process.env[provider.clientSecretEnvVar]?.trim();
   if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret, source: "env" };
+  if (!provider.authorizeUrl || !provider.tokenUrl) return null;
+  return { clientId, clientSecret, source: "env", authStrategy: "oauth2" };
+}
+
+export function isAppOAuthReady(appId: string): boolean {
+  const provider = getOAuthProviderConfig(appId);
+  if (!provider) return false;
+  return Boolean(getOAuthProviderCredentials(provider));
+}
+
+function collectAllKnownOAuthAppIds(): string[] {
+  const ids = new Set<string>(Object.keys(APP_OAUTH_PROVIDERS));
+  try {
+    const dbRows = db.select({ appId: platformOAuthConfigs.appId }).from(platformOAuthConfigs).all();
+    for (const row of dbRows) {
+      if (row.appId) ids.add(normalizeSlug(row.appId));
+    }
+    const catalogRows = db.select().from(marketplaceAppCatalog).all();
+    for (const row of catalogRows) {
+      if (row.authType === "oauth2" || row.authType === "github_app") {
+        ids.add(normalizeSlug(row.slug));
+      }
+    }
+  } catch {
+    // Ignore DB errors during cold startup
+  }
+  return [...ids].filter(Boolean);
 }
 
 export function listOAuthProviderStatuses(): AppOAuthProviderStatus[] {
-  return Object.values(APP_OAUTH_PROVIDERS).map((provider) => {
-    const creds = getOAuthProviderCredentials(provider);
-    return {
-      appId: provider.appId,
-      configured: Boolean(creds),
-      source: creds?.source ?? "missing",
-      clientIdEnvVar: provider.clientIdEnvVar,
-      clientSecretEnvVar: provider.clientSecretEnvVar,
-      scopes: creds?.scopesOverride ?? provider.scopes,
-      callbackPath: OAUTH_CALLBACK_PATH,
-      setupUrl: provider.setupUrl,
-    };
-  });
+  return collectAllKnownOAuthAppIds()
+    .map((appId) => {
+      const provider = getOAuthProviderConfig(appId);
+      if (!provider) return null;
+      const creds = getOAuthProviderCredentials(provider);
+      const strategy: AppOAuthStrategy = creds?.authStrategy ?? provider.authStrategy;
+      const status: AppOAuthProviderStatus = {
+        appId: provider.appId,
+        name: provider.name,
+        authStrategy: strategy,
+        configured: Boolean(creds),
+        source: creds?.source ?? "missing",
+        isDynamic: Boolean(provider.isDynamic),
+        clientIdEnvVar: provider.clientIdEnvVar,
+        clientSecretEnvVar: provider.clientSecretEnvVar,
+        scopes: creds?.scopesOverride ?? provider.scopes,
+        ...(creds?.githubApp?.appSlug ?? provider.githubAppSlug
+          ? { githubAppSlug: creds?.githubApp?.appSlug ?? provider.githubAppSlug }
+          : {}),
+        callbackPath: OAUTH_CALLBACK_PATH,
+        setupUrl: provider.setupUrl,
+      };
+      return status;
+    })
+    .filter((item): item is AppOAuthProviderStatus => Boolean(item));
 }
 
 export interface AdminOAuthProviderView {
   appId: string;
   name: string;
+  authStrategy: AppOAuthStrategy;
+  isDynamic: boolean;
   configured: boolean;
   source: "database" | "env" | "missing";
   enabled: boolean;
   clientIdMasked: string | null;
   clientSecretMasked: string | null;
+  authorizeUrl: string | null;
+  tokenUrl: string | null;
+  profileUrl: string | null;
+  apiBaseUrl: string | null;
+  scopeSeparator: string;
+  tokenAuthStyle: "body" | "basic";
+  usePkce: boolean;
+  githubAppSlug: string | null;
+  githubAppId: string | null;
+  privateKeyMasked: string | null;
   defaultScopes: string[];
   scopesOverride: string | null;
   clientIdEnvVar: string;
@@ -225,99 +498,260 @@ export interface AdminOAuthProviderView {
 export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
   const redirectUri = getOAuthRedirectUri();
   let dbRows: Array<typeof platformOAuthConfigs.$inferSelect> = [];
+  let catalogRows: Array<typeof marketplaceAppCatalog.$inferSelect> = [];
   try {
     dbRows = db.select().from(platformOAuthConfigs).all();
+    catalogRows = db.select().from(marketplaceAppCatalog).all();
   } catch {
     dbRows = [];
+    catalogRows = [];
   }
-  const byApp = new Map(dbRows.map((row) => [row.appId, row]));
+  const byApp = new Map(dbRows.map((row) => [normalizeSlug(row.appId), row]));
+  const catalogBySlug = new Map(catalogRows.map((row) => [normalizeSlug(row.slug), row]));
 
-  return Object.values(APP_OAUTH_PROVIDERS).map((provider) => {
-    const dbRow = byApp.get(provider.appId);
-    const envId = process.env[provider.clientIdEnvVar]?.trim();
-    const envSecret = process.env[provider.clientSecretEnvVar]?.trim();
-    const hasEnv = Boolean(envId && envSecret);
+  const appIds = collectAllKnownOAuthAppIds();
+  return appIds
+    .map((appId): AdminOAuthProviderView | null => {
+      const dbRow = byApp.get(appId);
+      const catalogRow = catalogBySlug.get(appId);
+      const provider = buildDynamicProviderFromRows(appId, dbRow, catalogRow);
+      if (!provider) return null;
 
-    if (dbRow) {
-      let decryptable = true;
-      try {
-        decryptSecretValue({
-          ciphertext: dbRow.clientSecretCiphertext,
-          iv: dbRow.clientSecretIv,
-          authTag: dbRow.clientSecretAuthTag,
-        });
-      } catch {
-        decryptable = false;
+      const builtIn = APP_OAUTH_PROVIDERS[appId];
+      const envId = process.env[provider.clientIdEnvVar]?.trim();
+      const envSecret = process.env[provider.clientSecretEnvVar]?.trim();
+      const hasEnv = Boolean(envId && envSecret);
+
+      if (dbRow) {
+        const creds = getOAuthProviderCredentials(provider);
+        return {
+          appId: provider.appId,
+          name: provider.name,
+          authStrategy: resolveAuthStrategy(dbRow.authStrategy),
+          isDynamic: !builtIn,
+          configured: Boolean(creds),
+          source: "database" as const,
+          enabled: Boolean(dbRow.enabled),
+          clientIdMasked: dbRow.clientId ? maskSecretValue(dbRow.clientId) : null,
+          clientSecretMasked: dbRow.clientSecretMasked || null,
+          authorizeUrl: provider.authorizeUrl || null,
+          tokenUrl: provider.tokenUrl || null,
+          profileUrl: provider.profileUrl ?? null,
+          apiBaseUrl: provider.apiBaseUrl || null,
+          scopeSeparator: provider.scopeSeparator,
+          tokenAuthStyle: provider.tokenAuthStyle,
+          usePkce: Boolean(provider.usePkce),
+          githubAppSlug: dbRow.githubAppSlug ?? null,
+          githubAppId: dbRow.githubAppId ?? null,
+          privateKeyMasked: dbRow.privateKeyMasked ?? null,
+          defaultScopes: builtIn?.scopes ?? provider.scopes,
+          scopesOverride: dbRow.scopesOverride ?? null,
+          clientIdEnvVar: provider.clientIdEnvVar,
+          clientSecretEnvVar: provider.clientSecretEnvVar,
+          redirectUri,
+          setupUrl: provider.setupUrl,
+          updatedAt: dbRow.updatedAt,
+        };
       }
+
+      const ghEnvAppId = appId === "github" ? process.env["GITHUB_APP_ID"]?.trim() : undefined;
+      const ghEnvSlug = appId === "github" ? process.env["GITHUB_APP_SLUG"]?.trim() : undefined;
+      const ghEnvKey = appId === "github" ? process.env["GITHUB_APP_PRIVATE_KEY"]?.trim() : undefined;
+      const hasGhAppEnv = Boolean(ghEnvAppId && ghEnvSlug && ghEnvKey);
+
       return {
         appId: provider.appId,
         name: provider.name,
-        configured: Boolean(dbRow.enabled && decryptable),
-        source: "database",
-        enabled: Boolean(dbRow.enabled),
-        clientIdMasked: maskSecretValue(dbRow.clientId),
-        clientSecretMasked: dbRow.clientSecretMasked,
-        defaultScopes: provider.scopes,
-        scopesOverride: dbRow.scopesOverride ?? null,
+        authStrategy: hasGhAppEnv ? ("github-app" as const) : provider.authStrategy,
+        isDynamic: !builtIn,
+        configured: hasGhAppEnv || hasEnv,
+        source: hasGhAppEnv || hasEnv ? ("env" as const) : ("missing" as const),
+        enabled: hasGhAppEnv || hasEnv,
+        clientIdMasked: envId ? maskSecretValue(envId) : null,
+        clientSecretMasked: envSecret ? maskSecretValue(envSecret) : null,
+        authorizeUrl: provider.authorizeUrl || null,
+        tokenUrl: provider.tokenUrl || null,
+        profileUrl: provider.profileUrl ?? null,
+        apiBaseUrl: provider.apiBaseUrl || null,
+        scopeSeparator: provider.scopeSeparator,
+        tokenAuthStyle: provider.tokenAuthStyle,
+        usePkce: Boolean(provider.usePkce),
+        githubAppSlug: ghEnvSlug ?? provider.githubAppSlug ?? null,
+        githubAppId: ghEnvAppId ?? null,
+        privateKeyMasked: ghEnvKey ? "PEM ****configured****" : null,
+        defaultScopes: builtIn?.scopes ?? provider.scopes,
+        scopesOverride: null,
         clientIdEnvVar: provider.clientIdEnvVar,
         clientSecretEnvVar: provider.clientSecretEnvVar,
         redirectUri,
         setupUrl: provider.setupUrl,
-        updatedAt: dbRow.updatedAt,
+        updatedAt: null,
       };
-    }
-
-    return {
-      appId: provider.appId,
-      name: provider.name,
-      configured: hasEnv,
-      source: hasEnv ? "env" : "missing",
-      enabled: hasEnv,
-      clientIdMasked: envId ? maskSecretValue(envId) : null,
-      clientSecretMasked: envSecret ? maskSecretValue(envSecret) : null,
-      defaultScopes: provider.scopes,
-      scopesOverride: null,
-      clientIdEnvVar: provider.clientIdEnvVar,
-      clientSecretEnvVar: provider.clientSecretEnvVar,
-      redirectUri,
-      setupUrl: provider.setupUrl,
-      updatedAt: null,
-    };
-  });
+    })
+    .filter((item): item is AdminOAuthProviderView => Boolean(item));
 }
 
 export function upsertAdminOAuthProviderConfig(input: {
   actorUid: string;
   appId: string;
+  providerName?: string;
+  authStrategy?: AppOAuthStrategy;
   clientId?: string;
   clientSecret?: string;
+  authorizeUrl?: string;
+  tokenUrl?: string;
+  profileUrl?: string;
+  apiBaseUrl?: string;
+  scopeSeparator?: string;
+  tokenAuthStyle?: "body" | "basic";
+  usePkce?: boolean;
+  githubAppSlug?: string;
+  githubAppId?: string;
+  privateKeyPem?: string;
   scopesOverride?: string;
   enabled?: boolean;
 }): AdminOAuthProviderView | null {
-  const provider = getOAuthProviderConfig(input.appId);
-  if (!provider) return null;
+  const cleanAppId = normalizeSlug(input.appId);
+  if (!cleanAppId) return null;
 
-  const existing = readDbOAuthConfigRow(provider.appId);
-  const clientId = input.clientId?.trim() || existing?.clientId;
-  if (!clientId) {
-    throw new Error("oauth-client-id-required");
+  const builtIn = APP_OAUTH_PROVIDERS[cleanAppId];
+  const existing = readDbOAuthConfigRow(cleanAppId);
+  const catalogRow = readCatalogOAuthRow(cleanAppId);
+
+  const authStrategy: AppOAuthStrategy =
+    input.authStrategy === "github-app"
+      ? "github-app"
+      : input.authStrategy === "oauth2"
+        ? "oauth2"
+        : existing?.authStrategy
+          ? resolveAuthStrategy(existing.authStrategy)
+          : catalogRow?.authType === "github_app"
+            ? "github-app"
+            : "oauth2";
+
+  if (authStrategy === "github-app" && cleanAppId !== "github") {
+    throw new Error("github-app-strategy-only-for-github");
   }
 
-  let secretPayload:
-    | { ciphertext: string; iv: string; authTag: string; maskedHint: string }
-    | undefined;
-  const rawSecret = input.clientSecret?.trim();
-  if (rawSecret) {
-    secretPayload = encryptSecretValue(rawSecret);
-  } else if (existing) {
-    secretPayload = {
-      ciphertext: existing.clientSecretCiphertext,
-      iv: existing.clientSecretIv,
-      authTag: existing.clientSecretAuthTag,
-      maskedHint: existing.clientSecretMasked,
-    };
+  const authorizeUrlRaw =
+    input.authorizeUrl !== undefined
+      ? input.authorizeUrl.trim()
+      : existing?.authorizeUrl ?? builtIn?.authorizeUrl ?? "";
+  const tokenUrlRaw =
+    input.tokenUrl !== undefined
+      ? input.tokenUrl.trim()
+      : existing?.tokenUrl ?? builtIn?.tokenUrl ?? "";
+  const profileUrlRaw =
+    input.profileUrl !== undefined
+      ? input.profileUrl.trim()
+      : existing?.profileUrl ?? builtIn?.profileUrl ?? "";
+  const apiBaseUrlRaw =
+    input.apiBaseUrl !== undefined
+      ? input.apiBaseUrl.trim()
+      : existing?.apiBaseUrl ?? catalogRow?.baseUrl ?? builtIn?.apiBaseUrl ?? "";
+
+  let authorizeUrl: string | null = null;
+  let tokenUrl: string | null = null;
+  let profileUrl: string | null = null;
+  let apiBaseUrl: string | null = null;
+
+  if (authStrategy === "oauth2") {
+    if (!authorizeUrlRaw) throw new Error("oauth-authorize-url-required");
+    if (!tokenUrlRaw) throw new Error("oauth-token-url-required");
+    authorizeUrl = validateOAuthHttpsUrl(authorizeUrlRaw, "authorize-url");
+    tokenUrl = validateOAuthHttpsUrl(tokenUrlRaw, "token-url");
   } else {
-    throw new Error("oauth-client-secret-required");
+    authorizeUrl = authorizeUrlRaw ? validateOAuthHttpsUrl(authorizeUrlRaw, "authorize-url") : null;
+    tokenUrl = tokenUrlRaw ? validateOAuthHttpsUrl(tokenUrlRaw, "token-url") : null;
+  }
+
+  if (profileUrlRaw) {
+    profileUrl = validateOAuthHttpsUrl(profileUrlRaw, "profile-url");
+  }
+  if (apiBaseUrlRaw) {
+    apiBaseUrl = validateOAuthHttpsUrl(apiBaseUrlRaw, "api-base-url").replace(/\/+$/, "");
+  }
+
+  let clientId = input.clientId?.trim() || existing?.clientId || "";
+  let secretPayload: { ciphertext: string; iv: string; authTag: string; maskedHint: string };
+
+  if (authStrategy === "oauth2") {
+    if (!clientId) throw new Error("oauth-client-id-required");
+    const rawSecret = input.clientSecret?.trim();
+    if (rawSecret) {
+      secretPayload = encryptSecretValue(rawSecret);
+    } else if (existing && existing.clientSecretCiphertext) {
+      secretPayload = {
+        ciphertext: existing.clientSecretCiphertext,
+        iv: existing.clientSecretIv,
+        authTag: existing.clientSecretAuthTag,
+        maskedHint: existing.clientSecretMasked,
+      };
+    } else {
+      throw new Error("oauth-client-secret-required");
+    }
+  } else {
+    const rawSecret = input.clientSecret?.trim();
+    if (rawSecret) {
+      secretPayload = encryptSecretValue(rawSecret);
+    } else if (existing && existing.clientSecretCiphertext) {
+      secretPayload = {
+        ciphertext: existing.clientSecretCiphertext,
+        iv: existing.clientSecretIv,
+        authTag: existing.clientSecretAuthTag,
+        maskedHint: existing.clientSecretMasked,
+      };
+    } else {
+      secretPayload = { ciphertext: "", iv: "", authTag: "", maskedHint: "" };
+    }
+  }
+
+  // GitHub App fields
+  const githubAppSlug =
+    authStrategy === "github-app"
+      ? (input.githubAppSlug?.trim() || existing?.githubAppSlug || "")
+      : existing?.githubAppSlug ?? null;
+  const githubAppId =
+    authStrategy === "github-app"
+      ? (input.githubAppId?.trim() || existing?.githubAppId || "")
+      : existing?.githubAppId ?? null;
+
+  let privateKeyPayload:
+    | { ciphertext: string; iv: string; authTag: string; maskedHint: string }
+    | null =
+    existing?.privateKeyCiphertext && existing.privateKeyIv && existing.privateKeyAuthTag
+      ? {
+          ciphertext: existing.privateKeyCiphertext,
+          iv: existing.privateKeyIv,
+          authTag: existing.privateKeyAuthTag,
+          maskedHint: existing.privateKeyMasked ?? "PEM ****",
+        }
+      : null;
+
+  if (authStrategy === "github-app") {
+    if (!githubAppSlug || !isValidGitHubAppSlug(githubAppSlug)) {
+      throw new Error("invalid-github-app-slug");
+    }
+    if (!githubAppId || !/^\d{1,20}$/.test(githubAppId)) {
+      throw new Error("invalid-github-app-id");
+    }
+    if (!clientId) clientId = githubAppId;
+    const rawPem = input.privateKeyPem?.trim();
+    if (rawPem) {
+      const normalized = normalizeGitHubAppPrivateKey(rawPem);
+      if (!normalized.includes("BEGIN ") || !normalized.includes("PRIVATE KEY")) {
+        throw new Error("invalid-github-app-private-key");
+      }
+      const enc = encryptSecretValue(normalized);
+      privateKeyPayload = {
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        authTag: enc.authTag,
+        maskedHint: "PEM ****saved****",
+      };
+    } else if (!privateKeyPayload) {
+      throw new Error("github-app-private-key-required");
+    }
   }
 
   const now = new Date().toISOString();
@@ -326,15 +760,37 @@ export function upsertAdminOAuthProviderConfig(input: {
     input.scopesOverride !== undefined
       ? input.scopesOverride.trim() || null
       : existing?.scopesOverride ?? null;
+  const scopeSeparator = input.scopeSeparator === "," ? "," : input.scopeSeparator === " " ? " " : existing?.scopeSeparator ?? builtIn?.scopeSeparator ?? " ";
+  const tokenAuthStyle = input.tokenAuthStyle === "basic" || input.tokenAuthStyle === "body"
+    ? input.tokenAuthStyle
+    : existing?.tokenAuthStyle ?? builtIn?.tokenAuthStyle ?? "body";
+  const usePkce = input.usePkce !== undefined ? input.usePkce : existing?.usePkce ?? Boolean(builtIn?.usePkce);
+  const providerName =
+    input.providerName?.trim() || existing?.providerName || catalogRow?.name || builtIn?.name || cleanAppId;
 
   db.insert(platformOAuthConfigs)
     .values({
-      appId: provider.appId,
+      appId: cleanAppId,
+      providerName,
+      authStrategy,
       clientId,
       clientSecretCiphertext: secretPayload.ciphertext,
       clientSecretIv: secretPayload.iv,
       clientSecretAuthTag: secretPayload.authTag,
       clientSecretMasked: secretPayload.maskedHint,
+      authorizeUrl,
+      tokenUrl,
+      profileUrl,
+      apiBaseUrl,
+      scopeSeparator,
+      tokenAuthStyle,
+      usePkce,
+      githubAppSlug: githubAppSlug || null,
+      githubAppId: githubAppId || null,
+      privateKeyCiphertext: privateKeyPayload?.ciphertext ?? null,
+      privateKeyIv: privateKeyPayload?.iv ?? null,
+      privateKeyAuthTag: privateKeyPayload?.authTag ?? null,
+      privateKeyMasked: privateKeyPayload?.maskedHint ?? null,
       scopesOverride,
       enabled,
       updatedByUid: input.actorUid,
@@ -343,11 +799,26 @@ export function upsertAdminOAuthProviderConfig(input: {
     .onConflictDoUpdate({
       target: platformOAuthConfigs.appId,
       set: {
+        providerName,
+        authStrategy,
         clientId,
         clientSecretCiphertext: secretPayload.ciphertext,
         clientSecretIv: secretPayload.iv,
         clientSecretAuthTag: secretPayload.authTag,
         clientSecretMasked: secretPayload.maskedHint,
+        authorizeUrl,
+        tokenUrl,
+        profileUrl,
+        apiBaseUrl,
+        scopeSeparator,
+        tokenAuthStyle,
+        usePkce,
+        githubAppSlug: githubAppSlug || null,
+        githubAppId: githubAppId || null,
+        privateKeyCiphertext: privateKeyPayload?.ciphertext ?? null,
+        privateKeyIv: privateKeyPayload?.iv ?? null,
+        privateKeyAuthTag: privateKeyPayload?.authTag ?? null,
+        privateKeyMasked: privateKeyPayload?.maskedHint ?? null,
         scopesOverride,
         enabled,
         updatedByUid: input.actorUid,
@@ -356,13 +827,13 @@ export function upsertAdminOAuthProviderConfig(input: {
     })
     .run();
 
-  return listAdminOAuthProviderConfigs().find((item) => item.appId === provider.appId) ?? null;
+  return listAdminOAuthProviderConfigs().find((item) => item.appId === cleanAppId) ?? null;
 }
 
 export function deleteAdminOAuthProviderConfig(appId: string): boolean {
   const deleted = db
     .delete(platformOAuthConfigs)
-    .where(eq(platformOAuthConfigs.appId, appId))
+    .where(eq(platformOAuthConfigs.appId, normalizeSlug(appId)))
     .returning({ appId: platformOAuthConfigs.appId })
     .all();
   return deleted.length > 0;
@@ -416,7 +887,7 @@ export function createAppOAuthState(input: {
   pendingStates.set(state, {
     nonceHash: sha256Hex(nonce),
     userUid: input.userUid,
-    appId: input.appId,
+    appId: normalizeSlug(input.appId),
     ...(pkce ? { codeVerifier: pkce.codeVerifier } : {}),
     expiresAt: now + STATE_TTL_MS,
   });
@@ -531,7 +1002,6 @@ export async function exchangeOAuthCodeForProvider(
     throw new Error(`Token endpoint returned non-JSON response (HTTP ${resp.status})`);
   }
 
-  // Slack returns HTTP 200 with ok: false on error
   if (!resp.ok || data["ok"] === false || typeof data["access_token"] !== "string" || !data["access_token"]) {
     const errMsg =
       typeof data["error_description"] === "string"
@@ -544,9 +1014,7 @@ export async function exchangeOAuthCodeForProvider(
 
   const expiresIn = typeof data["expires_in"] === "number" ? data["expires_in"] : undefined;
   const scopeStr = typeof data["scope"] === "string" ? data["scope"] : "";
-  const scopes = scopeStr
-    ? scopeStr.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
-    : provider.scopes;
+  const scopes = scopeStr ? parseScopesList(scopeStr) : provider.scopes;
 
   return {
     accessToken: data["access_token"],
@@ -615,9 +1083,7 @@ export async function refreshOAuthTokenForProvider(
 
   const expiresIn = typeof data["expires_in"] === "number" ? data["expires_in"] : undefined;
   const scopeStr = typeof data["scope"] === "string" ? data["scope"] : "";
-  const scopes = scopeStr
-    ? scopeStr.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
-    : provider.scopes;
+  const scopes = scopeStr ? parseScopesList(scopeStr) : provider.scopes;
 
   return {
     accessToken: data["access_token"],
@@ -802,6 +1268,35 @@ export async function fetchOAuthAccountProfile(
         externalAccountId: user.id || fallback.externalAccountId,
         accountLabel: user.global_name || (user.username ? `@${user.username}` : fallback.accountLabel),
         ...(avatarUrl ? { avatarUrl } : {}),
+      };
+    }
+
+    // Dynamic OAuth provider generic profile lookup
+    if (provider.profileUrl) {
+      const check = validateServiceEndpointUrl(provider.profileUrl, "direct-http");
+      if (!check.ok) return fallback;
+      const resp = await fetch(check.url.toString(), {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json",
+          "User-Agent": "MyShell-Platform",
+        },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!resp.ok) return fallback;
+      const data = (await resp.json()) as Record<string, unknown>;
+      const rawId = data["id"] ?? data["sub"] ?? data["user_id"] ?? data["uid"];
+      const rawLabel =
+        data["email"] ?? data["username"] ?? data["login"] ?? data["name"] ?? data["display_name"];
+      const rawAvatar = data["avatar_url"] ?? data["picture"] ?? data["avatar"];
+      return {
+        externalAccountId:
+          rawId !== undefined && rawId !== null ? String(rawId) : fallback.externalAccountId,
+        accountLabel:
+          typeof rawLabel === "string" && rawLabel.trim() ? rawLabel.trim() : fallback.accountLabel,
+        ...(typeof rawAvatar === "string" && /^https:\/\//i.test(rawAvatar)
+          ? { avatarUrl: rawAvatar }
+          : {}),
       };
     }
   } catch {

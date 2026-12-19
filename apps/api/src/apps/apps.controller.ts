@@ -4,6 +4,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
+  HttpStatus,
   Inject,
   NotFoundException,
   Param,
@@ -26,6 +28,7 @@ import {
   OAUTH_CALLBACK_PATH,
   OAUTH_STATE_COOKIE_NAME,
 } from "../services/app-oauth.js";
+import { buildGitHubAppInstallUrl } from "../services/github-app.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 @Controller("v1/apps")
@@ -80,14 +83,22 @@ export class AppsController {
       maxAge: 10 * 60 * 1000,
     });
 
-    const url = buildProviderAuthorizeUrl(
-      creds.scopesOverride ? { ...provider, scopes: creds.scopesOverride } : provider,
-      creds.clientId,
-      state,
+    const url =
+      creds.authStrategy === "github-app" && creds.githubApp
+        ? buildGitHubAppInstallUrl(creds.githubApp.appSlug, state)
+        : buildProviderAuthorizeUrl(
+            creds.scopesOverride ? { ...provider, scopes: creds.scopesOverride } : provider,
+            creds.clientId,
+            state,
+            redirectUri,
+            codeChallenge,
+          );
+    return {
+      url,
       redirectUri,
-      codeChallenge,
-    );
-    return { url, redirectUri, appId: provider.appId };
+      appId: provider.appId,
+      authStrategy: creds.authStrategy,
+    };
   }
 
   @Get("marketplace")
@@ -108,13 +119,24 @@ export class AppsController {
       apps: apps.map((app) => {
         const actions = this.store.listAppActions(app.id);
         const oauth = oauthStatuses.get(app.id);
+        const dynamicApp = app as typeof app & {
+          authStrategy?: string;
+          isOfficialOAuth?: boolean;
+          oauthReady?: boolean;
+        };
+        const oauthSupported = Boolean(oauth) || Boolean(dynamicApp.isOfficialOAuth);
+        const oauthConfigured = Boolean(oauth?.configured ?? dynamicApp.oauthReady);
         return {
           ...app,
           actionsCount: actions.length,
           actionIds: actions.map((action) => action.id),
           accountsCount: accountCounts.get(app.id) ?? 0,
-          oauthSupported: Boolean(oauth),
-          oauthConfigured: Boolean(oauth?.configured),
+          oauthSupported,
+          oauthConfigured,
+          isOfficialOAuth: Boolean(dynamicApp.isOfficialOAuth || oauth),
+          oauthReady: oauthConfigured,
+          authStrategy: oauth?.authStrategy ?? dynamicApp.authStrategy ?? (oauth ? "oauth2" : undefined),
+          ...(oauth?.githubAppSlug ? { githubAppSlug: oauth.githubAppSlug } : {}),
         };
       }),
     };
@@ -333,6 +355,16 @@ export class AppsController {
       result.reason === "service-not-found"
     ) {
       throw new NotFoundException({ error: result.reason, appId, actionId });
+    }
+    if (result.reason === "quota-exceeded") {
+      throw new HttpException(
+        {
+          error: "quota-exceeded",
+          message: "Monthly tool-call quota reached. Upgrade plan or wait for reset.",
+          quotaUsage: result.quotaUsage,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     if (
       !result.allowed &&

@@ -2,7 +2,15 @@
 
 import * as React from "react";
 import type { DeviceMode, DeviceRecord, DeviceStatus, Platform } from "@myshell/contracts";
-import { ChevronLeft, ChevronRight, Laptop, Search, Server, Terminal } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Laptop,
+  Search,
+  Server,
+  Settings,
+  Terminal,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -20,6 +28,7 @@ import { SemanticStatus } from "./status-label";
 interface DevicesSectionProps {
   devices: DeviceRecord[];
   onSelectDevice: (device: DeviceRecord) => void;
+  onInspectDevice?: ((device: DeviceRecord) => void) | undefined;
   onOpenPairing: () => void;
 }
 
@@ -38,6 +47,7 @@ function formatRelativeTime(iso: string, locale: "ar" | "en"): string {
 export function DevicesSection({
   devices,
   onSelectDevice,
+  onInspectDevice,
   onOpenPairing,
 }: DevicesSectionProps) {
   const { t, locale, dir } = useLocale();
@@ -257,13 +267,17 @@ export function DevicesSection({
               </TableHeader>
               <TableBody>
                 {filtered.map((device) => (
-                  <TableRow key={device.id} className="h-12">
+                  <TableRow
+                    key={device.id}
+                    onClick={() => router.push(`/devices/${encodeURIComponent(device.id)}`)}
+                    className="h-12 cursor-pointer"
+                  >
                     <TableCell>
                       <div className="font-medium text-sm">{device.name}</div>
-                      <div className="text-xs text-muted-foreground font-mono">
+                      <div dir="ltr" className="text-xs text-muted-foreground font-mono">
                         {device.hostname} · {device.region}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-[11px] text-muted-foreground tabular-nums">
                         Agent {device.agentVersion || "—"}
                       </div>
                     </TableCell>
@@ -324,22 +338,48 @@ export function DevicesSection({
                             e.stopPropagation();
                             router.push(`/devices/${encodeURIComponent(device.id)}`);
                           }}
-                          className="whitespace-nowrap"
+                          className="whitespace-nowrap shrink-0"
                         >
                           {t.actions.openDevicePage}
                         </Button>
                         <Button
                           type="button"
                           variant="ghost"
-                          size="sm"
+                          size="icon-sm"
+                          aria-label={locale === "ar" ? `طرفية ${device.name}` : `Console for ${device.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelectDevice(device);
+                            router.push(`/devices/${encodeURIComponent(device.id)}/console`);
                           }}
-                          className="whitespace-nowrap"
                         >
-                          {t.actions.manageDevice}
+                          <Terminal className="size-4" aria-hidden="true" />
                         </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={locale === "ar" ? `إعدادات ${device.name}` : `Settings for ${device.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            router.push(`/devices/${encodeURIComponent(device.id)}/settings`);
+                          }}
+                        >
+                          <Settings className="size-4" aria-hidden="true" />
+                        </Button>
+                        {onInspectDevice && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInspectDevice(device);
+                            }}
+                            className="whitespace-nowrap shrink-0"
+                          >
+                            {locale === "ar" ? "معاينة" : "Inspect"}
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>

@@ -10,6 +10,10 @@ export interface AdminAuthUser {
 
 export interface OAuthProviderStatus {
   appId: string;
+  name?: string;
+  authStrategy?: "oauth2" | "github-app";
+  isDynamic?: boolean;
+  githubAppSlug?: string;
   configured: boolean;
   source?: "database" | "env" | "missing";
   clientIdEnvVar: string;
@@ -286,11 +290,23 @@ export interface AdminSecurityResponse {
 export interface AdminOAuthProviderConfigView {
   appId: string;
   name: string;
+  authStrategy?: "oauth2" | "github-app";
+  isDynamic?: boolean;
   configured: boolean;
   source: "database" | "env" | "missing";
   enabled: boolean;
   clientIdMasked: string | null;
   clientSecretMasked: string | null;
+  authorizeUrl?: string | null;
+  tokenUrl?: string | null;
+  profileUrl?: string | null;
+  apiBaseUrl?: string | null;
+  scopeSeparator?: string;
+  tokenAuthStyle?: "body" | "basic";
+  usePkce?: boolean;
+  githubAppSlug?: string | null;
+  githubAppId?: string | null;
+  privateKeyMasked?: string | null;
   defaultScopes: string[];
   scopesOverride: string | null;
   clientIdEnvVar: string;
@@ -357,6 +373,36 @@ export interface AdminMcpGatewayLogRecord {
 export interface AdminMcpGatewaysResponse {
   gateways: AdminMcpGatewayRecord[];
   logs: AdminMcpGatewayLogRecord[];
+}
+
+export interface SubscriptionTierPreset {
+  tier: "free" | "pro" | "enterprise";
+  monthlyQuota: number;
+  burstRateLimit: number;
+  labelEn: string;
+  labelAr: string;
+}
+
+export interface AdminSubscriptionRecord {
+  id: string;
+  userUid: string;
+  userEmail: string;
+  userName: string | null;
+  userRole: string;
+  tier: "free" | "pro" | "enterprise";
+  monthlyQuota: number;
+  currentCalls: number;
+  burstRateLimit: number;
+  percentUsed: number;
+  warning: boolean;
+  exceeded: boolean;
+  renewsAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSubscriptionsResponse {
+  subscriptions: AdminSubscriptionRecord[];
+  tiers: SubscriptionTierPreset[];
 }
 
 export async function adminFetch<T>(

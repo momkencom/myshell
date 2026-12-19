@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -11,10 +12,11 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
   UseGuards,
 } from "@nestjs/common";
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import type { DeviceMode } from "@myshell/contracts";
 import { AdminSessionGuard, CurrentUid } from "../auth/local-session.guard.js";
 import {
@@ -22,6 +24,14 @@ import {
   listAdminOAuthProviderConfigs,
   upsertAdminOAuthProviderConfig,
 } from "../services/app-oauth.js";
+import { probeMarketplaceAppEndpoint } from "../services/dynamic-marketplace.js";
+import {
+  listAllAdminSubscriptions,
+  resetAdminSubscriptionUsage,
+  SUBSCRIPTION_TIER_PRESETS,
+  updateAdminSubscription,
+  type SubscriptionTier,
+} from "../services/subscriptions.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import {
   createAdminSqliteBackup,
@@ -50,6 +60,10 @@ import {
   updateAdminAppAccount,
   updateAdminDevicePolicy,
   updateAdminService,
+  listAdminMarketplaceCatalog,
+  publishAdminMarketplaceApp,
+  upsertAdminMarketplaceApp,
+  deleteAdminMarketplaceApp,
 } from "./admin-platform.service.js";
 
 @Controller("v1/admin")
@@ -214,6 +228,18 @@ export class AdminPlatformController {
     @Param("appId") appId: string,
     @Body()
     body: {
+      providerName?: string;
+      authStrategy?: "oauth2" | "github-app";
+      authorizeUrl?: string;
+      tokenUrl?: string;
+      profileUrl?: string;
+      apiBaseUrl?: string;
+      scopeSeparator?: string;
+      tokenAuthStyle?: "body" | "basic";
+      usePkce?: boolean;
+      githubAppSlug?: string;
+      githubAppId?: string;
+      privateKeyPem?: string;
       clientId?: string;
       clientSecret?: string;
       scopesOverride?: string;
@@ -224,6 +250,22 @@ export class AdminPlatformController {
       const saved = upsertAdminOAuthProviderConfig({
         actorUid,
         appId,
+        ...(typeof body?.providerName === "string" ? { providerName: body.providerName } : {}),
+        ...(body?.authStrategy === "oauth2" || body?.authStrategy === "github-app"
+          ? { authStrategy: body.authStrategy }
+          : {}),
+        ...(typeof body?.authorizeUrl === "string" ? { authorizeUrl: body.authorizeUrl } : {}),
+        ...(typeof body?.tokenUrl === "string" ? { tokenUrl: body.tokenUrl } : {}),
+        ...(typeof body?.profileUrl === "string" ? { profileUrl: body.profileUrl } : {}),
+        ...(typeof body?.apiBaseUrl === "string" ? { apiBaseUrl: body.apiBaseUrl } : {}),
+        ...(typeof body?.scopeSeparator === "string" ? { scopeSeparator: body.scopeSeparator } : {}),
+        ...(body?.tokenAuthStyle === "body" || body?.tokenAuthStyle === "basic"
+          ? { tokenAuthStyle: body.tokenAuthStyle }
+          : {}),
+        ...(typeof body?.usePkce === "boolean" ? { usePkce: body.usePkce } : {}),
+        ...(typeof body?.githubAppSlug === "string" ? { githubAppSlug: body.githubAppSlug } : {}),
+        ...(typeof body?.githubAppId === "string" ? { githubAppId: body.githubAppId } : {}),
+        ...(typeof body?.privateKeyPem === "string" ? { privateKeyPem: body.privateKeyPem } : {}),
         ...(typeof body?.clientId === "string" ? { clientId: body.clientId } : {}),
         ...(typeof body?.clientSecret === "string" ? { clientSecret: body.clientSecret } : {}),
         ...(typeof body?.scopesOverride === "string" ? { scopesOverride: body.scopesOverride } : {}),
@@ -298,6 +340,97 @@ export class AdminPlatformController {
     return { logs };
   }
 
+  @Get("logs/stream")
+  async streamLogs(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query("source") source?: string,
+    @Query("status") status?: string,
+  ) {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    let closed = false;
+    let lastExecTopId = "";
+    let lastGwTopId = "";
+    let lastAuditTopId = "";
+
+    const writeEvent = (event: string, data: unknown) => {
+      if (closed || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const fetchPayload = async () => {
+      const [execLogs, auditData, gwData] = await Promise.all([
+        listAllAdminExecutionLogs({
+          ...(source ? { source } : {}),
+          ...(status ? { status } : {}),
+          limit: 150,
+        }),
+        listAllAdminPlatformAudit(150),
+        listAllAdminMcpGateways(200),
+      ]);
+      return {
+        execLogs,
+        gwLogs: gwData.logs,
+        auditData,
+        timestamp: new Date().toISOString(),
+      };
+    };
+
+    try {
+      const initial = await fetchPayload();
+      lastExecTopId = initial.execLogs[0]?.id ?? "";
+      lastGwTopId = initial.gwLogs[0]?.id ?? "";
+      lastAuditTopId = initial.auditData.auditEvents[0]?.id ?? "";
+      writeEvent("snapshot", initial);
+    } catch {
+      writeEvent("error", { error: "initial-stream-load-failed" });
+    }
+
+    const pollTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      void fetchPayload()
+        .then((next) => {
+          const nextExecTop = next.execLogs[0]?.id ?? "";
+          const nextGwTop = next.gwLogs[0]?.id ?? "";
+          const nextAuditTop = next.auditData.auditEvents[0]?.id ?? "";
+          if (
+            nextExecTop !== lastExecTopId ||
+            nextGwTop !== lastGwTopId ||
+            nextAuditTop !== lastAuditTopId
+          ) {
+            lastExecTopId = nextExecTop;
+            lastGwTopId = nextGwTop;
+            lastAuditTopId = nextAuditTop;
+            writeEvent("update", next);
+          }
+        })
+        .catch(() => {
+          // Keep SSE connection alive across transient read errors
+        });
+    }, 2000);
+
+    const pingTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      res.write(": ping\n\n");
+    }, 15_000);
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(pollTimer);
+      clearInterval(pingTimer);
+      if (!res.writableEnded) res.end();
+    };
+
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+  }
+
   @Get("platform-audit")
   async platformAudit(@Query("limit") rawLimit?: string) {
     const limit = rawLimit && /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : 120;
@@ -357,4 +490,175 @@ export class AdminPlatformController {
     if (!updated) throw new NotFoundException({ error: "gateway-not-found" });
     return { ok: true, gateway: updated };
   }
+
+  @Get("marketplace-catalog")
+  async marketplaceCatalog() {
+    return listAdminMarketplaceCatalog();
+  }
+
+  private mapMarketplaceError(error: unknown): never {
+    const code = error instanceof Error ? error.message : "marketplace-save-failed";
+    if (code === "app-slug-already-exists") {
+      throw new ConflictException({ error: code });
+    }
+    if (
+      code === "invalid-app-slug" ||
+      code === "app-name-required" ||
+      code === "invalid-base-url" ||
+      code === "invalid-base-url-protocol" ||
+      code === "base-url-credentials-not-allowed" ||
+      code === "invalid-tool-path" ||
+      code === "invalid-icon-url" ||
+      code === "too-many-tools" ||
+      code === "oauth-not-configured-before-publish"
+    ) {
+      throw new BadRequestException({ error: code });
+    }
+    throw error;
+  }
+
+  @Post("marketplace-catalog")
+  async createMarketplaceApp(
+    @CurrentUid() actorUid: string,
+    @Body()
+    body: {
+      slug: string;
+      name: string;
+      category: string;
+      description: string;
+      authType: string;
+      baseUrl: string;
+      isPublished?: boolean;
+      iconUrl?: string;
+      tools?: Array<{
+        name: string;
+        description: string;
+        method: string;
+        path: string;
+        riskLevel: string;
+        parametersSchemaJson?: Record<string, unknown>;
+      }>;
+    },
+  ) {
+    if (!body?.slug || !body?.name || !body?.baseUrl) {
+      throw new BadRequestException({ error: "slug-name-baseurl-required" });
+    }
+    try {
+      return await upsertAdminMarketplaceApp({
+        actorUid,
+        ...body,
+      });
+    } catch (error) {
+      this.mapMarketplaceError(error);
+    }
+  }
+
+  @Put("marketplace-catalog/:id")
+  async updateMarketplaceApp(
+    @CurrentUid() actorUid: string,
+    @Param("id") appId: string,
+    @Body()
+    body: {
+      slug: string;
+      name: string;
+      category: string;
+      description: string;
+      authType: string;
+      baseUrl: string;
+      isPublished?: boolean;
+      iconUrl?: string;
+      tools?: Array<{
+        name: string;
+        description: string;
+        method: string;
+        path: string;
+        riskLevel: string;
+        parametersSchemaJson?: Record<string, unknown>;
+      }>;
+    },
+  ) {
+    try {
+      return await upsertAdminMarketplaceApp({
+        actorUid,
+        id: appId,
+        ...body,
+      });
+    } catch (error) {
+      this.mapMarketplaceError(error);
+    }
+  }
+
+  @Post("marketplace-catalog/:id/probe")
+  async probeMarketplaceApp(@Param("id") appId: string) {
+    const result = await probeMarketplaceAppEndpoint(appId);
+    if (!result) throw new NotFoundException({ error: "marketplace-app-not-found" });
+    return result;
+  }
+
+  @Patch("marketplace-catalog/:id/publish")
+  async publishMarketplaceApp(
+    @CurrentUid() actorUid: string,
+    @Param("id") appId: string,
+    @Body() body: { isPublished?: boolean },
+  ) {
+    const isPublished = body?.isPublished ?? true;
+    try {
+      const res = await publishAdminMarketplaceApp({ actorUid, appId, isPublished });
+      if (!res) throw new NotFoundException({ error: "marketplace-app-not-found" });
+      return { ok: true, app: res };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      this.mapMarketplaceError(error);
+    }
+  }
+
+  @Delete("marketplace-catalog/:id")
+  async deleteMarketplaceApp(@CurrentUid() actorUid: string, @Param("id") appId: string) {
+    const ok = await deleteAdminMarketplaceApp({ actorUid, appId });
+    if (!ok) throw new NotFoundException({ error: "marketplace-app-not-found" });
+    return { ok: true, deleted: true };
+  }
+
+  @Get("subscriptions")
+  async subscriptions() {
+    const list = await listAllAdminSubscriptions();
+    return {
+      subscriptions: list,
+      tiers: Object.values(SUBSCRIPTION_TIER_PRESETS),
+    };
+  }
+
+  @Patch("subscriptions/:uid")
+  updateSubscription(
+    @Param("uid") targetUid: string,
+    @Body()
+    body: {
+      tier?: string;
+      monthlyQuota?: number;
+      burstRateLimit?: number;
+    },
+  ) {
+    const tier =
+      body?.tier === "free" || body?.tier === "pro" || body?.tier === "enterprise"
+        ? (body.tier as SubscriptionTier)
+        : undefined;
+    if (body?.tier !== undefined && !tier) {
+      throw new BadRequestException({ error: "invalid-subscription-tier" });
+    }
+    const updated = updateAdminSubscription(targetUid, {
+      ...(tier ? { tier } : {}),
+      ...(typeof body?.monthlyQuota === "number" ? { monthlyQuota: body.monthlyQuota } : {}),
+      ...(typeof body?.burstRateLimit === "number" ? { burstRateLimit: body.burstRateLimit } : {}),
+    });
+    if (!updated) throw new NotFoundException({ error: "user-not-found" });
+    return { ok: true, subscription: updated };
+  }
+
+  @Post("subscriptions/:uid/reset")
+  resetSubscription(@Param("uid") targetUid: string) {
+    const updated = resetAdminSubscriptionUsage(targetUid);
+    if (!updated) throw new NotFoundException({ error: "user-not-found" });
+    return { ok: true, subscription: updated };
+  }
 }
+

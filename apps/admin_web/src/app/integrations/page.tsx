@@ -10,6 +10,7 @@ import {
   Layers,
   Network,
   PlugZap,
+  Plus,
   Webhook,
   X,
 } from "lucide-react";
@@ -44,6 +45,20 @@ export default function AdminIntegrationsPage() {
 
   // OAuth editor state
   const [editingProvider, setEditingProvider] = useState<AdminOAuthProviderConfigView | null>(null);
+  const [isNewOAuthProvider, setIsNewOAuthProvider] = useState(false);
+  const [newProviderSlug, setNewProviderSlug] = useState("");
+  const [providerNameInput, setProviderNameInput] = useState("");
+  const [authStrategyInput, setAuthStrategyInput] = useState<"oauth2" | "github-app">("oauth2");
+  const [authorizeUrlInput, setAuthorizeUrlInput] = useState("");
+  const [tokenUrlInput, setTokenUrlInput] = useState("");
+  const [profileUrlInput, setProfileUrlInput] = useState("");
+  const [apiBaseUrlInput, setApiBaseUrlInput] = useState("");
+  const [scopeSeparatorInput, setScopeSeparatorInput] = useState(" ");
+  const [tokenAuthStyleInput, setTokenAuthStyleInput] = useState<"body" | "basic">("body");
+  const [usePkceInput, setUsePkceInput] = useState(false);
+  const [githubAppSlugInput, setGithubAppSlugInput] = useState("");
+  const [githubAppIdInput, setGithubAppIdInput] = useState("");
+  const [privateKeyInput, setPrivateKeyInput] = useState("");
   const [clientIdInput, setClientIdInput] = useState("");
   const [clientSecretInput, setClientSecretInput] = useState("");
   const [scopesInput, setScopesInput] = useState("");
@@ -72,50 +87,141 @@ export default function AdminIntegrationsPage() {
   }, [refreshNonce]);
 
   const openProviderEditor = (p: AdminOAuthProviderConfigView) => {
+    setIsNewOAuthProvider(false);
+    setNewProviderSlug(p.appId);
     setEditingProvider(p);
+    setProviderNameInput(p.name);
+    setAuthStrategyInput(p.authStrategy === "github-app" ? "github-app" : "oauth2");
+    setAuthorizeUrlInput(p.authorizeUrl ?? "");
+    setTokenUrlInput(p.tokenUrl ?? "");
+    setProfileUrlInput(p.profileUrl ?? "");
+    setApiBaseUrlInput(p.apiBaseUrl ?? "");
+    setScopeSeparatorInput(p.scopeSeparator || " ");
+    setTokenAuthStyleInput(p.tokenAuthStyle === "basic" ? "basic" : "body");
+    setUsePkceInput(Boolean(p.usePkce));
+    setGithubAppSlugInput(p.githubAppSlug ?? "");
+    setGithubAppIdInput(p.githubAppId ?? "");
+    setPrivateKeyInput("");
     setClientIdInput("");
     setClientSecretInput("");
     setScopesInput(p.scopesOverride ?? "");
     setProviderEnabled(p.source === "missing" ? true : p.enabled);
   };
 
+  const openNewDynamicProvider = () => {
+    const defaultRedirect = oauthProviders[0]?.redirectUri ?? "/auth/callback";
+    setIsNewOAuthProvider(true);
+    setNewProviderSlug("");
+    setProviderNameInput("");
+    setAuthStrategyInput("oauth2");
+    setAuthorizeUrlInput("");
+    setTokenUrlInput("");
+    setProfileUrlInput("");
+    setApiBaseUrlInput("");
+    setScopeSeparatorInput(" ");
+    setTokenAuthStyleInput("body");
+    setUsePkceInput(true);
+    setGithubAppSlugInput("");
+    setGithubAppIdInput("");
+    setPrivateKeyInput("");
+    setClientIdInput("");
+    setClientSecretInput("");
+    setScopesInput("");
+    setProviderEnabled(true);
+    setEditingProvider({
+      appId: "",
+      name: "New OAuth Provider",
+      authStrategy: "oauth2",
+      isDynamic: true,
+      configured: false,
+      source: "missing",
+      enabled: true,
+      clientIdMasked: null,
+      clientSecretMasked: null,
+      authorizeUrl: null,
+      tokenUrl: null,
+      profileUrl: null,
+      apiBaseUrl: null,
+      scopeSeparator: " ",
+      tokenAuthStyle: "body",
+      usePkce: true,
+      githubAppSlug: null,
+      githubAppId: null,
+      privateKeyMasked: null,
+      defaultScopes: [],
+      scopesOverride: null,
+      clientIdEnvVar: "",
+      clientSecretEnvVar: "",
+      redirectUri: defaultRedirect,
+      setupUrl: "",
+      updatedAt: null,
+    });
+  };
+
   const handleSaveOAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProvider) return;
+    const targetAppId = isNewOAuthProvider
+      ? newProviderSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-")
+      : editingProvider.appId;
+    if (!targetAppId) {
+      toast.error(ar ? "معرّف المزود (Slug) مطلوب" : "Provider slug is required");
+      return;
+    }
+
     setSavingOAuth(true);
+    const bodyPayload: Record<string, unknown> = {
+      providerName: providerNameInput.trim() || targetAppId,
+      authStrategy: targetAppId === "github" ? authStrategyInput : "oauth2",
+      scopesOverride: scopesInput.trim(),
+      enabled: providerEnabled,
+      ...(authorizeUrlInput.trim() ? { authorizeUrl: authorizeUrlInput.trim() } : {}),
+      ...(tokenUrlInput.trim() ? { tokenUrl: tokenUrlInput.trim() } : {}),
+      ...(profileUrlInput.trim() ? { profileUrl: profileUrlInput.trim() } : {}),
+      ...(apiBaseUrlInput.trim() ? { apiBaseUrl: apiBaseUrlInput.trim() } : {}),
+      scopeSeparator: scopeSeparatorInput || " ",
+      tokenAuthStyle: tokenAuthStyleInput,
+      usePkce: usePkceInput,
+    };
+
+    if (targetAppId === "github" && authStrategyInput === "github-app") {
+      bodyPayload["githubAppSlug"] = githubAppSlugInput.trim();
+      bodyPayload["githubAppId"] = githubAppIdInput.trim();
+      if (privateKeyInput.trim()) bodyPayload["privateKeyPem"] = privateKeyInput.trim();
+    } else {
+      if (clientIdInput.trim()) bodyPayload["clientId"] = clientIdInput.trim();
+      if (clientSecretInput.trim()) bodyPayload["clientSecret"] = clientSecretInput.trim();
+    }
+
     const res = await adminFetch<{ ok: boolean; error?: string }>(
-      `/v1/admin/oauth-providers/${encodeURIComponent(editingProvider.appId)}`,
+      `/v1/admin/oauth-providers/${encodeURIComponent(targetAppId)}`,
       {
         method: "PUT",
-        body: JSON.stringify({
-          ...(clientIdInput.trim() ? { clientId: clientIdInput.trim() } : {}),
-          ...(clientSecretInput.trim() ? { clientSecret: clientSecretInput.trim() } : {}),
-          scopesOverride: scopesInput.trim(),
-          enabled: providerEnabled,
-        }),
+        body: JSON.stringify(bodyPayload),
       },
     );
     setSavingOAuth(false);
     if (!res.ok) {
-      const msg =
-        res.error === "oauth-client-id-required"
-          ? ar
-            ? "Client ID مطلوب عند الإعداد لأول مرة"
-            : "Client ID is required for initial configuration"
-          : res.error === "oauth-client-secret-required"
-            ? ar
-              ? "Client Secret مطلوب عند الإعداد لأول مرة"
-              : "Client Secret is required for initial configuration"
-            : res.error;
-      toast.error(msg);
+      const errorMap: Record<string, string> = {
+        "oauth-client-id-required": ar ? "Client ID مطلوب عند الإعداد لأول مرة" : "Client ID is required",
+        "oauth-client-secret-required": ar ? "Client Secret مطلوب عند الإعداد لأول مرة" : "Client Secret is required",
+        "oauth-authorize-url-required": ar ? "Authorize URL مطلوب للمزود الديناميكي" : "Authorize URL is required",
+        "oauth-token-url-required": ar ? "Token URL مطلوب للمزود الديناميكي" : "Token URL is required",
+        "invalid-github-app-slug": ar ? "معرف GitHub App Slug غير صالح" : "Invalid GitHub App slug",
+        "invalid-github-app-id": ar ? "معرف GitHub App ID يجب أن يكون رقمياً" : "GitHub App ID must be numeric",
+        "github-app-private-key-required": ar ? "المفتاح الخاص PEM مطلوب لـ GitHub App" : "Private Key PEM is required",
+        "invalid-github-app-private-key": ar ? "تنسيق المفتاح الخاص PEM غير صالح" : "Invalid PEM private key format",
+      };
+      toast.error(errorMap[res.error] ?? res.error);
       return;
     }
     toast.success(
       ar
-        ? `تم حفظ إعدادات OAuth لـ ${editingProvider.name}`
-        : `Saved OAuth credentials for ${editingProvider.name}`,
+        ? `تم حفظ إعدادات ${providerNameInput.trim() || targetAppId}`
+        : `Saved credentials for ${providerNameInput.trim() || targetAppId}`,
     );
     setEditingProvider(null);
+    setIsNewOAuthProvider(false);
     void loadData();
   };
 
@@ -374,22 +480,42 @@ export default function AdminIntegrationsPage() {
         })}
       </div>
 
+      {tab === "oauth" && !editingProvider ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={openNewDynamicProvider}
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{ar ? "إضافة مزود OAuth ديناميكي" : "Add Dynamic OAuth Provider"}</span>
+          </button>
+        </div>
+      ) : null}
+
       {tab === "oauth" && editingProvider ? (
         <SurfaceCard
           title={
-            ar
-              ? `إعداد بيانات OAuth — ${editingProvider.name}`
-              : `Configure OAuth Credentials — ${editingProvider.name}`
+            isNewOAuthProvider
+              ? ar
+                ? "إضافة مزود OAuth ديناميكي جديد"
+                : "Add Dynamic OAuth Provider"
+              : ar
+                ? `إعداد بيانات المصادقة — ${editingProvider.name}`
+                : `Configure Auth Credentials — ${editingProvider.name}`
           }
           description={
             ar
-              ? "يُشفّر Client Secret بواسطة AES-256-GCM ولا يُعرض مجدداً بعد الحفظ."
-              : "Client Secret is encrypted with AES-256-GCM before storage and stays write-only."
+              ? "تُشفّر الأسرار والمفاتيح الخاصة بواسطة AES-256-GCM وتبقى للكتابة فقط ولا تُعرض مجدداً."
+              : "Secrets and GitHub App private keys are encrypted with AES-256-GCM and remain write-only."
           }
           actions={
             <button
               type="button"
-              onClick={() => setEditingProvider(null)}
+              onClick={() => {
+                setEditingProvider(null);
+                setIsNewOAuthProvider(false);
+              }}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground"
               aria-label="Close"
             >
@@ -400,7 +526,7 @@ export default function AdminIntegrationsPage() {
           <form onSubmit={handleSaveOAuth} className="space-y-4 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs">
               <div className="min-w-0">
-                <span className="text-muted-foreground">{ar ? "رابط Callback:" : "Redirect URI:"} </span>
+                <span className="text-muted-foreground">{ar ? "رابط Callback:" : "Redirect / Setup URI:"} </span>
                 <code dir="ltr" className="font-mono text-foreground">{editingProvider.redirectUri}</code>
               </div>
               <button
@@ -417,76 +543,270 @@ export default function AdminIntegrationsPage() {
               </button>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="oauth-client-id" className="block text-xs font-medium text-foreground">
-                  Client ID
-                </label>
-                <input
-                  id="oauth-client-id"
-                  type="text"
-                  value={clientIdInput}
-                  onChange={(e) => setClientIdInput(e.target.value)}
-                  placeholder={
-                    editingProvider.source === "database" && editingProvider.clientIdMasked
-                      ? `${editingProvider.clientIdMasked} (${ar ? "اتركه فارغاً للإبقاء" : "leave blank to keep"})`
-                      : editingProvider.clientIdEnvVar
-                  }
-                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="oauth-client-secret" className="block text-xs font-medium text-foreground">
-                  Client Secret ({ar ? "للكتابة فقط" : "write-only"})
-                </label>
-                <input
-                  id="oauth-client-secret"
-                  type="password"
-                  value={clientSecretInput}
-                  onChange={(e) => setClientSecretInput(e.target.value)}
-                  placeholder={
-                    editingProvider.source === "database" && editingProvider.clientSecretMasked
-                      ? `${editingProvider.clientSecretMasked} (${ar ? "اتركه فارغاً للإبقاء" : "leave blank to keep"})`
-                      : editingProvider.clientSecretEnvVar
-                  }
-                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="oauth-scopes" className="block text-xs font-medium text-foreground">
-                  {ar ? "تخصيص النطاقات (Scopes - اختياري)" : "Scopes Override (optional)"}
-                </label>
-                <input
-                  id="oauth-scopes"
-                  type="text"
-                  value={scopesInput}
-                  onChange={(e) => setScopesInput(e.target.value)}
-                  placeholder={editingProvider.defaultScopes.join(" ") || "default"}
-                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-end justify-between gap-3">
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer pb-1.5">
+            {isNewOAuthProvider && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "معرف التطبيق (App Slug)" : "App Slug"}
+                  </label>
                   <input
-                    type="checkbox"
-                    checked={providerEnabled}
-                    onChange={(e) => setProviderEnabled(e.target.checked)}
-                    className="h-4 w-4 rounded border-input accent-primary"
+                    type="text"
+                    required
+                    value={newProviderSlug}
+                    onChange={(e) => setNewProviderSlug(e.target.value)}
+                    placeholder="jira"
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
                   />
-                  <span>{ar ? "تفعيل OAuth لهذا المزود" : "Enable OAuth for this provider"}</span>
-                </label>
-
-                <button
-                  type="submit"
-                  disabled={savingOAuth}
-                  className="h-8.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                >
-                  {savingOAuth ? "..." : ar ? "حفظ الإعدادات" : "Save Credentials"}
-                </button>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "اسم المزود" : "Provider Display Name"}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={providerNameInput}
+                    onChange={(e) => setProviderNameInput(e.target.value)}
+                    placeholder="Jira Cloud"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                  />
+                </div>
               </div>
+            )}
+
+            {!isNewOAuthProvider && editingProvider.appId === "github" && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-muted/20 p-2.5">
+                <span className="text-xs font-medium text-muted-foreground me-2">
+                  {ar ? "نوع ربط GitHub:" : "GitHub Strategy:"}
+                </span>
+                {(
+                  [
+                    { key: "oauth2", label: ar ? "OAuth 2.0 App" : "OAuth 2.0 App" },
+                    { key: "github-app", label: ar ? "GitHub App (Installation)" : "GitHub App (Installation)" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setAuthStrategyInput(item.key)}
+                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      authStrategyInput === item.key
+                        ? "border-primary bg-primary/12 text-primary"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!isNewOAuthProvider && editingProvider.appId === "github" && authStrategyInput === "github-app" ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    GitHub App Slug
+                  </label>
+                  <input
+                    type="text"
+                    value={githubAppSlugInput}
+                    onChange={(e) => setGithubAppSlugInput(e.target.value)}
+                    placeholder="my-platform-app"
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    GitHub App ID
+                  </label>
+                  <input
+                    type="text"
+                    value={githubAppIdInput}
+                    onChange={(e) => setGithubAppIdInput(e.target.value)}
+                    placeholder="123456"
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-foreground">
+                    Private Key PEM ({ar ? "للكتابة فقط ومشفّر" : "write-only, encrypted"})
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={privateKeyInput}
+                    onChange={(e) => setPrivateKeyInput(e.target.value)}
+                    placeholder={
+                      editingProvider.privateKeyMasked
+                        ? `${editingProvider.privateKeyMasked} (${ar ? "اتركه فارغاً للإبقاء" : "leave blank to keep"})`
+                        : "-----BEGIN RSA PRIVATE KEY-----"
+                    }
+                    dir="ltr"
+                    className="mt-1 w-full rounded-md border border-input bg-background p-2.5 font-mono text-[11px] text-foreground"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="oauth-client-id" className="block text-xs font-medium text-foreground">
+                    Client ID
+                  </label>
+                  <input
+                    id="oauth-client-id"
+                    type="text"
+                    value={clientIdInput}
+                    onChange={(e) => setClientIdInput(e.target.value)}
+                    placeholder={
+                      editingProvider.source === "database" && editingProvider.clientIdMasked
+                        ? `${editingProvider.clientIdMasked} (${ar ? "اتركه فارغاً للإبقاء" : "leave blank to keep"})`
+                        : editingProvider.clientIdEnvVar || "client_id"
+                    }
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="oauth-client-secret" className="block text-xs font-medium text-foreground">
+                    Client Secret ({ar ? "للكتابة فقط" : "write-only"})
+                  </label>
+                  <input
+                    id="oauth-client-secret"
+                    type="password"
+                    value={clientSecretInput}
+                    onChange={(e) => setClientSecretInput(e.target.value)}
+                    placeholder={
+                      editingProvider.source === "database" && editingProvider.clientSecretMasked
+                        ? `${editingProvider.clientSecretMasked} (${ar ? "اتركه فارغاً للإبقاء" : "leave blank to keep"})`
+                        : editingProvider.clientSecretEnvVar || "client_secret"
+                    }
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="oauth-scopes" className="block text-xs font-medium text-foreground">
+                    {ar ? "النطاقات (Scopes - اختياري)" : "Scopes Override (optional)"}
+                  </label>
+                  <input
+                    id="oauth-scopes"
+                    type="text"
+                    value={scopesInput}
+                    onChange={(e) => setScopesInput(e.target.value)}
+                    placeholder={editingProvider.defaultScopes.join(" ") || "read:user"}
+                    dir="ltr"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "مصادقة نقطة Token" : "Token Endpoint Auth Style"}
+                  </label>
+                  <div className="mt-1 flex items-center gap-3">
+                    <select
+                      value={tokenAuthStyleInput}
+                      onChange={(e) => setTokenAuthStyleInput(e.target.value === "basic" ? "basic" : "body")}
+                      className="h-8.5 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="body">Client Body</option>
+                      <option value="basic">HTTP Basic Header</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-foreground whitespace-nowrap shrink-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={usePkceInput}
+                        onChange={(e) => setUsePkceInput(e.target.checked)}
+                        className="h-4 w-4 rounded border-input accent-primary"
+                      />
+                      <span>PKCE</span>
+                    </label>
+                  </div>
+                </div>
+
+                {(editingProvider.isDynamic || isNewOAuthProvider) && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        Authorize URL (HTTPS)
+                      </label>
+                      <input
+                        type="url"
+                        required={isNewOAuthProvider}
+                        value={authorizeUrlInput}
+                        onChange={(e) => setAuthorizeUrlInput(e.target.value)}
+                        placeholder="https://provider.com/oauth/authorize"
+                        dir="ltr"
+                        className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        Token URL (HTTPS)
+                      </label>
+                      <input
+                        type="url"
+                        required={isNewOAuthProvider}
+                        value={tokenUrlInput}
+                        onChange={(e) => setTokenUrlInput(e.target.value)}
+                        placeholder="https://provider.com/oauth/token"
+                        dir="ltr"
+                        className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        Profile URL ({ar ? "اختياري" : "optional"})
+                      </label>
+                      <input
+                        type="url"
+                        value={profileUrlInput}
+                        onChange={(e) => setProfileUrlInput(e.target.value)}
+                        placeholder="https://api.provider.com/v1/me"
+                        dir="ltr"
+                        className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        API Base URL ({ar ? "اختياري" : "optional"})
+                      </label>
+                      <input
+                        type="url"
+                        value={apiBaseUrlInput}
+                        onChange={(e) => setApiBaseUrlInput(e.target.value)}
+                        placeholder="https://api.provider.com/v1"
+                        dir="ltr"
+                        className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={providerEnabled}
+                  onChange={(e) => setProviderEnabled(e.target.checked)}
+                  className="h-4 w-4 rounded border-input accent-primary"
+                />
+                <span>{ar ? "تفعيل هذا المزود للمستخدمين" : "Enable this provider for tenants"}</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingOAuth}
+                className="h-8.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {savingOAuth ? "..." : ar ? "حفظ الإعدادات" : "Save Credentials"}
+              </button>
             </div>
           </form>
         </SurfaceCard>
@@ -513,18 +833,24 @@ export default function AdminIntegrationsPage() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-foreground">{p.name}</span>
-                        <a
-                          href={p.setupUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={ar ? "فتح بوابة المطورين" : "Open developer portal"}
-                          className="text-muted-foreground hover:text-primary"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
+                        {p.setupUrl ? (
+                          <a
+                            href={p.setupUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={ar ? "فتح بوابة المطورين" : "Open developer portal"}
+                            className="text-muted-foreground hover:text-primary"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : null}
                       </div>
                       <p dir="ltr" className="font-mono text-[11px] text-muted-foreground rtl:text-right">
-                        {p.clientIdEnvVar}
+                        {p.authStrategy === "github-app"
+                          ? `github-app · ${p.githubAppSlug ?? p.appId}`
+                          : p.isDynamic
+                            ? `dynamic · /${p.appId}`
+                            : p.clientIdEnvVar}
                       </p>
                     </td>
                     <td className="px-4 py-3 font-mono text-[11px] text-muted-foreground">
@@ -541,7 +867,12 @@ export default function AdminIntegrationsPage() {
                             : "unconfigured"}
                     </td>
                     <td className="px-4 py-3 font-mono text-[11px] text-muted-foreground">
-                      {p.clientIdMasked ? (
+                      {p.authStrategy === "github-app" && p.githubAppId ? (
+                        <div dir="ltr" className="rtl:text-right">
+                          <p>APP: #{p.githubAppId}</p>
+                          <p>KEY: {p.privateKeyMasked ?? "••••"}</p>
+                        </div>
+                      ) : p.clientIdMasked ? (
                         <div dir="ltr" className="rtl:text-right">
                           <p>ID: {p.clientIdMasked}</p>
                           <p>SEC: {p.clientSecretMasked ?? "••••"}</p>

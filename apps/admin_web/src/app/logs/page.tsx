@@ -28,6 +28,8 @@ export default function AdminLogsPage() {
   const [sourceFilter, setSourceFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [gwDecisionFilter, setGwDecisionFilter] = useState("all");
+  const [riskFilter, setRiskFilter] = useState("all");
+  const [liveStream, setLiveStream] = useState(true);
   const [expandedGwId, setExpandedGwId] = useState<string | null>(null);
   const [execLogs, setExecLogs] = useState<AdminExecutionLogRecord[]>([]);
   const [gwLogs, setGwLogs] = useState<AdminMcpGatewayLogRecord[]>([]);
@@ -37,40 +39,100 @@ export default function AdminLogsPage() {
   });
   const [loading, setLoading] = useState(true);
 
+  const [streamConnected, setStreamConnected] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      const params = new URLSearchParams({ limit: "120" });
-      if (sourceFilter !== "all") params.set("source", sourceFilter);
-      if (statusFilter !== "all") params.set("status", statusFilter);
+    const params = new URLSearchParams({ limit: "150" });
+    if (sourceFilter !== "all") params.set("source", sourceFilter);
+    if (statusFilter !== "all") params.set("status", statusFilter);
 
+    const loadRest = async () => {
+      setLoading(true);
       const [logRes, audRes, gwRes] = await Promise.all([
         adminFetch<{ logs: AdminExecutionLogRecord[] }>(
           `/v1/admin/execution-logs?${params.toString()}`,
         ),
-        adminFetch<AdminPlatformAuditResponse>("/v1/admin/platform-audit?limit=120"),
-        adminFetch<AdminMcpGatewaysResponse>("/v1/admin/mcp-gateways?limit=150"),
+        adminFetch<AdminPlatformAuditResponse>("/v1/admin/platform-audit?limit=150"),
+        adminFetch<AdminMcpGatewaysResponse>("/v1/admin/mcp-gateways?limit=200"),
       ]);
       if (cancelled) return;
       if (logRes.ok) setExecLogs(logRes.data.logs ?? []);
-      else toast.error(logRes.error);
       if (audRes.ok) setAuditData(audRes.data);
-      else toast.error(audRes.error);
       if (gwRes.ok) setGwLogs(gwRes.data.logs ?? []);
-      else toast.error(gwRes.error);
       setLoading(false);
     };
-    void load();
+
+    if (!liveStream) {
+      setStreamConnected(false);
+      void loadRest();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setLoading(true);
+    const streamParams = new URLSearchParams();
+    if (sourceFilter !== "all") streamParams.set("source", sourceFilter);
+    if (statusFilter !== "all") streamParams.set("status", statusFilter);
+    const streamQuery = streamParams.toString();
+    const sse = new EventSource(
+      `/v1/admin/logs/stream${streamQuery ? `?${streamQuery}` : ""}`,
+      { withCredentials: true },
+    );
+
+    const applyPayload = (raw: string) => {
+      if (cancelled) return;
+      try {
+        const payload = JSON.parse(raw) as {
+          execLogs?: AdminExecutionLogRecord[];
+          gwLogs?: AdminMcpGatewayLogRecord[];
+          auditData?: AdminPlatformAuditResponse;
+        };
+        if (Array.isArray(payload.execLogs)) setExecLogs(payload.execLogs);
+        if (Array.isArray(payload.gwLogs)) setGwLogs(payload.gwLogs);
+        if (payload.auditData) setAuditData(payload.auditData);
+        setLoading(false);
+      } catch {
+        // Ignore malformed SSE event payload
+      }
+    };
+
+    sse.onopen = () => {
+      if (!cancelled) setStreamConnected(true);
+    };
+    sse.addEventListener("snapshot", (ev) => {
+      if (!cancelled) setStreamConnected(true);
+      applyPayload((ev as MessageEvent<string>).data);
+    });
+    sse.addEventListener("update", (ev) => {
+      applyPayload((ev as MessageEvent<string>).data);
+    });
+    sse.onerror = () => {
+      if (!cancelled) {
+        setStreamConnected(false);
+        setLoading(false);
+      }
+    };
+
     return () => {
       cancelled = true;
+      sse.close();
+      setStreamConnected(false);
     };
-  }, [refreshNonce, sourceFilter, statusFilter]);
+  }, [refreshNonce, sourceFilter, statusFilter, liveStream]);
 
-  const filteredGwLogs =
-    gwDecisionFilter === "all"
-      ? gwLogs
-      : gwLogs.filter((l) => l.decision === gwDecisionFilter);
+  const filteredGwLogs = gwLogs.filter((l) => {
+    if (gwDecisionFilter !== "all" && l.decision !== gwDecisionFilter) return false;
+    if (riskFilter !== "all" && l.risk !== riskFilter) return false;
+    return true;
+  });
+
+  const filteredExecLogs = execLogs.filter((l) => {
+    if (riskFilter !== "all" && l.risk !== riskFilter) return false;
+    return true;
+  });
+
 
   return (
     <div className="space-y-6">
@@ -133,54 +195,105 @@ export default function AdminLogsPage() {
           })}
         </div>
 
-        {tab === "executions" ? (
+        {tab === "executions" || tab === "gateway" ? (
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="Filter by source"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value)}
+              aria-label="Filter by risk"
+              value={riskFilter}
+              onChange={(e) => setRiskFilter(e.target.value)}
               className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
             >
-              <option value="all">{ar ? "كل المصادر" : "All sources"}</option>
-              <option value="studio">studio</option>
-              <option value="mcp">mcp</option>
-              <option value="webhook">webhook</option>
+              <option value="all">{ar ? "كل مستويات الخطورة" : "All risks"}</option>
+              <option value="read">read</option>
+              <option value="write">write</option>
+              <option value="destructive">destructive</option>
+              <option value="privileged">privileged</option>
             </select>
-            <select
-              aria-label="Filter by status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+
+            {tab === "executions" ? (
+              <>
+                <select
+                  aria-label="Filter by source"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+                >
+                  <option value="all">{ar ? "كل المصادر" : "All sources"}</option>
+                  <option value="studio">studio</option>
+                  <option value="mcp">mcp</option>
+                  <option value="webhook">webhook</option>
+                </select>
+                <select
+                  aria-label="Filter by status"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+                >
+                  <option value="all">{ar ? "كل الحالات" : "All statuses"}</option>
+                  <option value="success">success</option>
+                  <option value="error">error</option>
+                  <option value="denied">denied</option>
+                  <option value="approval-required">approval-required</option>
+                </select>
+              </>
+            ) : (
+              <select
+                aria-label="Filter by decision"
+                value={gwDecisionFilter}
+                onChange={(e) => setGwDecisionFilter(e.target.value)}
+                className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+              >
+                <option value="all">{ar ? "كل القرارات" : "All decisions"}</option>
+                <option value="permitted">permitted</option>
+                <option value="denied">denied</option>
+                <option value="approval-required">approval-required</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setLiveStream(!liveStream)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                liveStream
+                  ? streamConnected
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                  : "border-border bg-card text-muted-foreground"
+              }`}
             >
-              <option value="all">{ar ? "كل الحالات" : "All statuses"}</option>
-              <option value="success">success</option>
-              <option value="error">error</option>
-              <option value="denied">denied</option>
-              <option value="approval-required">approval-required</option>
-            </select>
-          </div>
-        ) : tab === "gateway" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Filter by decision"
-              value={gwDecisionFilter}
-              onChange={(e) => setGwDecisionFilter(e.target.value)}
-              className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
-            >
-              <option value="all">{ar ? "كل القرارات" : "All decisions"}</option>
-              <option value="permitted">permitted</option>
-              <option value="denied">denied</option>
-              <option value="approval-required">approval-required</option>
-            </select>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  liveStream
+                    ? streamConnected
+                      ? "bg-emerald-500"
+                      : "bg-amber-500"
+                    : "bg-muted-foreground"
+                }`}
+              />
+              <span>
+                {liveStream
+                  ? streamConnected
+                    ? ar
+                      ? "بث مباشر (SSE)"
+                      : "Live SSE"
+                    : ar
+                      ? "جارٍ الاتصال..."
+                      : "Connecting..."
+                  : ar
+                    ? "متوقف"
+                    : "Paused"}
+              </span>
+            </button>
           </div>
         ) : null}
+
       </div>
 
       <SurfaceCard>
         {loading ? (
           <LoadingBlock rows={6} />
         ) : tab === "executions" ? (
-          execLogs.length === 0 ? (
+          filteredExecLogs.length === 0 ? (
             <EmptyState
               icon={<Activity className="h-6 w-6" />}
               title={ar ? "لا توجد سجلات تنفيذ مطابقة" : "No matching execution logs"}
@@ -199,7 +312,7 @@ export default function AdminLogsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {execLogs.map((log) => (
+                  {filteredExecLogs.map((log) => (
                     <tr key={log.id} className="hover:bg-accent/40">
                       <td className="px-4 py-2.5">
                         <p className="font-mono font-medium text-foreground">

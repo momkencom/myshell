@@ -22,6 +22,7 @@ import { EnvController } from "./env/env.controller.js";
 import { ServicesController } from "./services/services.controller.js";
 import { AppsController } from "./apps/apps.controller.js";
 import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
+import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
 
 @Module({
   controllers: [
@@ -43,6 +44,7 @@ import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
     ServicesController,
     AppsController,
     McpGatewayController,
+    SubscriptionsController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
   exports: [MyShellStore, LocalSessionGuard],

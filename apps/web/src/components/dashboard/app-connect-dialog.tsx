@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { AppOAuthProviderStatus } from "@myshell/contracts";
-import { Check, Copy, ExternalLink, KeyRound, ShieldCheck } from "lucide-react";
+import { ArrowRight, ExternalLink, Info, Lock, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import type { MarketplaceApp } from "@/components/dashboard/app-detail-sheet";
 import { authFetch, useLocale } from "@/components/providers";
@@ -25,52 +25,39 @@ interface AppConnectDialogProps {
   onClose: () => void;
   onConnected: () => Promise<void>;
   onLaunchOAuth: (app: MarketplaceApp) => Promise<void>;
+  onOpenCustomApps?: () => void;
   connectingOAuth: boolean;
 }
 
 export function AppConnectDialog({
   app,
   oauthStatus,
-  redirectUri,
   onClose,
   onConnected,
   onLaunchOAuth,
+  onOpenCustomApps,
   connectingOAuth,
 }: AppConnectDialogProps) {
   const { locale, dir } = useLocale();
   const isAr = locale === "ar";
 
-  const showOAuthSetupFirst = Boolean(app?.oauthSupported && !oauthStatus?.configured);
-  const [mode, setMode] = React.useState<"oauth" | "token">(showOAuthSetupFirst ? "oauth" : "token");
   const [accountLabel, setAccountLabel] = React.useState("");
   const [endpointUrl, setEndpointUrl] = React.useState("");
   const [token, setToken] = React.useState("");
   const [saving, setSaving] = React.useState(false);
-  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!app) return;
-    setMode(app.oauthSupported ? "oauth" : "token");
     setAccountLabel("");
     setEndpointUrl(app.defaultBaseUrl ?? "");
     setToken("");
   }, [app]);
 
-  const displayCallbackUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/auth/callback`
-      : redirectUri || "/auth/callback";
-
-  const copyText = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      toast.success(isAr ? "تم النسخ." : "Copied.");
-      setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1500);
-    } catch {
-      toast.error(isAr ? "تعذر النسخ." : "Unable to copy.");
-    }
-  };
+  const isOfficialOAuth = Boolean(app?.isOfficialOAuth || app?.oauthSupported);
+  const isGitHubApp =
+    oauthStatus?.authStrategy === "github-app" || app?.authStrategy === "github-app";
+  const isOAuthReady = Boolean(oauthStatus?.configured ?? app?.oauthReady ?? app?.oauthConfigured);
+  const requestedScopes = oauthStatus?.scopes ?? [];
 
   const handleTokenConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,163 +97,156 @@ export function AppConnectDialog({
   };
 
   return (
-    <Dialog open={Boolean(app)} onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+    <Dialog
+      open={Boolean(app)}
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+    >
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" dir={dir}>
         {app && (
           <>
             <DialogHeader>
               <DialogTitle>
-                {isAr ? `ربط ${app.name}` : `Connect ${app.name}`}
+                {isGitHubApp
+                  ? isAr
+                    ? `تثبيت وربط ${app.name} App`
+                    : `Install & Connect ${app.name} App`
+                  : isAr
+                    ? `ربط ${app.name}`
+                    : `Connect ${app.name}`}
               </DialogTitle>
               <DialogDescription>
-                {app.oauthSupported
-                  ? isAr
-                    ? "يتم ربط حسابات المنصات مباشرة عبر نافذة موافقة OAuth الرسمية أو برمز وصول مباشر — دون الحاجة لمركز الخدمات المخصص."
-                    : "Authorize directly with the provider's OAuth consent popup or connect with a personal access token — independent from the custom Proxy Hub."
+                {isOfficialOAuth
+                  ? isGitHubApp
+                    ? isAr
+                      ? "اختر الحساب والمستودعات المطلوبة مباشرة على GitHub. يتم تجديد صلاحية الوصول تلقائياً وبأمان."
+                      : "Choose your personal or organization account and exact repositories directly on GitHub. Tokens rotate automatically."
+                    : isAr
+                      ? `سجّل دخولك وامنح الصلاحيات مباشرة عبر صفحة ${app.name} الرسمية دون نسخ أي رموز أو مفاتيح.`
+                      : `Authorize directly on ${app.name}'s official consent screen — no manual tokens or developer setup required.`
                   : isAr
-                    ? "أضف بيانات الاتصال الخاصة بهذا التطبيق مباشرة داخل سوق التطبيقات."
-                    : "Connect this integration directly inside the Apps Marketplace with encrypted server-side token storage."}
+                    ? "أضف بيانات الاتصال الخاصة بهذا التطبيق. تُشفّر الرموز وتُحفظ بأمان على الخادم."
+                    : "Connect this integration with encrypted server-side credential storage."}
               </DialogDescription>
             </DialogHeader>
 
-            {app.oauthSupported && (
-              <div
-                role="tablist"
-                className="flex items-center gap-1 border-b"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "oauth"}
-                  onClick={() => setMode("oauth")}
-                  className={`flex min-h-10 items-center gap-1.5 border-b-2 px-3 text-xs font-medium transition-colors ${
-                    mode === "oauth"
-                      ? "border-primary text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <ShieldCheck className="size-3.5" aria-hidden="true" />
-                  <span>{isAr ? "موافقة OAuth الرسمية" : "OAuth Authorization"}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "token"}
-                  onClick={() => setMode("token")}
-                  className={`flex min-h-10 items-center gap-1.5 border-b-2 px-3 text-xs font-medium transition-colors ${
-                    mode === "token"
-                      ? "border-primary text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <KeyRound className="size-3.5" aria-hidden="true" />
-                  <span>{isAr ? "رمز وصول مباشر" : "Access Token"}</span>
-                </button>
-              </div>
-            )}
-
-            {mode === "oauth" && app.oauthSupported ? (
+            {isOfficialOAuth ? (
               <div className="space-y-4 pt-1">
-                {oauthStatus?.configured ? (
-                  <div className="space-y-3 rounded-lg border bg-muted/20 p-4 text-center">
-                    <p className="text-sm font-medium text-foreground">
-                      {isAr
-                        ? `جاهز للموافقة الديناميكية من ${app.name}`
-                        : `Ready to authorize with ${app.name}`}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {isAr
-                        ? "ستُفتح نافذة منبثقة من الموقع الرسمي للمنصة للموافقة على الصلاحيات والعودة تلقائياً."
-                        : "Clicking below opens the official provider authorization popup. Approve access and this page updates automatically."}
-                    </p>
+                {isOAuthReady ? (
+                  <>
+                    <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
+                      <div className="flex items-start gap-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background">
+                          <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-medium text-foreground">
+                            {isGitHubApp
+                              ? isAr
+                                ? `جاهز للتثبيت عبر ${app.name} App`
+                                : `Ready to install ${app.name} App`
+                              : isAr
+                                ? `جاهز للموافقة الرسمية مع ${app.name}`
+                                : `Ready to authorize with ${app.name}`}
+                          </p>
+                          <p className="text-xs leading-5 text-muted-foreground">
+                            {isGitHubApp
+                              ? isAr
+                                ? "ستُفتح صفحة GitHub لاختيار المستودعات التي يُسمح للوكيل بالوصول إليها."
+                                : "A GitHub window will open so you can select exactly which repositories to grant."
+                              : isAr
+                                ? "ستُفتح نافذة منبثقة من المزود الرسمي للموافقة على الصلاحيات والعودة تلقائياً."
+                                : "Clicking below opens the official provider authorization popup and updates your workspace automatically."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {requestedScopes.length > 0 && !isGitHubApp && (
+                        <div className="space-y-1.5 border-t pt-3">
+                          <p className="text-[11px] font-medium text-muted-foreground">
+                            {isAr ? "الصلاحيات المطلوبة:" : "Requested permissions:"}
+                          </p>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-foreground" dir="ltr">
+                            {requestedScopes.map((scope) => (
+                              <span key={scope}>{scope}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2 border-t pt-3 text-[11px] text-muted-foreground">
+                        <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isAr
+                            ? "الوضع الافتراضي لـ MCP هو القراءة فقط (Read-only)، وتحتاج إجراءات الكتابة إلى موافقة صريحة."
+                            : "MCP access defaults to Read-only. Write and destructive actions require approval."}
+                        </span>
+                      </div>
+                    </div>
+
                     <Button
                       type="button"
                       disabled={connectingOAuth}
                       onClick={() => void onLaunchOAuth(app)}
-                      className="min-h-10 w-full"
+                      className="min-h-10 w-full whitespace-nowrap"
                     >
                       <ExternalLink className="size-4" aria-hidden="true" />
                       <span>
                         {connectingOAuth
-                          ? isAr ? "بانتظار الموافقة..." : "Waiting for authorization..."
-                          : isAr ? `فتح نافذة موافقة ${app.name}` : `Authorize with ${app.name}`}
+                          ? isAr
+                            ? "بانتظار الموافقة..."
+                            : "Waiting for authorization..."
+                          : isGitHubApp
+                            ? isAr
+                              ? `تثبيت ${app.name} App واختيار المستودعات`
+                              : `Install ${app.name} App`
+                            : isAr
+                              ? `ربط حساب ${app.name}`
+                              : `Authorize with ${app.name}`}
                       </span>
                     </Button>
-                  </div>
+                  </>
                 ) : (
                   <div className="space-y-3">
-                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-5 text-foreground">
-                      {isAr ? (
-                        <>
-                          لتفعيل نافذة الموافقة التلقائية لـ <strong>{app.name}</strong>، أضف بيانات تطبيق OAuth في{" "}
-                          <strong>Settings → Secrets</strong> وأعد المحاولة. يمكنك أيضاً الربط فوراً من تبويب{" "}
-                          <strong>رمز وصول مباشر</strong>.
-                        </>
-                      ) : (
-                        <>
-                          To enable one-click OAuth popups for <strong>{app.name}</strong>, register an OAuth app on{" "}
-                          {app.name}, add the callback URL below, and set the two secrets in{" "}
-                          <strong>Settings → Secrets</strong>. You can also connect right now using the{" "}
-                          <strong>Access Token</strong> tab.
-                        </>
-                      )}
+                    <div className="flex items-start gap-3 rounded-lg border bg-muted/20 p-4 text-xs leading-5 text-foreground">
+                      <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <div className="space-y-1">
+                        <p className="font-medium">
+                          {isAr
+                            ? `الربط المباشر لتطبيق ${app.name} قيد التفعيل`
+                            : `One-click connection for ${app.name} is being enabled`}
+                        </p>
+                        <p className="text-muted-foreground">
+                          {isAr
+                            ? "يعمل مدير المنصة حالياً على تفعيل الربط الرسمي لهذا التطبيق. بمجرد تفعيله ستتمكن من الربط بنقرة واحدة بدون أي إعداد يدوي."
+                            : "Your platform administrator has not yet enabled the official connection for this app. Once enabled, you can connect with one click."}
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label className="text-xs">
-                        {isAr ? "رابط العودة (Callback URL)" : "OAuth Callback URL"}
-                      </Label>
-                      <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2">
-                        <code dir="ltr" className="min-w-0 truncate font-mono text-xs">
-                          {displayCallbackUrl}
-                        </code>
+                    {onOpenCustomApps && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3.5 py-2.5 text-xs">
+                        <span className="text-muted-foreground">
+                          {isAr
+                            ? `تريد ربط نسخة ذاتية الاستضافة من ${app.name} أو استخدام رمز شخصي؟`
+                            : `Connecting a self-hosted ${app.name} instance or custom API?`}
+                        </span>
                         <Button
                           type="button"
                           size="sm"
-                          variant="ghost"
-                          className="h-7 shrink-0 px-2"
-                          onClick={() => void copyText("cb", displayCallbackUrl)}
+                          variant="outline"
+                          onClick={() => {
+                            onClose();
+                            onOpenCustomApps();
+                          }}
+                          className="h-8 whitespace-nowrap shrink-0"
                         >
-                          {copiedKey === "cb" ? (
-                            <Check className="size-3.5" aria-hidden="true" />
-                          ) : (
-                            <Copy className="size-3.5" aria-hidden="true" />
-                          )}
+                          <span>{isAr ? "تطبيقات مخصصة" : "Custom Apps"}</span>
+                          <ArrowRight className="size-3.5 rtl:rotate-180" aria-hidden="true" />
                         </Button>
                       </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label className="text-xs">
-                        {isAr ? "أسماء المتغيرات المطلوبة في الأسرار" : "Required Environment Variables"}
-                      </Label>
-                      <div className="space-y-1 rounded-md border bg-muted/20 p-2.5 font-mono text-xs" dir="ltr">
-                        <div>{oauthStatus?.clientIdEnvVar ?? `${app.id.toUpperCase()}_CLIENT_ID`}</div>
-                        <div>{oauthStatus?.clientSecretEnvVar ?? `${app.id.toUpperCase()}_CLIENT_SECRET`}</div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {oauthStatus?.setupUrl && (
-                        <Button asChild type="button" size="sm" variant="outline" className="min-h-10 flex-1">
-                          <a href={oauthStatus.setupUrl} target="_blank" rel="noopener noreferrer">
-                            <ExternalLink className="size-3.5" aria-hidden="true" />
-                            <span>
-                              {isAr ? `لوحة مطوري ${app.name}` : `Open ${app.name} Developer Portal`}
-                            </span>
-                          </a>
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="min-h-10 flex-1"
-                        onClick={() => setMode("token")}
-                      >
-                        <KeyRound className="size-3.5" aria-hidden="true" />
-                        <span>{isAr ? "الربط برمز الآن" : "Use Access Token"}</span>
-                      </Button>
-                    </div>
+                    )}
                   </div>
                 )}
 
@@ -300,7 +280,7 @@ export function AppConnectDialog({
                     dir="ltr"
                     value={endpointUrl}
                     onChange={(e) => setEndpointUrl(e.target.value)}
-                    placeholder="https://api.github.com"
+                    placeholder="https://api.example.com"
                     required
                     className="min-h-10 font-mono text-xs"
                   />
@@ -308,7 +288,9 @@ export function AppConnectDialog({
 
                 <div className="space-y-1.5">
                   <Label htmlFor="app-connect-token" className="text-xs">
-                    {isAr ? "رمز الوصول / مفتاح API (يُشفّر في الخادم)" : "Access Token / API Key (encrypted server-side)"}
+                    {isAr
+                      ? "رمز الوصول / مفتاح API (يُشفّر في الخادم)"
+                      : "Access Token / API Key (encrypted server-side)"}
                   </Label>
                   <Input
                     id="app-connect-token"
@@ -317,7 +299,7 @@ export function AppConnectDialog({
                     autoComplete="new-password"
                     value={token}
                     onChange={(e) => setToken(e.target.value)}
-                    placeholder="ghp_... / pat_..."
+                    placeholder="pat_... / token_..."
                     className="min-h-10 font-mono text-xs"
                   />
                 </div>
@@ -328,8 +310,12 @@ export function AppConnectDialog({
                   </Button>
                   <Button type="submit" disabled={saving || !endpointUrl.trim()}>
                     {saving
-                      ? isAr ? "جارٍ الربط..." : "Connecting..."
-                      : isAr ? "حفظ وربط الحساب" : "Connect Account"}
+                      ? isAr
+                        ? "جارٍ الربط..."
+                        : "Connecting..."
+                      : isAr
+                        ? "حفظ وربط الحساب"
+                        : "Connect Account"}
                   </Button>
                 </DialogFooter>
               </form>

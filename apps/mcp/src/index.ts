@@ -106,6 +106,7 @@ export interface McpGatewayBackend {
       actor: string;
       source?: AppExecutionSource;
       approvalGranted?: boolean;
+      skipQuotaCheck?: boolean;
     },
   ): Promise<{
     ok: boolean;
@@ -118,6 +119,22 @@ export interface McpGatewayBackend {
     output?: string;
     redactedCount: number;
   }>;
+  consumeQuota?(
+    userUid: string,
+    amount?: number,
+  ): {
+    allowed: boolean;
+    status: 200 | 429;
+    error?: "quota-exceeded";
+    warning: boolean;
+    usage: {
+      tier: string;
+      monthlyQuota: number;
+      currentCalls: number;
+      percentUsed: number;
+      renewsAt: string;
+    };
+  };
   listAiReadableEnvVariables(userUid: string): Promise<
     Array<{
       key: string;
@@ -1004,6 +1021,51 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           gateway && backend.countRecentGatewayCalls
             ? await backend.countRecentGatewayCalls(userUid, gateway.id, 60_000)
             : 0;
+
+        // Enforce monthly subscription quota (soft warning >= 80%, hard HTTP 429 at 100%)
+        let quotaWarningSuffix = "";
+        const quotaConsumed = backend.consumeQuota ? backend.consumeQuota(userUid, 1) : undefined;
+        if (quotaConsumed && !quotaConsumed.allowed) {
+          if (gateway && backend.appendMcpGatewayLog) {
+            await backend.appendMcpGatewayLog(userUid, {
+              gatewayId: gateway.id,
+              gatewaySlug: gateway.slug,
+              gatewayName: gateway.name,
+              tokenId: verifiedToken.id,
+              tokenName: verifiedToken.name,
+              tokenPrefix: verifiedToken.prefix,
+              clientAgent,
+              rpcMethod: "tools/call",
+              upstreamType: "gateway",
+              upstreamId: "quota",
+              upstreamName: "Subscription Quota",
+              toolName,
+              originalToolName: toolName,
+              risk: "read",
+              decision: "denied",
+              policyReason: "quota-exceeded",
+              status: "denied",
+              httpStatus: 429,
+              latencyMs: Date.now() - callStartedAt,
+              redactedCount: 0,
+              argsPreview,
+              resultPreview: `Monthly quota exceeded (${quotaConsumed.usage.currentCalls}/${quotaConsumed.usage.monthlyQuota})`,
+            });
+          }
+          res.status(429).json({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32029,
+              message: `Monthly tool-call quota exceeded (${quotaConsumed.usage.currentCalls}/${quotaConsumed.usage.monthlyQuota} on ${quotaConsumed.usage.tier} plan).`,
+              data: { quota: quotaConsumed.usage },
+            },
+          });
+          return;
+        }
+        if (quotaConsumed?.warning) {
+          quotaWarningSuffix = `\n\n[Quota Warning] ${quotaConsumed.usage.currentCalls}/${quotaConsumed.usage.monthlyQuota} calls used (${quotaConsumed.usage.percentUsed}%) on ${quotaConsumed.usage.tier} plan.`;
+        }
 
         // 1. Check federated upstream MCP server tools (`prefix__toolName`)
         if (gateway) {
@@ -2535,6 +2597,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             params: args.params && typeof args.params === "object" ? (args.params as Record<string, unknown>) : {},
             actor: verifiedToken.name,
             source: "mcp",
+            ...(quotaConsumed ? { skipQuotaCheck: true } : {}),
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -2544,12 +2607,15 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                 {
                   type: "text",
                   text: actionRes.allowed
-                    ? (actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`)
+                    ? `${actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`}${quotaWarningSuffix}`
                     : `Denied (${actionRes.reason}${actionRes.approvalId ? ` · approvalId=${actionRes.approvalId}` : ""})`,
                 },
               ],
               isError: !actionRes.ok,
-              meta: actionRes,
+              meta: {
+                ...actionRes,
+                ...(quotaConsumed ? { quotaWarning: quotaConsumed.warning, quotaUsage: quotaConsumed.usage } : {}),
+              },
             },
           });
           return;
@@ -2622,6 +2688,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               params: actionParams,
               actor: verifiedToken.name,
               source: "mcp",
+              ...(quotaConsumed ? { skipQuotaCheck: true } : {}),
             },
           );
           res.status(200).json({
@@ -2632,14 +2699,17 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                 {
                   type: "text",
                   text: actionRes.allowed
-                    ? (actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`)
+                    ? `${actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`}${quotaWarningSuffix}`
                     : actionRes.reason === "approval-required"
                       ? `Approval required before running ${matched.action.id}. Approve request ${actionRes.approvalId ?? ""} in the MyShell dashboard.`
                       : `Denied (${actionRes.reason})`,
                 },
               ],
               isError: !actionRes.ok,
-              meta: actionRes,
+              meta: {
+                ...actionRes,
+                ...(quotaConsumed ? { quotaWarning: quotaConsumed.warning, quotaUsage: quotaConsumed.usage } : {}),
+              },
             },
           });
           return;

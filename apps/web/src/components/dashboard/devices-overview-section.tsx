@@ -9,6 +9,7 @@ import { DevicesSection } from "./devices-section";
 interface DevicesOverviewSectionProps {
   devices: DeviceRecord[];
   onSelectDevice: (device: DeviceRecord) => void;
+  onInspectDevice?: (device: DeviceRecord) => void;
   onOpenPairing: () => void;
 }
 
@@ -26,7 +27,12 @@ function relativeTime(value: string, locale: "ar" | "en"): string {
   return locale === "ar" ? `منذ ${days} يوم` : `${days}d ago`;
 }
 
-export function DevicesOverviewSection({ devices, onSelectDevice, onOpenPairing }: DevicesOverviewSectionProps) {
+export function DevicesOverviewSection({
+  devices,
+  onSelectDevice,
+  onInspectDevice,
+  onOpenPairing,
+}: DevicesOverviewSectionProps) {
   const { locale } = useLocale();
   const online = devices.filter((device) => device.status === "online").length;
   const offline = devices.filter((device) => device.status === "offline").length;
@@ -133,7 +139,12 @@ export function DevicesOverviewSection({ devices, onSelectDevice, onOpenPairing 
 
       <section className="space-y-3">
         <div><h2 className="text-base font-semibold">{locale === "ar" ? "كل الأجهزة" : "All devices"}</h2><p className="text-xs text-muted-foreground">{locale === "ar" ? "ابحث وصفِّ حسب الحالة والمنصة والسياسة، ثم افتح الجهاز لعرض تفاصيله وإدارته." : "Search and filter by status, platform, and policy, then open a device to inspect and manage it."}</p></div>
-        <DevicesSection devices={devices} onSelectDevice={onSelectDevice} onOpenPairing={onOpenPairing} />
+        <DevicesSection
+          devices={devices}
+          onSelectDevice={onSelectDevice}
+          onInspectDevice={onInspectDevice}
+          onOpenPairing={onOpenPairing}
+        />
       </section>
     </div>
   );

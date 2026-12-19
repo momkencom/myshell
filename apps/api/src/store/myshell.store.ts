@@ -41,8 +41,18 @@ import type {
   ServiceTransport,
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
-import { APP_MARKETPLACE, getAppManifest } from "../services/apps-marketplace.catalog.js";
-import { buildProviderActionRequest, getAppActions } from "../services/app-actions.js";
+import {
+  buildUnifiedActionRequest,
+  getUnifiedAppActions,
+  getUnifiedAppManifest,
+  getUnifiedMarketplaceApps,
+  mapDbAuthTypeToHeaderAuthType,
+} from "../services/dynamic-marketplace.js";
+import {
+  consumeUserQuota,
+  type ConsumeQuotaResult,
+  type SubscriptionUsageSnapshot,
+} from "../services/subscriptions.js";
 import {
   exchangeOAuthCodeForProvider,
   fetchOAuthAccountProfile,
@@ -52,6 +62,10 @@ import {
   refreshOAuthTokenForProvider,
   verifyWebhookSignature,
 } from "../services/app-oauth.js";
+import {
+  exchangeGitHubInstallationToken,
+  fetchGitHubInstallationProfile,
+} from "../services/github-app.js";
 import { RelayCoordinator } from "@myshell/relay";
 import {
   evaluateDevicePolicy,
@@ -1789,10 +1803,10 @@ export class MyShellStore {
 
   // --- Apps Marketplace ---
 
-  async listMarketplaceApps(userUid: string): Promise<Array<AppManifestRecord & { installed: boolean }>> {
+  async listMarketplaceApps(userUid: string): Promise<Array<AppManifestRecord & { installed: boolean; isDynamic?: boolean; isPublished?: boolean; authType?: string }>> {
     const installations = await this.repo.listAppInstallations(userUid);
     const installedIds = new Set(installations.filter((item) => item.enabled).map((item) => item.appId));
-    return APP_MARKETPLACE.map((app) => ({ ...app, installed: installedIds.has(app.id) }));
+    return getUnifiedMarketplaceApps().map((app) => ({ ...app, installed: installedIds.has(app.id) }));
   }
 
   async listInstalledApps(userUid: string): Promise<{
@@ -1801,8 +1815,8 @@ export class MyShellStore {
   }> {
     const installations = await this.repo.listAppInstallations(userUid);
     const apps = installations
-      .map((installation) => getAppManifest(installation.appId))
-      .filter((app): app is AppManifestRecord => Boolean(app));
+      .map((installation) => getUnifiedAppManifest(installation.appId))
+      .filter((app): app is NonNullable<ReturnType<typeof getUnifiedAppManifest>> => Boolean(app));
     return { installations, apps };
   }
 
@@ -1821,7 +1835,7 @@ export class MyShellStore {
     installation?: AppInstallationRecord;
     error?: string;
   }> {
-    const manifest = getAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId);
     if (!manifest) return { error: "app-not-found" };
     const installation = await this.repo.installApp(userUid, appId);
     await this.appendAudit(userUid, {
@@ -1839,7 +1853,7 @@ export class MyShellStore {
   }
 
   async uninstallMarketplaceApp(userUid: string, appId: string): Promise<boolean> {
-    const manifest = getAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId);
     if (!manifest) return false;
     const deleted = await this.repo.uninstallApp(userUid, appId);
     if (deleted) {
@@ -1892,7 +1906,7 @@ export class MyShellStore {
       externalAccountId: profile.externalAccountId,
       accountLabel: profile.accountLabel,
       ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
-      endpointUrl: provider.apiBaseUrl,
+      endpointUrl: provider.apiBaseUrl || "https://api.example.com",
       scopes: tokenData.scopes,
       accessToken: tokenData.accessToken,
       ...(tokenData.refreshToken ? { refreshToken: tokenData.refreshToken } : {}),
@@ -1914,12 +1928,63 @@ export class MyShellStore {
     return { ok: true, account };
   }
 
+  async completeGitHubAppInstallationCallback(input: {
+    userUid: string;
+    appId: string;
+    installationId: string;
+    setupAction?: string;
+  }): Promise<{ ok: true; account: AppAccountRecord } | { ok: false; error: string }> {
+    const provider = getOAuthProviderConfig(input.appId);
+    if (!provider) return { ok: false, error: "oauth-provider-not-supported" };
+    const creds = getOAuthProviderCredentials(provider);
+    if (!creds || creds.authStrategy !== "github-app" || !creds.githubApp) {
+      return { ok: false, error: "github-app-not-configured" };
+    }
+
+    const tokenData = await exchangeGitHubInstallationToken(creds.githubApp, input.installationId);
+    const profile = await fetchGitHubInstallationProfile(
+      creds.githubApp,
+      input.installationId,
+      tokenData.token,
+      tokenData.permissions,
+    );
+
+    await this.repo.installApp(input.userUid, provider.appId);
+
+    const account = await this.repo.upsertOAuthAppAccount(input.userUid, {
+      appId: provider.appId,
+      externalAccountId: profile.externalAccountId,
+      accountLabel: profile.accountLabel,
+      ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+      endpointUrl: provider.apiBaseUrl || "https://api.github.com",
+      scopes: profile.scopes,
+      accessToken: tokenData.token,
+      expiresAt: tokenData.expiresAt,
+      installationId: input.installationId,
+      selectedRepos: profile.selectedRepos,
+    });
+
+    await this.appendAudit(input.userUid, {
+      deviceId: "apps-marketplace",
+      deviceName: provider.name,
+      toolGroup: "apps",
+      action: "app.github_app.install",
+      risk: "write",
+      decision: "permitted",
+      reason: `appId=${provider.appId};installationId=${input.installationId};setup=${input.setupAction ?? "install"};repos=${profile.selectedRepos.length}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+
+    return { ok: true, account };
+  }
+
   async connectAppWithToken(
     userUid: string,
     appId: string,
     input: { accountLabel: string; endpointUrl?: string; token: string },
   ): Promise<{ account?: AppAccountRecord; error?: string }> {
-    const manifest = getAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId);
     if (!manifest) return { error: "app-not-found" };
     const endpoint = (input.endpointUrl?.trim() || manifest.defaultBaseUrl || "").trim();
     if (!endpoint) return { error: "endpoint-url-required" };
@@ -1968,6 +2033,43 @@ export class MyShellStore {
     }
     const token = await this.repo.resolveAppAccountToken(userUid, accountId);
     const provider = getOAuthProviderConfig(appId);
+    if (account.installationId && provider) {
+      const creds = getOAuthProviderCredentials(provider);
+      if (creds?.authStrategy === "github-app" && creds.githubApp) {
+        try {
+          const fresh = await this.ensureFreshAppAccountToken(userUid, accountId);
+          if (!fresh.token) {
+            const updated = await this.repo.updateAppAccountStatus(
+              userUid,
+              accountId,
+              "expired",
+              fresh.error || "GitHub App installation revoked — reconnect account",
+            );
+            return {
+              ok: false,
+              status: "expired",
+              message: fresh.error || "GitHub App installation revoked",
+              ...(updated ? { account: updated } : {}),
+            };
+          }
+          const profile = await fetchGitHubInstallationProfile(
+            creds.githubApp,
+            account.installationId,
+            fresh.token,
+          );
+          const message =
+            profile.selectedRepos.length > 0
+              ? `GitHub App connected (${profile.selectedRepos.length} repositories)`
+              : `Connected as ${profile.accountLabel}`;
+          const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "healthy", message);
+          return { ok: true, status: "healthy", message, ...(updated ? { account: updated } : {}) };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "GitHub App verification failed";
+          const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "expired", msg);
+          return { ok: false, status: "expired", message: msg, ...(updated ? { account: updated } : {}) };
+        }
+      }
+    }
     if (provider && token) {
       try {
         const profile = await fetchOAuthAccountProfile(provider, token);
@@ -2035,7 +2137,9 @@ export class MyShellStore {
     if (!secrets) return { refreshed: false, expired: false, error: "account-not-found" };
 
     const expiresMs = secrets.expiresAt ? new Date(secrets.expiresAt).getTime() : NaN;
-    const isNearExpiry = Number.isFinite(expiresMs) && expiresMs - Date.now() <= 120_000;
+    const isGitHubApp = Boolean(account.installationId);
+    const refreshLeadMs = isGitHubApp ? 300_000 : 120_000;
+    const isNearExpiry = Number.isFinite(expiresMs) && expiresMs - Date.now() <= refreshLeadMs;
     const shouldRefresh = Boolean(options?.forceRefresh) || isNearExpiry;
 
     if (!shouldRefresh) {
@@ -2048,6 +2152,59 @@ export class MyShellStore {
     }
 
     const provider = getOAuthProviderConfig(account.appId);
+    if (isGitHubApp && account.installationId && provider) {
+      const creds = getOAuthProviderCredentials(provider);
+      if (!creds || creds.authStrategy !== "github-app" || !creds.githubApp) {
+        return {
+          ...(secrets.accessToken ? { token: secrets.accessToken } : {}),
+          refreshed: false,
+          expired: isNearExpiry,
+          error: "github-app-not-configured",
+          account,
+        };
+      }
+      try {
+        const rotated = await exchangeGitHubInstallationToken(creds.githubApp, account.installationId);
+        const scopes = Object.entries(rotated.permissions).map(([k, v]) => `${k}:${v}`);
+        const updated = await this.repo.updateAppAccountTokens(userUid, accountId, {
+          accessToken: rotated.token,
+          expiresAt: rotated.expiresAt,
+          ...(scopes.length > 0 ? { scopes } : {}),
+        });
+        await this.appendAudit(userUid, {
+          deviceId: "apps-marketplace",
+          deviceName: `${provider.name} (${account.accountLabel})`,
+          toolGroup: "apps",
+          action: "app.github_app.refresh",
+          risk: "write",
+          decision: "permitted",
+          reason: `appId=${account.appId};installationId=${account.installationId};auto=${!options?.forceRefresh}`,
+          actor: "system-refresh",
+          lifecycleState: "completed",
+        });
+        return {
+          token: rotated.token,
+          refreshed: true,
+          expired: false,
+          ...(updated ? { account: updated } : {}),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "GitHub App token refresh failed";
+        const updated = await this.repo.updateAppAccountStatus(
+          userUid,
+          accountId,
+          "expired",
+          `Reconnect required: ${msg}`,
+        );
+        return {
+          refreshed: false,
+          expired: true,
+          error: msg,
+          ...(updated ? { account: updated } : {}),
+        };
+      }
+    }
+
     if (!provider || account.authMethod !== "oauth2" || !secrets.refreshToken) {
       if (isNearExpiry && !options?.forceRefresh) {
         const updated = await this.repo.updateAppAccountStatus(
@@ -2204,7 +2361,7 @@ export class MyShellStore {
       targetActionId?: string;
     },
   ): Promise<{ trigger?: AppWebhookTriggerRecord; signingSecret?: string; error?: string }> {
-    const manifest = getAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId);
     if (!manifest) return { error: "app-not-found" };
     const eventType = input.eventType.trim();
     if (!eventType || eventType.length > 100) return { error: "event-type-required" };
@@ -2339,8 +2496,12 @@ export class MyShellStore {
     return this.repo.listAppExecutionLogs(userUid, filters);
   }
 
+  consumeQuota(userUid: string, amount = 1): ConsumeQuotaResult {
+    return consumeUserQuota(userUid, amount);
+  }
+
   listAppActions(appId: string): AppActionDefinition[] {
-    return getAppActions(appId);
+    return getUnifiedAppActions(appId);
   }
 
   private summarizeActionParams(params: Record<string, unknown> | undefined): string {
@@ -2368,6 +2529,7 @@ export class MyShellStore {
       actor: string;
       source?: AppExecutionSource;
       approvalGranted?: boolean;
+      skipQuotaCheck?: boolean;
     },
   ): Promise<{
     ok: boolean;
@@ -2379,17 +2541,52 @@ export class MyShellStore {
     httpStatus?: number;
     output?: string;
     redactedCount: number;
+    quotaWarning?: boolean;
+    quotaUsage?: SubscriptionUsageSnapshot;
   }> {
     const startedAt = Date.now();
     const source: AppExecutionSource = input.source ?? "ui";
     const paramsSummary = this.summarizeActionParams(input.params);
-    const manifest = getAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId);
     if (!manifest) {
       return { ok: false, allowed: false, reason: "app-not-found", redactedCount: 0 };
     }
-    const built = buildProviderActionRequest(appId, actionId, input.params ?? {});
+    const built = buildUnifiedActionRequest(appId, actionId, input.params ?? {});
     if (!built.ok) {
       return { ok: false, allowed: false, reason: built.error, redactedCount: 0 };
+    }
+
+    let quotaResult: ConsumeQuotaResult | undefined;
+    if (!input.skipQuotaCheck) {
+      quotaResult = consumeUserQuota(userUid, 1);
+      if (!quotaResult.allowed) {
+        await this.repo.appendAppExecutionLog(userUid, {
+          appId,
+          accountId: input.connectionId,
+          accountLabel: manifest.name,
+          actionId: built.action.id,
+          source,
+          risk: built.action.risk,
+          status: "denied",
+          httpStatus: 429,
+          durationMs: Date.now() - startedAt,
+          actor: input.actor,
+          paramsSummary,
+          outputPreview: "",
+          redactedCount: 0,
+          errorMessage: "quota-exceeded",
+        });
+        return {
+          ok: false,
+          allowed: false,
+          reason: "quota-exceeded",
+          httpStatus: 429,
+          action: built.action,
+          redactedCount: 0,
+          quotaWarning: true,
+          quotaUsage: quotaResult.usage,
+        };
+      }
     }
 
     // 1. Prefer native first-party app_accounts (OAuth 2.0 or direct token)
@@ -2491,9 +2688,14 @@ export class MyShellStore {
       let activeToken = fresh.token;
 
       const executeOnce = async (bearerToken: string | undefined) => {
+        const authHeaderType = mapDbAuthTypeToHeaderAuthType(manifest.authType);
+        const authHeaders =
+          bearerToken && authHeaderType !== "none"
+            ? buildAuthHeadersForService(authHeaderType, bearerToken)
+            : {};
         const headers: Record<string, string> = {
           ...built.headers,
-          ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+          ...authHeaders,
           ...(appId === "github" ? { "User-Agent": "MyShell-Platform" } : {}),
         };
         let bodyString: string | undefined;
@@ -2567,6 +2769,7 @@ export class MyShellStore {
           httpStatus,
           output: redacted.text,
           redactedCount: redacted.redactedCount,
+          ...(quotaResult ? { quotaWarning: quotaResult.warning, quotaUsage: quotaResult.usage } : {}),
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : "provider-request-failed";
@@ -2651,6 +2854,7 @@ export class MyShellStore {
       ok,
       action: built.action,
       ...res,
+      ...(quotaResult ? { quotaWarning: quotaResult.warning, quotaUsage: quotaResult.usage } : {}),
     };
   }
 

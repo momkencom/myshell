@@ -226,6 +226,8 @@ export interface AppAccountRecord {
   appId: string;
   authMethod: AppAccountAuthMethod;
   externalAccountId?: string;
+  installationId?: string;
+  selectedRepos?: string[];
   accountLabel: string;
   avatarUrl?: string;
   endpointUrl: string;
@@ -283,13 +285,19 @@ export interface AppExecutionLogRecord {
   createdAt: string;
 }
 
+export type AppOAuthStrategy = "oauth2" | "github-app";
+
 export interface AppOAuthProviderStatus {
   appId: string;
+  name?: string;
+  authStrategy?: AppOAuthStrategy;
   configured: boolean;
   source?: "database" | "env" | "missing";
+  isDynamic?: boolean;
   clientIdEnvVar: string;
   clientSecretEnvVar: string;
   scopes: string[];
+  githubAppSlug?: string;
   callbackPath: string;
   setupUrl: string;
 }

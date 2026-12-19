@@ -3,6 +3,8 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
+  Param,
   Post,
   Req,
   Res,
@@ -25,6 +27,13 @@ import {
   revokeLocalSession,
   changeLocalPassword,
 } from "./local-auth.js";
+import {
+  buildSocialAuthorizeUrl,
+  isSocialProviderId,
+  listSocialAuthProviders,
+  SOCIAL_CALLBACK_PATH,
+  SOCIAL_STATE_COOKIE_NAME,
+} from "./social-auth.js";
 
 const COOKIE = process.env["SESSION_COOKIE_NAME"] ?? "myshell_session";
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -89,6 +98,44 @@ export class LocalAuthController {
   @Get("demo-accounts")
   demoAccounts() {
     return getDemoLoginAccounts();
+  }
+
+  @Get("social/providers")
+  socialProviders() {
+    return { providers: listSocialAuthProviders() };
+  }
+
+  @Get("social/:provider/url")
+  socialAuthorizeUrl(
+    @Param("provider") provider: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!isSocialProviderId(provider)) {
+      throw new NotFoundException({ error: "social-provider-not-supported" });
+    }
+    const result = buildSocialAuthorizeUrl(provider);
+    if (!result.ok) {
+      throw new BadRequestException({
+        error: result.error,
+        provider,
+        clientIdEnvVar: result.clientIdEnvVar,
+        clientSecretEnvVar: result.clientSecretEnvVar,
+        redirectUri: result.redirectUri,
+        setupUrl: result.setupUrl,
+      });
+    }
+    res.cookie(SOCIAL_STATE_COOKIE_NAME, result.nonce, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      path: SOCIAL_CALLBACK_PATH,
+      maxAge: 10 * 60 * 1000,
+    });
+    return {
+      url: result.url,
+      provider: result.provider,
+      redirectUri: result.redirectUri,
+    };
   }
 
   @Post("setup")

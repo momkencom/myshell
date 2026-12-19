@@ -22,6 +22,13 @@ import {
   parseCookieHeader,
   renderOAuthCallbackHtml,
 } from "./apps/api/src/services/app-oauth.js";
+import {
+  completeSocialLoginCallback,
+  consumeSocialAuthState,
+  renderSocialAuthCallbackHtml,
+  SOCIAL_CALLBACK_PATH,
+  SOCIAL_STATE_COOKIE_NAME,
+} from "./apps/api/src/auth/social-auth.js";
 import { createMcpHttpHandler, MCP_ENDPOINT } from "./apps/mcp/src/index.js";
 
 const HOST = "0.0.0.0";
@@ -181,6 +188,10 @@ async function bootstrap() {
     const errorDesc =
       typeof req.query["error_description"] === "string" ? req.query["error_description"] : undefined;
     const code = typeof req.query["code"] === "string" ? req.query["code"] : undefined;
+    const installationId =
+      typeof req.query["installation_id"] === "string" ? req.query["installation_id"].trim() : undefined;
+    const setupAction =
+      typeof req.query["setup_action"] === "string" ? req.query["setup_action"].trim() : undefined;
     const state = typeof req.query["state"] === "string" ? req.query["state"] : undefined;
     const cookieNonce = parseCookieHeader(req.headers.cookie, OAUTH_STATE_COOKIE_NAME);
 
@@ -200,7 +211,7 @@ async function bootstrap() {
     }
 
     const pending = consumeAppOAuthState(state, cookieNonce);
-    if (!code || !pending) {
+    if (!pending || (!code && !installationId)) {
       res
         .status(400)
         .type("html")
@@ -209,12 +220,20 @@ async function bootstrap() {
     }
 
     try {
-      const completed = await store.completeAppOAuthCallback({
-        userUid: pending.userUid,
-        appId: pending.appId,
-        code,
-        ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
-      });
+      const completed =
+        installationId && /^\d{1,20}$/.test(installationId)
+          ? await store.completeGitHubAppInstallationCallback({
+              userUid: pending.userUid,
+              appId: pending.appId,
+              installationId,
+              ...(setupAction ? { setupAction } : {}),
+            })
+          : await store.completeAppOAuthCallback({
+              userUid: pending.userUid,
+              appId: pending.appId,
+              code: code ?? "",
+              ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
+            });
       if (!completed.ok) {
         res
           .status(400)
@@ -239,6 +258,70 @@ async function bootstrap() {
         .status(500)
         .type("html")
         .send(renderOAuthCallbackHtml(false, { appId: pending.appId, error: message }));
+    }
+  });
+
+  // Platform identity OAuth 2.0 popup login callback (GitHub & Google)
+  rootApp.get([SOCIAL_CALLBACK_PATH, `${SOCIAL_CALLBACK_PATH}/`], async (req, res) => {
+    const error = typeof req.query["error"] === "string" ? req.query["error"] : undefined;
+    const errorDesc =
+      typeof req.query["error_description"] === "string" ? req.query["error_description"] : undefined;
+    const code = typeof req.query["code"] === "string" ? req.query["code"] : undefined;
+    const state = typeof req.query["state"] === "string" ? req.query["state"] : undefined;
+    const cookieNonce = parseCookieHeader(req.headers.cookie, SOCIAL_STATE_COOKIE_NAME);
+
+    res.clearCookie(SOCIAL_STATE_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      path: SOCIAL_CALLBACK_PATH,
+    });
+
+    if (error) {
+      res
+        .status(400)
+        .type("html")
+        .send(renderSocialAuthCallbackHtml(false, { error: errorDesc || error }));
+      return;
+    }
+
+    const pending = consumeSocialAuthState(state, cookieNonce);
+    if (!code || !pending) {
+      res
+        .status(400)
+        .type("html")
+        .send(renderSocialAuthCallbackHtml(false, { error: "Invalid or expired sign-in state." }));
+      return;
+    }
+
+    try {
+      const result = await completeSocialLoginCallback({
+        provider: pending.provider,
+        code,
+        ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
+      });
+      const sessionCookieName = process.env["SESSION_COOKIE_NAME"] ?? "myshell_session";
+      const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+      const isHttps = req.secure || req.protocol === "https" || forwardedProto === "https";
+      res.cookie(sessionCookieName, result.sessionToken, {
+        httpOnly: true,
+        secure: isHttps || process.env["NODE_ENV"] === "production",
+        sameSite: isHttps ? "none" : "lax",
+        path: "/",
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+      });
+      res
+        .status(200)
+        .type("html")
+        .send(renderSocialAuthCallbackHtml(true, { provider: pending.provider }));
+    } catch (err) {
+      console.error("Social auth callback error:", err);
+      const message = err instanceof Error ? err.message : "Social sign-in failed";
+      // Never return 502/503/504 (Nginx intercepts with warmup.html)
+      res
+        .status(500)
+        .type("html")
+        .send(renderSocialAuthCallbackHtml(false, { provider: pending.provider, error: message }));
     }
   });
 

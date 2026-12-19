@@ -64,6 +64,13 @@ export type MarketplaceApp = AppManifestRecord & {
   accountsCount?: number;
   oauthSupported?: boolean;
   oauthConfigured?: boolean;
+  isOfficialOAuth?: boolean;
+  oauthReady?: boolean;
+  authStrategy?: "oauth2" | "github-app";
+  githubAppSlug?: string;
+  isDynamic?: boolean;
+  isPublished?: boolean;
+  authType?: string;
 };
 
 export interface LinkedConnection {
@@ -1013,20 +1020,35 @@ export function AppDetailSheet({
                                 <p className="truncate text-sm font-medium">{acc.accountLabel}</p>
                                 <span
                                   className={`text-[11px] font-medium ${
-                                    acc.status === "healthy"
+                                    acc.status === "healthy" && !acc.needsReconnect
                                       ? "text-emerald-700 dark:text-emerald-400"
-                                      : acc.status === "error" || acc.status === "expired"
+                                      : acc.status === "error" || acc.status === "expired" || acc.needsReconnect
                                         ? "text-destructive"
                                         : "text-muted-foreground"
                                   }`}
                                 >
-                                  {acc.status}
+                                  {acc.needsReconnect
+                                    ? isAr ? "يحتاج إعادة ربط" : "Needs Reconnect"
+                                    : acc.status}
                                 </span>
                               </div>
                               <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground rtl:text-right ltr:text-left">
-                                {acc.authMethod === "oauth2" ? "OAuth 2.0" : "Token"}
+                                {acc.installationId
+                                  ? `GitHub App · #${acc.installationId}`
+                                  : acc.authMethod === "oauth2"
+                                    ? "OAuth 2.0"
+                                    : "Token"}
                                 {acc.tokenMasked ? ` · ${acc.tokenMasked}` : ""}
+                                {acc.selectedRepos && acc.selectedRepos.length > 0
+                                  ? ` · ${acc.selectedRepos.length} repos`
+                                  : ""}
                               </p>
+                              {acc.selectedRepos && acc.selectedRepos.length > 0 && (
+                                <p dir="ltr" className="truncate text-[11px] text-muted-foreground rtl:text-right ltr:text-left">
+                                  {acc.selectedRepos.slice(0, 3).join(", ")}
+                                  {acc.selectedRepos.length > 3 ? ` +${acc.selectedRepos.length - 3}` : ""}
+                                </p>
+                              )}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">

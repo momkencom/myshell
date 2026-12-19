@@ -29,8 +29,11 @@ import {
   sqliteDatabase,
   users,
   vaultSecrets,
+  marketplaceAppCatalog,
+  marketplaceAppToolDefinitions,
+  subscriptions,
 } from "@myshell/database";
-import { listOAuthProviderStatuses } from "../services/app-oauth.js";
+import { isAppOAuthReady, listOAuthProviderStatuses } from "../services/app-oauth.js";
 
 function resolveSqliteFileSizeBytes(): { dbPath: string; dbSizeBytes: number } {
   const candidates = [
@@ -1034,6 +1037,9 @@ const ALLOWED_INSPECT_TABLES = {
   env_variables: envVariables,
   jobs,
   platform_oauth_configs: platformOAuthConfigs,
+  subscriptions,
+  marketplace_app_catalog: marketplaceAppCatalog,
+  marketplace_app_tool_definitions: marketplaceAppToolDefinitions,
 } as const;
 
 export type AllowedInspectTable = keyof typeof ALLOWED_INSPECT_TABLES;
@@ -1212,4 +1218,258 @@ export async function toggleAdminMcpGateway(input: {
 
   return { id: row.id, enabled: input.enabled, updatedAt: now };
 }
+
+export async function listAdminMarketplaceCatalog() {
+  const [apps, tools] = await Promise.all([
+    db.select().from(marketplaceAppCatalog).orderBy(desc(marketplaceAppCatalog.updatedAt)),
+    db.select().from(marketplaceAppToolDefinitions),
+  ]);
+
+  const toolsByApp = new Map<string, typeof tools>();
+  for (const t of tools) {
+    const list = toolsByApp.get(t.appId) ?? [];
+    list.push(t);
+    toolsByApp.set(t.appId, list);
+  }
+
+  return {
+    apps: apps.map((app) => ({
+      ...app,
+      oauthReady:
+        app.authType === "oauth2" || app.authType === "github_app"
+          ? isAppOAuthReady(app.slug)
+          : true,
+      tools: toolsByApp.get(app.id) ?? [],
+    })),
+  };
+}
+
+export async function publishAdminMarketplaceApp(input: {
+  actorUid: string;
+  appId: string;
+  isPublished: boolean;
+}) {
+  const existing = await db
+    .select()
+    .from(marketplaceAppCatalog)
+    .where(eq(marketplaceAppCatalog.id, input.appId))
+    .limit(1);
+  const row = existing[0];
+  if (!row) return null;
+
+  if (
+    input.isPublished &&
+    (row.authType === "oauth2" || row.authType === "github_app") &&
+    !isAppOAuthReady(row.slug)
+  ) {
+    throw new Error("oauth-not-configured-before-publish");
+  }
+
+  const now = new Date().toISOString();
+  await db
+    .update(marketplaceAppCatalog)
+    .set({ isPublished: input.isPublished, updatedAt: now })
+    .where(eq(marketplaceAppCatalog.id, input.appId));
+
+  await db.insert(auditEvents).values({
+    id: `aud-${randomUUID().slice(0, 12)}`,
+    userUid: input.actorUid,
+    timestamp: now,
+    deviceId: "apps-marketplace",
+    deviceName: row.name,
+    toolGroup: "admin",
+    action: "marketplace_app.publish",
+    risk: "privileged",
+    decision: "permitted",
+    reason: `admin(${input.actorUid}):isPublished=${input.isPublished}`,
+    actor: `admin:${input.actorUid}`,
+    lifecycleState: "completed",
+  });
+
+  return { id: row.id, isPublished: input.isPublished, updatedAt: now };
+}
+
+export async function upsertAdminMarketplaceApp(input: {
+  actorUid: string;
+  id?: string;
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  authType: string;
+  baseUrl: string;
+  isPublished?: boolean;
+  iconUrl?: string;
+  tools?: Array<{
+    name: string;
+    description: string;
+    method: string;
+    path: string;
+    riskLevel: string;
+    parametersSchemaJson?: Record<string, unknown>;
+  }>;
+}) {
+  const cleanSlug = input.slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+  if (!cleanSlug) {
+    throw new Error("invalid-app-slug");
+  }
+  const cleanName = input.name.trim().slice(0, 120);
+  if (!cleanName) {
+    throw new Error("app-name-required");
+  }
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(input.baseUrl.trim());
+    if (parsedBase.protocol !== "https:" && parsedBase.protocol !== "http:") {
+      throw new Error("invalid-base-url-protocol");
+    }
+    if (parsedBase.username || parsedBase.password) {
+      throw new Error("base-url-credentials-not-allowed");
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message === "invalid-base-url-protocol" || err.message === "base-url-credentials-not-allowed")) {
+      throw err;
+    }
+    throw new Error("invalid-base-url");
+  }
+
+  const allowedAuthTypes = new Set(["bearer_token", "oauth2", "github_app", "api_key", "basic", "none"]);
+  const cleanAuthType = allowedAuthTypes.has(input.authType) ? input.authType : "bearer_token";
+  const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+  const allowedRisks = new Set(["read", "write", "destructive", "privileged"]);
+  const cleanIconUrl =
+    input.iconUrl && /^https?:\/\//i.test(input.iconUrl.trim()) ? input.iconUrl.trim() : null;
+
+  const now = new Date().toISOString();
+  const appId = input.id ?? `app-${randomUUID().slice(0, 10)}`;
+  const isPublished = input.isPublished ?? false;
+
+  if (
+    isPublished &&
+    (cleanAuthType === "oauth2" || cleanAuthType === "github_app") &&
+    !isAppOAuthReady(cleanSlug)
+  ) {
+    throw new Error("oauth-not-configured-before-publish");
+  }
+
+  const existing = input.id
+    ? await db.select().from(marketplaceAppCatalog).where(eq(marketplaceAppCatalog.id, input.id)).limit(1)
+    : [];
+
+  const slugOwner = await db
+    .select({ id: marketplaceAppCatalog.id })
+    .from(marketplaceAppCatalog)
+    .where(eq(marketplaceAppCatalog.slug, cleanSlug))
+    .limit(1);
+  if (slugOwner[0] && slugOwner[0].id !== appId) {
+    throw new Error("app-slug-already-exists");
+  }
+
+  const baseUrlNormalized = parsedBase.toString().replace(/\/+$/, "");
+
+  if (existing.length > 0) {
+    await db
+      .update(marketplaceAppCatalog)
+      .set({
+        slug: cleanSlug,
+        name: cleanName,
+        category: input.category.trim().slice(0, 64) || "developer-tools",
+        description: input.description.trim().slice(0, 500),
+        authType: cleanAuthType,
+        baseUrl: baseUrlNormalized,
+        isPublished,
+        iconUrl: cleanIconUrl,
+        updatedAt: now,
+      })
+      .where(eq(marketplaceAppCatalog.id, appId));
+
+    await db.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, appId));
+  } else {
+    await db.insert(marketplaceAppCatalog).values({
+      id: appId,
+      slug: cleanSlug,
+      name: cleanName,
+      category: input.category.trim().slice(0, 64) || "developer-tools",
+      description: input.description.trim().slice(0, 500),
+      authType: cleanAuthType,
+      baseUrl: baseUrlNormalized,
+      isPublished,
+      iconUrl: cleanIconUrl,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  if (Array.isArray(input.tools) && input.tools.length > 0) {
+    for (const tool of input.tools.slice(0, 50)) {
+      const toolName = typeof tool.name === "string" ? tool.name.trim().slice(0, 80) : "";
+      if (!toolName) continue;
+      const toolMethod = typeof tool.method === "string" && allowedMethods.has(tool.method.toUpperCase())
+        ? tool.method.toUpperCase()
+        : "POST";
+      const toolRisk = typeof tool.riskLevel === "string" && allowedRisks.has(tool.riskLevel)
+        ? tool.riskLevel
+        : "read";
+      const rawPath = typeof tool.path === "string" && tool.path.trim() ? tool.path.trim() : "/";
+      const cleanPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      if (cleanPath.includes("..") || cleanPath.includes("://") || /[\r\n\0\\]/.test(cleanPath)) {
+        throw new Error("invalid-tool-path");
+      }
+      await db.insert(marketplaceAppToolDefinitions).values({
+        id: `tool-${randomUUID().slice(0, 10)}`,
+        appId,
+        name: toolName,
+        description: typeof tool.description === "string" ? tool.description.trim().slice(0, 400) : toolName,
+        method: toolMethod,
+        path: cleanPath,
+        parametersSchemaJson:
+          tool.parametersSchemaJson && typeof tool.parametersSchemaJson === "object" && !Array.isArray(tool.parametersSchemaJson)
+            ? tool.parametersSchemaJson
+            : {},
+        riskLevel: toolRisk,
+      });
+    }
+  }
+
+  await db.insert(auditEvents).values({
+    id: `aud-${randomUUID().slice(0, 12)}`,
+    userUid: input.actorUid,
+    timestamp: now,
+    deviceId: "apps-marketplace",
+    deviceName: cleanName,
+    toolGroup: "admin",
+    action: existing.length > 0 ? "marketplace_app.update" : "marketplace_app.create",
+    risk: "privileged",
+    decision: "permitted",
+    reason: `slug=${cleanSlug};isPublished=${isPublished}`,
+    actor: `admin:${input.actorUid}`,
+    lifecycleState: "completed",
+  });
+
+  return { id: appId, slug: cleanSlug, name: cleanName, isPublished, baseUrl: baseUrlNormalized };
+}
+
+export async function deleteAdminMarketplaceApp(input: {
+  actorUid: string;
+  appId: string;
+}): Promise<boolean> {
+  const existing = await db
+    .select()
+    .from(marketplaceAppCatalog)
+    .where(eq(marketplaceAppCatalog.id, input.appId))
+    .limit(1);
+  const row = existing[0];
+  if (!row) return false;
+
+  await db.delete(marketplaceAppCatalog).where(eq(marketplaceAppCatalog.id, input.appId));
+  return true;
+}
+
+
 

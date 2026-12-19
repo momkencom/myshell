@@ -1564,6 +1564,10 @@ export class MyShellSqliteRepository {
       updatedAt: row.updatedAt,
     };
     if (row.externalAccountId !== null) rec.externalAccountId = row.externalAccountId;
+    if (row.installationId !== null) rec.installationId = row.installationId;
+    if (Array.isArray(row.selectedReposJson) && row.selectedReposJson.length > 0) {
+      rec.selectedRepos = row.selectedReposJson;
+    }
     if (row.avatarUrl !== null) rec.avatarUrl = row.avatarUrl;
     if (row.tokenMasked !== null) rec.tokenMasked = row.tokenMasked;
     if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
@@ -1606,6 +1610,8 @@ export class MyShellSqliteRepository {
     input: {
       appId: string;
       externalAccountId: string;
+      installationId?: string;
+      selectedRepos?: string[];
       accountLabel: string;
       avatarUrl?: string;
       endpointUrl: string;
@@ -1639,6 +1645,8 @@ export class MyShellSqliteRepository {
           .set({
             accountLabel: input.accountLabel,
             avatarUrl: input.avatarUrl ?? existing.avatarUrl,
+            installationId: input.installationId ?? existing.installationId,
+            selectedReposJson: input.selectedRepos ?? existing.selectedReposJson,
             endpointUrl: input.endpointUrl,
             scopesJson: input.scopes,
             accessTokenCiphertext: accessEnc.ciphertext,
@@ -1653,9 +1661,12 @@ export class MyShellSqliteRepository {
               : {}),
             tokenMasked: accessEnc.maskedHint,
             expiresAt: input.expiresAt ?? null,
+            lastRefreshedAt: now,
             status: "healthy",
             lastCheckedAt: now,
-            lastStatusMessage: "Authorized via OAuth 2.0",
+            lastStatusMessage: input.installationId
+              ? "Authorized via GitHub App Installation"
+              : "Authorized via OAuth 2.0",
             updatedAt: now,
           })
           .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, existing.id)));
@@ -1671,6 +1682,8 @@ export class MyShellSqliteRepository {
         appId: input.appId,
         authMethod: "oauth2",
         externalAccountId: input.externalAccountId,
+        installationId: input.installationId ?? null,
+        selectedReposJson: input.selectedRepos ?? null,
         accountLabel: input.accountLabel,
         avatarUrl: input.avatarUrl ?? null,
         endpointUrl: input.endpointUrl,
@@ -1685,11 +1698,13 @@ export class MyShellSqliteRepository {
         expiresAt: input.expiresAt ?? null,
         lastRefreshedAt: now,
         mcpEnabled: true,
-        allowedRisksJson: ["read", "write"],
-        requireApprovalForJson: ["destructive", "privileged"],
+        allowedRisksJson: ["read"],
+        requireApprovalForJson: ["write", "destructive", "privileged"],
         status: "healthy",
         lastCheckedAt: now,
-        lastStatusMessage: "Authorized via OAuth 2.0",
+        lastStatusMessage: input.installationId
+          ? "Authorized via GitHub App Installation"
+          : "Authorized via OAuth 2.0",
         createdAt: now,
         updatedAt: now,
       });
