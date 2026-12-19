@@ -13,7 +13,7 @@ import { authFetch, useLocale } from "@/components/providers";
 
 interface FilesSectionProps {
   devices: DeviceRecord[];
-  initialDeviceId?: string;
+  initialDeviceId?: string | undefined;
   onOpenPairing: () => void;
 }
 interface FileEntry { kind: "dir" | "file" | "link"; name: string; path: string }

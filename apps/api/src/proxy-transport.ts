@@ -10,7 +10,7 @@ function isBlockedIpv4(address: string): boolean {
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
     return true;
   }
-  const [a, b, c] = parts;
+  const [a = -1, b = -1, c = -1] = parts;
   if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
@@ -29,8 +29,8 @@ function ipv6ToBigInt(address: string): bigint | undefined {
     const ipv4 = source.slice(separator + 1);
     if (separator < 0 || isIP(ipv4) !== 4) return undefined;
     const octets = ipv4.split(".").map(Number);
-    const high = ((octets[0] << 8) | octets[1]).toString(16);
-    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    const high = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+    const low = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
     source = source.slice(0, separator + 1) + high + ":" + low;
   }
   const halves = source.split("::");
@@ -54,7 +54,7 @@ export function isPublicAddress(address: string): boolean {
   const first16 = Number((value >> 112n) & 0xffffn);
   const second16 = Number((value >> 96n) & 0xffffn);
   if (first16 === 0x2002) return false;
-  if (first16 === 0x2001 && second16 <= 0x01ff) return false;
+  if (first16 === 0x2001 && (second16 <= 0x01ff || second16 === 0x0db8)) return false;
   // RFC 9637 reserves 3fff::/20 for documentation, not public destinations.
   if ((value >> 108n) === 0x3fff0n) return false;
   return true;
@@ -89,8 +89,16 @@ export function validateDirectRequestInput(input: Pick<DirectServiceRequest, "me
       return "unsafe-upstream-request-header";
     }
     if (/\r|\n|\u0000/.test(value)) return "unsafe-upstream-request-header";
-    if (name !== "authorization" && name !== "content-type" && name !== "accept" &&
-        (!name.startsWith("x-") || name.startsWith("x-forwarded-") || name === "x-real-ip")) {
+    if (
+      name !== "authorization" &&
+      name !== "content-type" &&
+      name !== "accept" &&
+      (!name.startsWith("x-") ||
+        name.startsWith("x-forwarded-") ||
+        name === "x-real-ip" ||
+        name === "x-http-method-override" ||
+        name === "x-method-override")
+    ) {
       return "unsupported-upstream-request-header";
     }
   }
@@ -100,7 +108,7 @@ export function validateDirectRequestInput(input: Pick<DirectServiceRequest, "me
 export interface DirectServiceRequest {
   method: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | undefined;
   signal: AbortSignal;
   maxResponseBytes?: number;
 }
@@ -128,6 +136,7 @@ export async function fetchDirectService(
   });
   if (!validateResolvedAddresses(addresses)) throw new Error("private-host-requires-device-tunnel");
   const pinned = addresses[0];
+  if (!pinned) throw new Error("upstream-dns-resolution-failed");
   const expectedHostname = url.hostname.toLowerCase();
 
   const pinnedLookup = ((
@@ -152,6 +161,7 @@ export async function fetchDirectService(
   const headers: Record<string, string> = {
     ...input.headers,
     host: url.host,
+    "user-agent": "MyShell-Proxy/1.0",
     "accept-encoding": "identity",
   };
   const requestOptions: http.RequestOptions = {

@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import type { AgentCredentialStore } from "./credentials.js";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
+import { collectHostMetrics } from "./metrics.js";
 
 export interface AgentWireCommand {
   toolName: string;
@@ -62,6 +63,7 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "systemctl.action",
   "env.sync_pull",
   "env.sync_push",
+  "metrics.snapshot",
   "proxy.http_request",
 ]);
 
@@ -268,7 +270,17 @@ export class AgentWebSocketClient {
 
   private sendHeartbeat(socket: WebSocket): void {
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: "heartbeat" }), () => undefined);
+    void collectHostMetrics()
+      .then((metrics) => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "heartbeat", metrics }), () => undefined);
+        }
+      })
+      .catch(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: "heartbeat" }), () => undefined);
+        }
+      });
   }
 
   private async handleMessage(socket: WebSocket, raw: string): Promise<void> {

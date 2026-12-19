@@ -19,6 +19,20 @@ export interface DevicePolicyConfig {
   requireApprovalFor: OperationRisk[];
 }
 
+export interface DeviceMetricsRecord {
+  cpuPercent: number;
+  cpuCores?: number;
+  memoryUsedMb: number;
+  memoryTotalMb: number;
+  memoryPercent: number;
+  diskUsedGb?: number;
+  diskTotalGb?: number;
+  diskPercent?: number;
+  loadAvg1m?: number;
+  uptimeSeconds?: number;
+  collectedAt: string;
+}
+
 export interface DeviceRecord {
   id: string;
   name: string;
@@ -31,6 +45,7 @@ export interface DeviceRecord {
   enrolledAt: string;
   activeSessionsCount: number;
   liveTunnelConnected?: boolean;
+  metrics?: DeviceMetricsRecord;
   policy: DevicePolicyConfig;
 }
 
@@ -197,6 +212,28 @@ export interface AppInstallationRecord {
   installedAt: string;
   updatedAt: string;
   enabled: boolean;
+}
+
+export interface AppActionParam {
+  key: string;
+  labelEn: string;
+  labelAr: string;
+  placeholder?: string;
+  required: boolean;
+  multiline?: boolean;
+}
+
+export interface AppActionDefinition {
+  id: string;
+  appId: string;
+  labelEn: string;
+  labelAr: string;
+  descriptionEn: string;
+  descriptionAr: string;
+  risk: OperationRisk;
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  defaultPath: string;
+  params: AppActionParam[];
 }
 
 export type ServiceConnectionKind = "coolify" | "docker" | "database" | "nginx" | "api" | "mcp" | "other";

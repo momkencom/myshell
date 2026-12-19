@@ -66,10 +66,12 @@ import { AppsMarketplaceSection } from "./apps-marketplace-section";
 import { SystemctlSection } from "./systemctl-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
+import { TelemetrySection } from "./telemetry-section";
 export type NavTab =
   | "overview"
   | "devices"
   | "files"
+  | "telemetry"
   | "deviceDetail"
   | "services"
   | "apps"
@@ -87,6 +89,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
   files: "/files",
+  telemetry: "/telemetry",
   services: "/services",
   apps: "/apps",
   docker: "/docker",
@@ -107,6 +110,7 @@ function resolveTabFromPath(pathname: string): { tab: NavTab; deviceDetailId?: s
   }
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/files") return { tab: "files" };
+  if (pathname === "/telemetry") return { tab: "telemetry" };
   if (pathname === "/services") return { tab: "services" };
   if (pathname === "/apps") return { tab: "apps" };
   if (pathname === "/docker") return { tab: "docker" };
@@ -309,7 +313,8 @@ export function MyShellDashboard() {
       items: [
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
-        { id: "files", label: locale === "ar" ? "مدير الملفات" : "File Manager", icon: FileText },
+        { id: "telemetry", label: t.nav.telemetry, icon: Activity },
+        { id: "files", label: t.nav.files, icon: FileText },
       ],
     },
     {
@@ -357,16 +362,14 @@ export function MyShellDashboard() {
   const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
-    files: { title: locale === "ar" ? "مدير الملفات" : "File Manager", desc: locale === "ar" ? "استعراض ملفات الأجهزة ضمن سياسات الوصول المسموح بها." : "Browse device files within enforced access policies." },
+    telemetry: { title: t.sections.telemetryTitle, desc: t.sections.telemetryDesc },
+    files: { title: t.sections.filesTitle, desc: t.sections.filesDesc },
     deviceDetail: {
       title: detailDevice ? `${detailDevice.name}` : t.sections.deviceDetailTitle,
       desc: t.sections.deviceDetailDesc,
     },
     services: { title: t.sections.servicesTitle, desc: t.sections.servicesDesc },
-    apps: {
-      title: locale === "ar" ? "سوق التطبيقات" : "Apps Marketplace",
-      desc: locale === "ar" ? "ثبّت التطبيقات وأدر اتصالات API وMCP من مركز موحد." : "Install apps and manage API and MCP connections from one unified hub.",
-    },
+    apps: { title: t.sections.appsTitle, desc: t.sections.appsDesc },
     docker: { title: t.sections.dockerTitle, desc: t.sections.dockerDesc },
     processes: { title: t.sections.processesTitle, desc: t.sections.processesDesc },
     nginx: { title: t.sections.nginxTitle, desc: t.sections.nginxDesc },
@@ -375,13 +378,7 @@ export function MyShellDashboard() {
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
-    users: {
-      title: locale === "ar" ? "إدارة الحسابات" : "Account management",
-      desc:
-        locale === "ar"
-          ? "إدارة أعضاء مساحة العمل وصلاحيات المسؤولين."
-          : "Manage workspace members and administrator access.",
-    },
+    users: { title: t.sections.usersTitle, desc: t.sections.usersDesc },
   };
   const activeSectionMeta = sectionMeta[activeTab];
 
@@ -938,6 +935,13 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
+                {activeTab === "telemetry" && (
+                  <TelemetrySection
+                    devices={overview.devices}
+                    onUpdated={fetchOverview}
+                    onOpenPairing={() => setPairingOpen(true)}
+                  />
+                )}
                 {activeTab === "deviceDetail" && (
                   <DeviceDetailSection device={detailDevice} onUpdated={fetchOverview} />
                 )}
@@ -1027,7 +1031,7 @@ export function MyShellDashboard() {
                 }`}
               >
                 <Icon className="size-5 shrink-0" aria-hidden="true" />
-                <span className="text-[11px] leading-tight whitespace-nowrap">{item.label}</span>
+                <span className="max-w-full truncate text-[11px] leading-tight whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}

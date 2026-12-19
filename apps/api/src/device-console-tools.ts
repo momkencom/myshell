@@ -11,6 +11,7 @@ export interface ConsoleToolSpec {
     | "nginx"
     | "systemctl"
     | "env"
+    | "metrics"
     | "proxy";
   risk: OperationRisk;
   createJob: boolean;
@@ -59,6 +60,7 @@ const CONSOLE_TOOL_SPECS: Record<string, ConsoleToolSpec> = {
   "systemctl.action": { toolName: "systemctl.action", toolGroup: "systemctl", risk: "privileged", createJob: true },
   "env.sync_pull": { toolName: "env.sync_pull", toolGroup: "env", risk: "read", createJob: false },
   "env.sync_push": { toolName: "env.sync_push", toolGroup: "env", risk: "write", createJob: true },
+  "metrics.snapshot": { toolName: "metrics.snapshot", toolGroup: "metrics", risk: "read", createJob: false },
   "proxy.http_request": { toolName: "proxy.http_request", toolGroup: "proxy", risk: "read", createJob: false },
 };
 

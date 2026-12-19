@@ -7,6 +7,7 @@ import type {
   ApprovalStatus,
   AuditDecision,
   AuditEventRecord,
+  DeviceMetricsRecord,
   DeviceMode,
   DevicePolicyConfig,
   DeviceRecord,
@@ -65,6 +66,7 @@ function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
     lastHeartbeatAt: row.lastHeartbeatAt,
     enrolledAt: row.enrolledAt,
     activeSessionsCount: row.activeSessionsCount,
+    ...(row.metricsJson ? { metrics: row.metricsJson } : {}),
     policy: {
       mode: row.policyMode as DeviceMode,
       shellEnabled: row.shellEnabled,
@@ -304,14 +306,24 @@ export class MyShellSqliteRepository {
     userUid: string,
     id: string,
     nowIso: string,
+    metrics?: DeviceMetricsRecord,
   ): Promise<DeviceRecord | undefined> {
     try {
       const existing = await this.getDevice(userUid, id);
       if (!existing || existing.status === "revoked") return undefined;
 
+      const patch: Partial<typeof devices.$inferInsert> = {
+        status: "online",
+        lastHeartbeatAt: nowIso,
+      };
+      if (metrics) {
+        patch.metricsJson = metrics;
+        patch.metricsUpdatedAt = metrics.collectedAt || nowIso;
+      }
+
       const rows = await db
         .update(devices)
-        .set({ status: "online", lastHeartbeatAt: nowIso })
+        .set(patch)
         .where(and(eq(devices.userUid, userUid), eq(devices.id, id), ne(devices.status, "revoked")))
         .returning();
       return rows[0] ? mapDeviceRow(rows[0]) : undefined;
@@ -336,7 +348,11 @@ export class MyShellSqliteRepository {
     }
   }
 
-  async recordAgentHeartbeatById(id: string, nowIso: string): Promise<DeviceRecord | undefined> {
+  async recordAgentHeartbeatById(
+    id: string,
+    nowIso: string,
+    metrics?: DeviceMetricsRecord,
+  ): Promise<DeviceRecord | undefined> {
     try {
       const rows = await db
         .select()
@@ -346,9 +362,18 @@ export class MyShellSqliteRepository {
       const existing = rows[0];
       if (!existing || existing.status === "revoked") return undefined;
 
+      const patch: Partial<typeof devices.$inferInsert> = {
+        status: "online",
+        lastHeartbeatAt: nowIso,
+      };
+      if (metrics) {
+        patch.metricsJson = metrics;
+        patch.metricsUpdatedAt = metrics.collectedAt || nowIso;
+      }
+
       const updated = await db
         .update(devices)
-        .set({ status: "online", lastHeartbeatAt: nowIso })
+        .set(patch)
         .where(and(eq(devices.id, id), ne(devices.status, "revoked")))
         .returning();
       return updated[0] ? mapDeviceRow(updated[0]) : undefined;
@@ -1051,8 +1076,7 @@ export class MyShellSqliteRepository {
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         };
-        if (row.appId !== null) rec.appId = row.appId;
-    if (row.deviceId !== null) rec.deviceId = row.deviceId;
+        if (row.deviceId !== null) rec.deviceId = row.deviceId;
         if (row.serviceId !== null) rec.serviceId = row.serviceId;
         return rec;
       });

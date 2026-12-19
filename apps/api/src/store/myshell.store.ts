@@ -1,12 +1,14 @@
 import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
-import { executeAgentOperation } from "@myshell/agent";
+import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
+  AppActionDefinition,
   AppInstallationRecord,
   AppManifestRecord,
   ApprovalExecutionPayload,
   ApprovalRequestRecord,
   AuditEventRecord,
+  DeviceMetricsRecord,
   DeviceMode,
   DevicePolicyConfig,
   DeviceRecord,
@@ -30,6 +32,7 @@ import type {
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { APP_MARKETPLACE, getAppManifest } from "../services/apps-marketplace.catalog.js";
+import { buildProviderActionRequest, getAppActions } from "../services/app-actions.js";
 import { RelayCoordinator } from "@myshell/relay";
 import { evaluateDevicePolicy, redactSensitiveOutput, type PolicyDecision } from "@myshell/security";
 import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
@@ -257,12 +260,78 @@ export class MyShellStore {
     return { deleted };
   }
 
-  async recordHeartbeat(userUid: string, deviceId: string): Promise<DeviceRecord | undefined> {
-    return this.repo.recordHeartbeat(userUid, deviceId, new Date().toISOString());
+  async recordHeartbeat(
+    userUid: string,
+    deviceId: string,
+    rawMetrics?: unknown,
+  ): Promise<DeviceRecord | undefined> {
+    const metrics = rawMetrics !== undefined ? sanitizeDeviceMetrics(rawMetrics) : undefined;
+    return this.repo.recordHeartbeat(userUid, deviceId, new Date().toISOString(), metrics);
   }
 
-  async recordAgentHeartbeat(deviceId: string): Promise<DeviceRecord | undefined> {
-    return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString());
+  async recordAgentHeartbeat(
+    deviceId: string,
+    rawMetrics?: unknown,
+  ): Promise<DeviceRecord | undefined> {
+    const metrics = rawMetrics !== undefined ? sanitizeDeviceMetrics(rawMetrics) : undefined;
+    return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString(), metrics);
+  }
+
+  async collectDeviceMetrics(
+    userUid: string,
+    deviceId: string,
+    actor: string,
+  ): Promise<{
+    ok: boolean;
+    source: "live-tunnel" | "agent-offline" | "error";
+    error?: string;
+    device?: DeviceRecord;
+    metrics?: DeviceMetricsRecord;
+  }> {
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return { ok: false, source: "error", error: "device-not-found" };
+    }
+    if (!this.relay.hasLiveAgent(deviceId)) {
+      return { ok: false, source: "agent-offline", error: "device-agent-offline", device };
+    }
+    const execRes = await this.dispatchMcpToolCall(userUid, {
+      deviceId,
+      toolName: "metrics.snapshot",
+      toolGroup: "metrics",
+      risk: "read",
+      actor,
+    });
+    if (!execRes.allowed || !execRes.output) {
+      return {
+        ok: false,
+        source: "error",
+        error: execRes.reason || "metrics-collection-failed",
+        device,
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(execRes.output);
+    } catch {
+      return { ok: false, source: "error", error: "invalid-metrics-payload", device };
+    }
+    const metrics = sanitizeDeviceMetrics(parsed);
+    if (!metrics) {
+      return { ok: false, source: "error", error: "invalid-metrics-payload", device };
+    }
+    const updated = await this.repo.recordHeartbeat(
+      userUid,
+      deviceId,
+      new Date().toISOString(),
+      metrics,
+    );
+    return {
+      ok: true,
+      source: "live-tunnel",
+      device: updated ?? device,
+      metrics,
+    };
   }
 
   async markStaleDevicesOffline(cutoffIso: string): Promise<number> {
@@ -1762,6 +1831,76 @@ export class MyShellStore {
     return deleted;
   }
 
+  listAppActions(appId: string): AppActionDefinition[] {
+    return getAppActions(appId);
+  }
+
+  async runAppAction(
+    userUid: string,
+    appId: string,
+    actionId: string,
+    input: {
+      connectionId: string;
+      params?: Record<string, unknown>;
+      actor: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    allowed: boolean;
+    reason: string;
+    action?: AppActionDefinition;
+    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    httpStatus?: number;
+    output?: string;
+    redactedCount: number;
+  }> {
+    const manifest = getAppManifest(appId);
+    if (!manifest) {
+      return { ok: false, allowed: false, reason: "app-not-found", redactedCount: 0 };
+    }
+    const built = buildProviderActionRequest(appId, actionId, input.params ?? {});
+    if (!built.ok) {
+      return { ok: false, allowed: false, reason: built.error, redactedCount: 0 };
+    }
+    const conn = await this.repo.getServiceConnection(userUid, input.connectionId);
+    if (!conn) {
+      return { ok: false, allowed: false, reason: "service-not-found", redactedCount: 0 };
+    }
+    const compatible =
+      conn.appId === appId ||
+      (appId === "coolify" && conn.kind === "coolify") ||
+      (appId === "docker" && conn.kind === "docker");
+    if (!compatible) {
+      return { ok: false, allowed: false, reason: "connection-app-mismatch", redactedCount: 0 };
+    }
+
+    const res = await this.invokeServiceConnection(userUid, conn.id, {
+      actor: input.actor,
+      method: built.method,
+      path: built.path,
+      extraHeaders: built.headers,
+      ...(built.body !== undefined ? { body: built.body } : {}),
+    });
+
+    await this.appendAudit(userUid, {
+      deviceId: conn.deviceId ?? "apps-marketplace",
+      deviceName: conn.name,
+      toolGroup: "apps",
+      action: built.action.id,
+      risk: built.action.risk,
+      decision: res.allowed ? "permitted" : "denied",
+      reason: res.allowed ? `http=${res.httpStatus ?? 200};mode=${res.executionMode ?? "direct"}` : res.reason,
+      actor: input.actor,
+      lifecycleState: res.allowed ? "completed" : "rejected",
+    });
+
+    return {
+      ok: res.allowed && (res.httpStatus === undefined || res.httpStatus < 400),
+      action: built.action,
+      ...res,
+    };
+  }
+
   // --- Proxy Connection Hub (API & MCP Services) ---
 
   async listServiceConnections(
@@ -2022,6 +2161,7 @@ export class MyShellStore {
       path?: string;
       mcpToolName?: string;
       mcpArguments?: Record<string, unknown>;
+      extraHeaders?: Record<string, string>;
       body?: unknown;
     },
   ): Promise<{
@@ -2053,7 +2193,21 @@ export class MyShellStore {
     const targetUrl = targetCheck.url.toString();
 
     const token = await this.repo.resolveServiceAuthToken(userUid, conn.id);
+    const safeExtraHeaders: Record<string, string> = {};
+    if (input.extraHeaders) {
+      for (const [rawKey, rawValue] of Object.entries(input.extraHeaders)) {
+        const key = rawKey.toLowerCase();
+        if (
+          (key === "accept" || key === "x-github-api-version") &&
+          typeof rawValue === "string" &&
+          !/[\r\n\0]/.test(rawValue)
+        ) {
+          safeExtraHeaders[rawKey] = rawValue;
+        }
+      }
+    }
     const headers: Record<string, string> = {
+      ...safeExtraHeaders,
       ...buildAuthHeadersForService(conn.authType, token, conn.authHeaderName),
       ...(conn.kind === "mcp" ? { Accept: "application/json, text/event-stream" } : {}),
     };

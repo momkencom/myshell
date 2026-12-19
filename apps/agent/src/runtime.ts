@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
 import { executePlaywrightOperation } from "./browser.js";
+import { collectHostMetrics } from "./metrics.js";
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_BYTES = 48_000;
@@ -774,7 +775,7 @@ export async function executeLocalOsOperation(
           if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(name) || blockedHeaders.has(lower) || /\r|\n|\u0000/.test(value)) {
             return { allowed: false, reason: "unsafe-upstream-request-header", redactedCount: 0, truncated: false };
           }
-          if (lower !== "authorization" && lower !== "content-type" && (!lower.startsWith("x-") || lower.startsWith("x-forwarded-") || lower === "x-real-ip")) {
+          if (lower !== "authorization" && lower !== "content-type" && lower !== "accept" && (!lower.startsWith("x-") || lower.startsWith("x-forwarded-") || lower === "x-real-ip")) {
             return { allowed: false, reason: "unsupported-upstream-request-header", redactedCount: 0, truncated: false };
           }
         }
@@ -798,6 +799,12 @@ export async function executeLocalOsOperation(
           ok: res.ok,
           body: limitedBody.text + (limitedBody.truncated ? "\n[upstream response truncated at 64000 bytes]" : ""),
         });
+        break;
+      }
+
+      case "metrics.snapshot": {
+        const metrics = await collectHostMetrics();
+        rawOutput = JSON.stringify(metrics);
         break;
       }
 

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import type {
+  AppActionDefinition,
   DeviceRecord,
   JobRecord,
   McpClientTokenRecord,
@@ -41,6 +42,26 @@ export interface McpGatewayBackend {
   ): Promise<{
     allowed: boolean;
     reason: string;
+    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    httpStatus?: number;
+    output?: string;
+    redactedCount: number;
+  }>;
+  listAppActions(appId: string): AppActionDefinition[];
+  runAppAction(
+    userUid: string,
+    appId: string,
+    actionId: string,
+    input: {
+      connectionId: string;
+      params?: Record<string, unknown>;
+      actor: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    allowed: boolean;
+    reason: string;
+    action?: AppActionDefinition;
     executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
     httpStatus?: number;
     output?: string;
@@ -413,6 +434,33 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "app_actions_list",
+    description: "List registered provider tool actions (GitHub, Coolify, Docker) available for an installed app.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["appId"],
+      properties: {
+        appId: { type: "string", enum: ["github", "coolify", "docker"] },
+      },
+    },
+  },
+  {
+    name: "app_action_invoke",
+    description: "Execute a validated provider action (GitHub, Coolify, Docker) through a linked MyShell service connection.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["appId", "actionId", "connectionId"],
+      properties: {
+        appId: { type: "string", enum: ["github", "coolify", "docker"] },
+        actionId: { type: "string", minLength: 1 },
+        connectionId: { type: "string", minLength: 1 },
+        params: { type: "object" },
+      },
+    },
+  },
+  {
     name: "env_list_scoped",
     description: "Read workspace/device environment variables authorized for AI agent scope (secrets are strictly redacted).",
     inputSchema: {
@@ -486,6 +534,8 @@ const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
   security_evaluate: ["security:read"],
   services_list: ["services:read", "devices:read"],
   services_invoke: ["services:invoke"],
+  app_actions_list: ["services:read", "devices:read"],
+  app_action_invoke: ["services:invoke"],
   env_list_scoped: ["env:read", "devices:read"],
   docker_inspect: ["docker:read", "devices:read"],
   nginx_status: ["nginx:read", "devices:read"],
@@ -1701,6 +1751,81 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               ],
               isError: !invokeRes.allowed,
               meta: invokeRes,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "app_actions_list") {
+          if (!hasScope(verifiedToken, ["devices:read", "services:read"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: devices:read or services:read required" },
+            });
+            return;
+          }
+          if (hasUnknownKeys(args, ["appId"]) || typeof args.appId !== "string") {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for app_actions_list" },
+            });
+            return;
+          }
+          const actions = backend.listAppActions(args.appId);
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(actions, null, 2) }],
+              isError: false,
+            },
+          });
+          return;
+        }
+
+        if (toolName === "app_action_invoke") {
+          if (!hasScope(verifiedToken, ["services:invoke"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope for app_action_invoke" },
+            });
+            return;
+          }
+          if (
+            hasUnknownKeys(args, ["appId", "actionId", "connectionId", "params"]) ||
+            typeof args.appId !== "string" ||
+            typeof args.actionId !== "string" ||
+            typeof args.connectionId !== "string"
+          ) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32602, message: "Invalid arguments for app_action_invoke" },
+            });
+            return;
+          }
+          const actionRes = await backend.runAppAction(userUid, args.appId, args.actionId, {
+            connectionId: args.connectionId,
+            params: args.params && typeof args.params === "object" ? (args.params as Record<string, unknown>) : {},
+            actor: verifiedToken.name,
+          });
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: actionRes.allowed
+                    ? (actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`)
+                    : `Denied (${actionRes.reason})`,
+                },
+              ],
+              isError: !actionRes.ok,
+              meta: actionRes,
             },
           });
           return;

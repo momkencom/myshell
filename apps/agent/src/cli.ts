@@ -6,6 +6,7 @@ import path from "node:path";
 import type { CorrelationEnvelope, DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
 import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+import { collectHostMetrics } from "./metrics.js";
 import { mergeDevicePolicies } from "@myshell/security";
 
 interface SavedCredentials {
@@ -325,14 +326,25 @@ async function main(): Promise<void> {
       console.log(`[myshell-agent] Device ID: ${credsRef.deviceId} is now ONLINE.`);
       console.log(`[myshell-agent] Heartbeat active (every 20s). Ready for secure operations.`);
 
-      // Send initial heartbeat immediately
-      ws.send(JSON.stringify({ type: "heartbeat", deviceId: credsRef.deviceId }));
+      const pushHeartbeat = () => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        void collectHostMetrics()
+          .then((metrics) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "heartbeat", deviceId: credsRef.deviceId, metrics }));
+            }
+          })
+          .catch(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "heartbeat", deviceId: credsRef.deviceId }));
+            }
+          });
+      };
 
-      heartbeatTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "heartbeat", deviceId: credsRef.deviceId }));
-        }
-      }, 20_000);
+      // Send initial heartbeat immediately
+      pushHeartbeat();
+
+      heartbeatTimer = setInterval(pushHeartbeat, 20_000);
     });
 
     ws.on("message", async (raw) => {

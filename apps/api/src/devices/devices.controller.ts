@@ -149,10 +149,28 @@ export class DevicesController {
 
   @UseGuards(LocalSessionGuard)
   @Post("devices/:id/heartbeat")
-  async deviceHeartbeat(@CurrentUid() uid: string, @Param("id") id: string) {
-    const device = await this.store.recordHeartbeat(uid, id);
+  async deviceHeartbeat(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Body() body?: { metrics?: unknown },
+  ) {
+    const device = await this.store.recordHeartbeat(uid, id, body?.metrics);
     if (!device) throw new NotFoundException({ error: "device-not-found-or-revoked", id });
     return { device };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/metrics/collect")
+  async collectDeviceMetrics(
+    @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; email: string; name?: string | null; isAdmin: boolean },
+    @Param("id") id: string,
+  ) {
+    const result = await this.store.collectDeviceMetrics(uid, id, user.email || user.uid);
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
+    }
+    return result;
   }
 
   @UseGuards(LocalSessionGuard)
@@ -230,7 +248,7 @@ export class DevicesController {
   @Post("agents/heartbeat")
   async heartbeat(
     @Headers("authorization") authHeader: string | undefined,
-    @Body() body: { deviceId?: string },
+    @Body() body: { deviceId?: string; metrics?: unknown },
   ) {
     const rawToken =
       typeof authHeader === "string" && authHeader.startsWith("Bearer ")
@@ -244,7 +262,7 @@ export class DevicesController {
     if (targetDeviceId !== verified.deviceId) {
       throw new UnauthorizedException({ error: "unauthorized-device-mismatch" });
     }
-    const device = await this.store.recordAgentHeartbeat(verified.deviceId);
+    const device = await this.store.recordAgentHeartbeat(verified.deviceId, body?.metrics);
     if (!device) {
       throw new NotFoundException({ error: "device-not-found-or-revoked" });
     }

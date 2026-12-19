@@ -15,9 +15,12 @@ import {
   Copy,
   Cpu,
   Globe,
+  HardDrive,
   KeyRound,
+  MemoryStick,
   Network,
   Play,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -82,6 +85,7 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
   const [evaluating, setEvaluating] = React.useState(false);
 
   const [heartbeating, setHeartbeating] = React.useState(false);
+  const [collectingMetrics, setCollectingMetrics] = React.useState(false);
   const [rotatingToken, setRotatingToken] = React.useState(false);
   const [rotatedToken, setRotatedToken] = React.useState<string | null>(null);
   const [copiedToken, setCopiedToken] = React.useState(false);
@@ -457,7 +461,7 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
       </Card>
 
       {/* Telemetry Summary Strip */}
-      <div aria-label={t.deviceDetailTitle} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div aria-label={t.sections.deviceDetailTitle} className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card className="gap-1 py-4 shadow-none">
           <CardHeader className="px-4 pb-0">
             <span className="text-xs text-muted-foreground">{t.table.status}</span>
@@ -505,6 +509,115 @@ export function DeviceDetailSection({ device, onUpdated }: DeviceDetailSectionPr
           </CardContent>
         </Card>
       </div>
+
+      {/* Live Host CPU / RAM / Disk Metrics */}
+      <Card className="gap-3 py-4 shadow-none">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 px-5 pb-0">
+          <div className="space-y-0.5">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <Cpu className="size-4 text-primary" aria-hidden="true" />
+              {locale === "ar" ? "موارد المضيف الحية (CPU / RAM / Disk)" : "Live Host Resources (CPU / RAM / Disk)"}
+            </CardTitle>
+            <p className="text-xs text-muted-foreground">
+              {device.metrics
+                ? (locale === "ar"
+                    ? `آخر قراءة فعلية: ${new Date(device.metrics.collectedAt).toLocaleString("ar")}`
+                    : `Last collected: ${new Date(device.metrics.collectedAt).toLocaleString("en")}`)
+                : (locale === "ar"
+                    ? "بانتظار نبضة من وكيل الجهاز تحمل قياسات الموارد."
+                    : "Awaiting a live agent heartbeat carrying host telemetry.")}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={collectingMetrics || isRevoked}
+            className="min-h-[36px] shrink-0"
+            onClick={async () => {
+              setCollectingMetrics(true);
+              try {
+                const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/metrics/collect`, {
+                  method: "POST",
+                });
+                const payload = (await res.json()) as { ok?: boolean; error?: string };
+                if (!res.ok || !payload.ok) {
+                  toast.info(
+                    payload.error === "device-agent-offline"
+                      ? (locale === "ar" ? "وكيل الجهاز غير متصل حالياً عبر النفق الحي." : "Live agent tunnel is currently offline.")
+                      : (locale === "ar" ? "تعذر جمع القياسات." : "Unable to collect host metrics."),
+                  );
+                  return;
+                }
+                toast.success(locale === "ar" ? "تم تحديث قياسات المضيف." : "Host metrics updated.");
+                await onUpdated();
+              } catch {
+                toast.error(locale === "ar" ? "تعذر الاتصال بالخادم." : "Unable to reach server.");
+              } finally {
+                setCollectingMetrics(false);
+              }
+            }}
+          >
+            <RefreshCw className={`size-3.5 ${collectingMetrics ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span>{locale === "ar" ? "جمع الآن" : "Collect Now"}</span>
+          </Button>
+        </CardHeader>
+        <CardContent className="px-5">
+          {device.metrics ? (
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Cpu className="size-3.5" aria-hidden="true" /> CPU
+                  </span>
+                  <span dir="ltr" className="font-mono font-medium tabular-nums">
+                    {device.metrics.cpuPercent}%{device.metrics.cpuCores ? ` (${device.metrics.cpuCores}c)` : ""}
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  <div className={`h-full rounded-full ${device.metrics.cpuPercent >= 90 ? "bg-destructive" : device.metrics.cpuPercent >= 75 ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, Math.max(0, device.metrics.cpuPercent))}%` }} />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <MemoryStick className="size-3.5" aria-hidden="true" /> RAM
+                  </span>
+                  <span dir="ltr" className="font-mono font-medium tabular-nums">
+                    {device.metrics.memoryPercent}% · {(device.metrics.memoryUsedMb / 1024).toFixed(1)}/{(device.metrics.memoryTotalMb / 1024).toFixed(1)} GB
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  <div className={`h-full rounded-full ${device.metrics.memoryPercent >= 90 ? "bg-destructive" : device.metrics.memoryPercent >= 75 ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, Math.max(0, device.metrics.memoryPercent))}%` }} />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <HardDrive className="size-3.5" aria-hidden="true" /> Disk (/)
+                  </span>
+                  <span dir="ltr" className="font-mono font-medium tabular-nums">
+                    {device.metrics.diskPercent !== undefined
+                      ? `${device.metrics.diskPercent}%${device.metrics.diskUsedGb !== undefined && device.metrics.diskTotalGb !== undefined ? ` · ${device.metrics.diskUsedGb}/${device.metrics.diskTotalGb} GB` : ""}`
+                      : "—"}
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  {device.metrics.diskPercent !== undefined && (
+                    <div className={`h-full rounded-full ${device.metrics.diskPercent >= 90 ? "bg-destructive" : device.metrics.diskPercent >= 75 ? "bg-amber-500" : "bg-primary"}`} style={{ width: `${Math.min(100, Math.max(0, device.metrics.diskPercent))}%` }} />
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed bg-muted/20 p-3 text-xs text-muted-foreground">
+              {locale === "ar"
+                ? "لا توجد قياسات CPU أو RAM أو قرص محفوظة بعد. عند اتصال الوكيل ستُحدّث تلقائياً مع كل نبضة."
+                : "No host CPU, RAM, or disk readings recorded yet. Once connected, the agent sends them automatically on every heartbeat."}
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
       <Card className="gap-4 py-4 shadow-none">
         <CardHeader className="px-5 pb-0">

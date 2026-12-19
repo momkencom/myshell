@@ -90,3 +90,4 @@ export {
 } from "./browser.js";
 export { AgentWebSocketClient, type AgentClientOptions, type AgentWireCommand } from "./client.js";
 export { LinuxSecretServiceCredentialStore, type AgentCredentialStore } from "./credentials.js";
+export { collectHostMetrics, sanitizeDeviceMetrics } from "./metrics.js";

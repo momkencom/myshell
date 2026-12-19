@@ -596,11 +596,15 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
                     </div>
                   </div>
 
-                  {testFeedback[conn.id] && (
-                    <p role="status" aria-live="polite" className={`rounded-md px-3 py-2 text-xs ${testFeedback[conn.id].ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive"}`}>
-                      {testFeedback[conn.id].message}
-                    </p>
-                  )}
+                  {(() => {
+                    const feedback = testFeedback[conn.id];
+                    if (!feedback) return null;
+                    return (
+                      <p role="status" aria-live="polite" className={`rounded-md px-3 py-2 text-xs ${feedback.ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive"}`}>
+                        {feedback.message}
+                      </p>
+                    );
+                  })()}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-2">

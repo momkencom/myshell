@@ -122,9 +122,9 @@ export function resolveServiceTargetUrl(
     return { ok: false, error: "invalid-service-path" };
   }
 
-  const cleanPath = path.startsWith("/") ? path : `/${path}`;
   try {
-    const target = new URL(cleanPath, `${base.origin}${base.pathname}`);
+    const baseHref = base.pathname.endsWith("/") ? `${base.origin}${base.pathname}` : `${base.origin}${base.pathname}/`;
+    const target = new URL(path, baseHref);
     if (target.origin !== base.origin || target.username || target.password) {
       return { ok: false, error: "cross-origin-service-path-blocked" };
     }

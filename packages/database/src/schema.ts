@@ -62,6 +62,20 @@ export const devices = sqliteTable("devices", {
   allowedPaths: text("allowed_paths", { mode: "json" }).$type<string[]>().notNull(),
   blockedCommands: text("blocked_commands", { mode: "json" }).$type<string[]>().notNull(),
   requireApprovalFor: text("require_approval_for", { mode: "json" }).$type<DbRisk[]>().notNull(),
+  metricsJson: text("metrics_json", { mode: "json" }).$type<{
+    cpuPercent: number;
+    cpuCores?: number;
+    memoryUsedMb: number;
+    memoryTotalMb: number;
+    memoryPercent: number;
+    diskUsedGb?: number;
+    diskTotalGb?: number;
+    diskPercent?: number;
+    loadAvg1m?: number;
+    uptimeSeconds?: number;
+    collectedAt: string;
+  }>(),
+  metricsUpdatedAt: text("metrics_updated_at"),
 });
 
 export const pairingSessions = sqliteTable("pairing_sessions", {

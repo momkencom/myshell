@@ -132,11 +132,12 @@ async function bootstrap() {
           try {
             const msg = JSON.parse(raw.toString()) as {
               type?: string;
+              metrics?: unknown;
               payload?: LiveAgentResponsePayload;
             };
             if (msg.type === "heartbeat") {
               store.relay.touchAgentHeartbeat(verified.deviceId);
-              void store.recordAgentHeartbeat(verified.deviceId);
+              void store.recordAgentHeartbeat(verified.deviceId, msg.metrics);
               return;
             }
             if (msg.type === "result" && msg.payload?.requestId) {

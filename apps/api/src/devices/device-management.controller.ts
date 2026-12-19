@@ -39,7 +39,8 @@ export class DeviceManagementController {
         .update(devices)
         .set({ name })
         .where(and(eq(devices.userUid, uid), eq(devices.id, id)))
-        .returning();
+        .returning()
+        .all();
       const device = rows[0];
       if (!device) return undefined;
       tx.insert(auditEvents).values({
