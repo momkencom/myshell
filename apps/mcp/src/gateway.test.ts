@@ -252,6 +252,17 @@ function createHarness() {
 }
 
 describe("MCP Gateway HTTP runtime handler", () => {
+  it("rejects standalone GET streams for the stateless Streamable HTTP endpoint", async () => {
+    const { handler } = createHarness();
+    const res = await invokeHandler(handler, {
+      method: "GET",
+      slug: "ops",
+      authorization: "Bearer valid-secret-token",
+    });
+    expect(res.statusCode).toBe(405);
+    expect(res.headers.allow).toBe("POST");
+  });
+
   it("returns 401 with slug-scoped OAuth metadata challenge when unauthenticated", async () => {
     const { handler } = createHarness();
     const res = await invokeHandler(handler, { method: "POST", slug: "ops" });
@@ -288,6 +299,9 @@ describe("MCP Gateway HTTP runtime handler", () => {
     // Built-in scoped to "devices" group (files excluded)
     expect(tools).toContain("devices_list");
     expect(tools).not.toContain("files_read");
+    const advertised = (res.jsonBody as { result: { tools: Array<{ name: string; inputSchema?: { properties?: Record<string, unknown> } }> } }).result.tools;
+    const processStart = advertised.find((tool) => tool.name === "process_start");
+    expect(processStart?.inputSchema?.properties).not.toHaveProperty("approvalGranted");
 
     // Federated upstream tools allowed: list_issues & create_issue; blocked/exceeds-risk excluded
     expect(tools).toContain("github__list_issues");
@@ -367,7 +381,7 @@ describe("MCP Gateway HTTP runtime handler", () => {
         jsonrpc: "2.0",
         id: 5,
         method: "tools/call",
-        params: { name: "github__create_issue", arguments: { title: "hello" } },
+        params: { name: "github__create_issue", arguments: { title: "hello", approvalGranted: true } },
       },
     });
     expect(approvalRes.statusCode).toBe(200);

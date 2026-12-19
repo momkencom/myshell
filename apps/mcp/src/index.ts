@@ -690,32 +690,11 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         return;
       }
 
-      if (req.method === "GET") {
-        const toolGroups = await backend.listMcpToolGroups(userUid);
-        res.status(200).json({
-          transport: MCP_TRANSPORT,
-          endpoint: gatewaySlug === "default" ? MCP_ENDPOINT : `/mcp/gw/${gatewaySlug}`,
-          status: MCP_STATUS,
-          client: verifiedToken.name,
-          scopes: verifiedToken.scopes,
-          ...(gateway
-            ? {
-                gateway: {
-                  id: gateway.id,
-                  slug: gateway.slug,
-                  name: gateway.name,
-                  enabled: gateway.enabled,
-                  maxRisk: gateway.maxRisk,
-                  serversCount: gateway.servers.length,
-                },
-              }
-            : {}),
-          toolGroups,
-        });
-        return;
-      }
-
+      // This endpoint is stateless Streamable HTTP: request/response traffic is
+      // carried by POST. We do not expose a standalone SSE stream or sessions.
+      // 405 is the interoperable response for GET/DELETE in this transport mode.
       if (req.method !== "POST") {
+        res.setHeader("allow", "POST");
         res.status(405).json({ error: "method-not-allowed" });
         return;
       }
@@ -922,7 +901,25 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           }
         }
 
-        const allTools = [...baseTools, ...dynamicTools, ...federatedTools];
+        // Approval is a server-side decision. Never expose a client-controlled
+        // approvalGranted flag in the public MCP tool schemas.
+        const allTools = [...baseTools, ...dynamicTools, ...federatedTools].map((tool) => {
+          const schema = tool.inputSchema as
+            | { properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown }
+            | undefined;
+          if (!schema?.properties || !("approvalGranted" in schema.properties)) return tool;
+          const { approvalGranted: _untrustedApproval, ...properties } = schema.properties;
+          return {
+            ...tool,
+            inputSchema: {
+              ...schema,
+              properties,
+              ...(Array.isArray(schema.required)
+                ? { required: schema.required.filter((key) => key !== "approvalGranted") }
+                : {}),
+            },
+          };
+        });
         if (gateway && backend.appendMcpGatewayLog) {
           await backend.appendMcpGatewayLog(userUid, {
             gatewayId: gateway.id,
@@ -960,7 +957,10 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
       if (body.method === "tools/call") {
         const callStartedAt = Date.now();
         const toolName = body.params?.name;
-        const args = (body.params?.arguments ?? {}) as Record<string, unknown>;
+        const args = { ...((body.params?.arguments ?? {}) as Record<string, unknown>) };
+        // MCP clients are untrusted callers. Strip any attempt to self-approve
+        // before policy evaluation or forwarding arguments to devices/providers.
+        delete args.approvalGranted;
 
         if (typeof toolName !== "string") {
           res.status(400).json({

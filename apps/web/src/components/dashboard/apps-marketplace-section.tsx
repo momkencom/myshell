@@ -88,6 +88,7 @@ export function AppsMarketplaceSection() {
   const [query, setQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "available">("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
+  const [protocolFilter, setProtocolFilter] = React.useState<"all" | "mcp" | "rest">("all");
   const [sortMode, setSortMode] = React.useState<SortMode>("featured");
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
@@ -346,6 +347,7 @@ export function AppsMarketplaceSection() {
       const matchesStatus =
         statusFilter === "all" || (statusFilter === "connected" ? isConnected : !isConnected);
       const matchesCategory = categoryFilter === "all" || app.category === categoryFilter;
+      const matchesProtocol = protocolFilter === "all" || app.protocols.includes(protocolFilter);
       const matchesQuery =
         !needle ||
         [
@@ -360,7 +362,7 @@ export function AppsMarketplaceSection() {
           .join(" ")
           .toLowerCase()
           .includes(needle);
-      return matchesStatus && matchesCategory && matchesQuery;
+      return matchesStatus && matchesCategory && matchesProtocol && matchesQuery;
     });
 
     return [...list].sort((a, b) => {
@@ -378,7 +380,7 @@ export function AppsMarketplaceSection() {
       if (featDiff !== 0) return featDiff;
       return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
     });
-  }, [apps, categoryFilter, connectedAppIds, query, sortMode, statusFilter]);
+  }, [apps, categoryFilter, connectedAppIds, protocolFilter, query, sortMode, statusFilter]);
 
   const activeDetailApp = React.useMemo(
     () => (detailAppId ? apps.find((item) => item.id === detailAppId) ?? null : null),
@@ -721,6 +723,28 @@ export function AppsMarketplaceSection() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={isAr ? "تصفية حسب البروتوكول" : "Filter by protocol"}>
+        <span className="text-xs font-medium text-muted-foreground">{isAr ? "البروتوكول:" : "Protocol:"}</span>
+        {([
+          ["all", isAr ? "كل التكاملات" : "All integrations", apps.length],
+          ["mcp", isAr ? "خوادم MCP" : "MCP servers", apps.filter((app) => app.protocols.includes("mcp")).length],
+          ["rest", isAr ? "واجهات REST" : "REST APIs", apps.filter((app) => app.protocols.includes("rest")).length],
+        ] as const).map(([value, label, count]) => (
+          <Button
+            key={value}
+            type="button"
+            size="sm"
+            variant={protocolFilter === value ? "secondary" : "ghost"}
+            aria-pressed={protocolFilter === value}
+            onClick={() => setProtocolFilter(value)}
+            className="min-h-9 gap-2"
+          >
+            <span>{label}</span>
+            <span className="font-mono text-[11px] opacity-75 tabular-nums">{count}</span>
+          </Button>
+        ))}
+      </div>
+
       {/* Scrollable Category Filter Strip */}
       {categoryCounts.length > 0 && (
         <div className="flex items-center justify-between gap-3">
@@ -794,6 +818,7 @@ export function AppsMarketplaceSection() {
               setQuery("");
               setStatusFilter("all");
               setCategoryFilter("all");
+              setProtocolFilter("all");
             }}
           >
             {isAr ? "إعادة ضبط التصفية" : "Reset Filters"}
