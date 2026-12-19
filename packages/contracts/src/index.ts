@@ -204,6 +204,10 @@ export interface AppManifestRecord {
   plannedAuthMethods?: AppAuthMethod[];
   capabilities: string[];
   featured: boolean;
+  defaultBaseUrl?: string;
+  docsUrl?: string;
+  recommendedTransport?: "device-tunnel" | "direct-http";
+  plannedTriggers?: string[];
 }
 
 export interface AppInstallationRecord {
@@ -212,6 +216,81 @@ export interface AppInstallationRecord {
   installedAt: string;
   updatedAt: string;
   enabled: boolean;
+}
+
+export type AppAccountAuthMethod = "oauth2" | "token";
+export type AppAccountStatus = "healthy" | "error" | "expired" | "unknown";
+
+export interface AppAccountRecord {
+  id: string;
+  appId: string;
+  authMethod: AppAccountAuthMethod;
+  externalAccountId?: string;
+  accountLabel: string;
+  avatarUrl?: string;
+  endpointUrl: string;
+  scopes: string[];
+  hasToken: boolean;
+  hasRefreshToken?: boolean;
+  tokenMasked?: string;
+  expiresAt?: string;
+  lastRefreshedAt?: string;
+  mcpEnabled: boolean;
+  allowedRisks: OperationRisk[];
+  requireApprovalFor: OperationRisk[];
+  needsReconnect?: boolean;
+  status: AppAccountStatus;
+  lastCheckedAt?: string;
+  lastStatusMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppWebhookTriggerRecord {
+  id: string;
+  appId: string;
+  accountId?: string;
+  eventType: string;
+  name: string;
+  secretMasked: string;
+  enabled: boolean;
+  targetActionId?: string;
+  triggerCount: number;
+  lastTriggeredAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AppExecutionSource = "ui" | "mcp" | "webhook";
+export type AppExecutionStatus = "success" | "error" | "denied" | "approval-required";
+
+export interface AppExecutionLogRecord {
+  id: string;
+  appId: string;
+  accountId?: string;
+  accountLabel?: string;
+  actionId: string;
+  source: AppExecutionSource;
+  risk: OperationRisk;
+  status: AppExecutionStatus;
+  httpStatus?: number;
+  durationMs: number;
+  actor: string;
+  paramsSummary: string;
+  outputPreview: string;
+  redactedCount: number;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface AppOAuthProviderStatus {
+  appId: string;
+  configured: boolean;
+  clientIdEnvVar: string;
+  clientSecretEnvVar: string;
+  scopes: string[];
+  callbackPath: string;
+  setupUrl: string;
 }
 
 export interface AppActionParam {

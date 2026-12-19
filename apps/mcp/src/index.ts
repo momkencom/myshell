@@ -1,6 +1,8 @@
 import type { Request, Response } from "express";
 import type {
+  AppAccountRecord,
   AppActionDefinition,
+  AppExecutionSource,
   DeviceRecord,
   JobRecord,
   McpClientTokenRecord,
@@ -47,6 +49,7 @@ export interface McpGatewayBackend {
     output?: string;
     redactedCount: number;
   }>;
+  listAppAccounts(userUid: string, appId?: string): Promise<AppAccountRecord[]>;
   listAppActions(appId: string): AppActionDefinition[];
   runAppAction(
     userUid: string,
@@ -56,11 +59,14 @@ export interface McpGatewayBackend {
       connectionId: string;
       params?: Record<string, unknown>;
       actor: string;
+      source?: AppExecutionSource;
+      approvalGranted?: boolean;
     },
   ): Promise<{
     ok: boolean;
     allowed: boolean;
     reason: string;
+    approvalId?: string;
     action?: AppActionDefinition;
     executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
     httpStatus?: number;
@@ -435,26 +441,26 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "app_actions_list",
-    description: "List registered provider tool actions (GitHub, Coolify, Docker) available for an installed app.",
+    description: "List registered provider tool actions available for a marketplace toolkit app.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["appId"],
       properties: {
-        appId: { type: "string", enum: ["github", "coolify", "docker"] },
+        appId: { type: "string", minLength: 1, maxLength: 64 },
       },
     },
   },
   {
     name: "app_action_invoke",
-    description: "Execute a validated provider action (GitHub, Coolify, Docker) through a linked MyShell service connection.",
+    description: "Execute a validated provider action through a linked MyShell service connection.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["appId", "actionId", "connectionId"],
       properties: {
-        appId: { type: "string", enum: ["github", "coolify", "docker"] },
-        actionId: { type: "string", minLength: 1 },
+        appId: { type: "string", minLength: 1, maxLength: 64 },
+        actionId: { type: "string", minLength: 1, maxLength: 128 },
         connectionId: { type: "string", minLength: 1 },
         params: { type: "object" },
       },
@@ -645,10 +651,56 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
       }
 
       if (body.method === "tools/list") {
+        const baseTools = TOOL_DEFINITIONS.filter((tool) =>
+          hasScope(verifiedToken, TOOL_REQUIRED_SCOPES[tool.name] ?? []),
+        );
+        const dynamicTools: Array<Record<string, unknown>> = [];
+        if (hasScope(verifiedToken, ["services:invoke"])) {
+          try {
+            const accounts = await backend.listAppAccounts(userUid);
+            const seenToolNames = new Set<string>();
+            for (const acc of accounts) {
+              if (!acc.mcpEnabled || acc.status === "expired") continue;
+              const actions = backend.listAppActions(acc.appId);
+              for (const action of actions) {
+                if (!acc.allowedRisks.includes(action.risk)) continue;
+                const safeToolName = `app_${action.id.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64);
+                if (seenToolNames.has(safeToolName)) continue;
+                seenToolNames.add(safeToolName);
+                const properties: Record<string, unknown> = {
+                  accountId: {
+                    type: "string",
+                    description: `Optional connected account ID (defaults to ${acc.accountLabel})`,
+                  },
+                };
+                const required: string[] = [];
+                for (const p of action.params) {
+                  properties[p.key] = { type: "string", description: p.labelEn };
+                  if (p.required) required.push(p.key);
+                }
+                const approvalNote = acc.requireApprovalFor.includes(action.risk)
+                  ? " [Requires Owner Approval]"
+                  : "";
+                dynamicTools.push({
+                  name: safeToolName,
+                  description: `[${acc.appId} · ${acc.accountLabel}] ${action.labelEn}: ${action.descriptionEn}${approvalNote}`,
+                  inputSchema: {
+                    type: "object",
+                    properties,
+                    required,
+                    additionalProperties: false,
+                  },
+                });
+              }
+            }
+          } catch {
+            // Keep static tools working if dynamic discovery encounters a transient error
+          }
+        }
         res.status(200).json({
           jsonrpc: "2.0",
           id,
-          result: { tools: TOOL_DEFINITIONS.filter((tool) => hasScope(verifiedToken, TOOL_REQUIRED_SCOPES[tool.name] ?? [])) },
+          result: { tools: [...baseTools, ...dynamicTools] },
         });
         return;
       }
@@ -1811,6 +1863,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             connectionId: args.connectionId,
             params: args.params && typeof args.params === "object" ? (args.params as Record<string, unknown>) : {},
             actor: verifiedToken.name,
+            source: "mcp",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -1821,7 +1874,78 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                   type: "text",
                   text: actionRes.allowed
                     ? (actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`)
-                    : `Denied (${actionRes.reason})`,
+                    : `Denied (${actionRes.reason}${actionRes.approvalId ? ` · approvalId=${actionRes.approvalId}` : ""})`,
+                },
+              ],
+              isError: !actionRes.ok,
+              meta: actionRes,
+            },
+          });
+          return;
+        }
+
+        // Dynamic MCP tool routing for connected first-party app accounts (e.g., app_github_repos_list)
+        if (toolName.startsWith("app_")) {
+          if (!hasScope(verifiedToken, ["services:invoke"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32003, message: "Insufficient scope: services:invoke required" },
+            });
+            return;
+          }
+          const accounts = await backend.listAppAccounts(userUid);
+          let matched: { account: AppAccountRecord; action: AppActionDefinition } | undefined;
+          const requestedAccountId =
+            typeof args.accountId === "string" && args.accountId.trim()
+              ? args.accountId.trim()
+              : undefined;
+          for (const acc of accounts) {
+            if (requestedAccountId && acc.id !== requestedAccountId) continue;
+            if (!acc.mcpEnabled) continue;
+            const foundAction = backend
+              .listAppActions(acc.appId)
+              .find((a) => `app_${a.id.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64) === toolName);
+            if (foundAction) {
+              matched = { account: acc, action: foundAction };
+              break;
+            }
+          }
+          if (!matched) {
+            res.status(404).json({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32601, message: `Connected app tool not found or disabled: ${toolName}` },
+            });
+            return;
+          }
+          const actionParams: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(args)) {
+            if (k !== "accountId") actionParams[k] = v;
+          }
+          const actionRes = await backend.runAppAction(
+            userUid,
+            matched.account.appId,
+            matched.action.id,
+            {
+              connectionId: matched.account.id,
+              params: actionParams,
+              actor: verifiedToken.name,
+              source: "mcp",
+            },
+          );
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: actionRes.allowed
+                    ? (actionRes.output ?? `HTTP ${actionRes.httpStatus ?? 200}`)
+                    : actionRes.reason === "approval-required"
+                      ? `Approval required before running ${matched.action.id}. Approve request ${actionRes.approvalId ?? ""} in the MyShell dashboard.`
+                      : `Denied (${actionRes.reason})`,
                 },
               ],
               isError: !actionRes.ok,

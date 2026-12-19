@@ -2,9 +2,13 @@ import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
+  AppAccountRecord,
   AppActionDefinition,
+  AppExecutionLogRecord,
+  AppExecutionSource,
   AppInstallationRecord,
   AppManifestRecord,
+  AppWebhookTriggerRecord,
   ApprovalExecutionPayload,
   ApprovalRequestRecord,
   AuditEventRecord,
@@ -33,6 +37,15 @@ import type {
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { APP_MARKETPLACE, getAppManifest } from "../services/apps-marketplace.catalog.js";
 import { buildProviderActionRequest, getAppActions } from "../services/app-actions.js";
+import {
+  exchangeOAuthCodeForProvider,
+  fetchOAuthAccountProfile,
+  getOAuthProviderConfig,
+  getOAuthProviderCredentials,
+  getOAuthRedirectUri,
+  refreshOAuthTokenForProvider,
+  verifyWebhookSignature,
+} from "../services/app-oauth.js";
 import { RelayCoordinator } from "@myshell/relay";
 import { evaluateDevicePolicy, redactSensitiveOutput, type PolicyDecision } from "@myshell/security";
 import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
@@ -1831,8 +1844,504 @@ export class MyShellStore {
     return deleted;
   }
 
+  // --- First-Party App Accounts (OAuth 2.0 & Direct Token) ---
+
+  async listAppAccounts(userUid: string, appId?: string): Promise<AppAccountRecord[]> {
+    return this.repo.listAppAccounts(userUid, appId);
+  }
+
+  async completeAppOAuthCallback(input: {
+    userUid: string;
+    appId: string;
+    code: string;
+    codeVerifier?: string;
+  }): Promise<{ ok: true; account: AppAccountRecord } | { ok: false; error: string }> {
+    const provider = getOAuthProviderConfig(input.appId);
+    if (!provider) return { ok: false, error: "oauth-provider-not-supported" };
+    const creds = getOAuthProviderCredentials(provider);
+    if (!creds) return { ok: false, error: "oauth-provider-not-configured" };
+
+    const tokenData = await exchangeOAuthCodeForProvider(
+      provider,
+      creds,
+      input.code,
+      getOAuthRedirectUri(),
+      input.codeVerifier,
+    );
+    const profile = await fetchOAuthAccountProfile(provider, tokenData.accessToken, tokenData.raw);
+
+    // Automatically install the app on first successful OAuth connection
+    await this.repo.installApp(input.userUid, provider.appId);
+
+    const account = await this.repo.upsertOAuthAppAccount(input.userUid, {
+      appId: provider.appId,
+      externalAccountId: profile.externalAccountId,
+      accountLabel: profile.accountLabel,
+      ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+      endpointUrl: provider.apiBaseUrl,
+      scopes: tokenData.scopes,
+      accessToken: tokenData.accessToken,
+      ...(tokenData.refreshToken ? { refreshToken: tokenData.refreshToken } : {}),
+      ...(tokenData.expiresAt ? { expiresAt: tokenData.expiresAt } : {}),
+    });
+
+    await this.appendAudit(input.userUid, {
+      deviceId: "apps-marketplace",
+      deviceName: provider.name,
+      toolGroup: "apps",
+      action: "app.oauth.connect",
+      risk: "write",
+      decision: "permitted",
+      reason: `appId=${provider.appId};account=${account.accountLabel}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+
+    return { ok: true, account };
+  }
+
+  async connectAppWithToken(
+    userUid: string,
+    appId: string,
+    input: { accountLabel: string; endpointUrl?: string; token: string },
+  ): Promise<{ account?: AppAccountRecord; error?: string }> {
+    const manifest = getAppManifest(appId);
+    if (!manifest) return { error: "app-not-found" };
+    const endpoint = (input.endpointUrl?.trim() || manifest.defaultBaseUrl || "").trim();
+    if (!endpoint) return { error: "endpoint-url-required" };
+
+    let parsed: URL;
+    try {
+      parsed = new URL(endpoint);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return { error: "invalid-endpoint-protocol" };
+      }
+    } catch {
+      return { error: "invalid-endpoint-url" };
+    }
+
+    const label = input.accountLabel.trim() || `${manifest.name} (${parsed.hostname})`;
+    await this.repo.installApp(userUid, appId);
+    const account = await this.repo.createTokenAppAccount(userUid, {
+      appId,
+      accountLabel: label.slice(0, 120),
+      endpointUrl: parsed.toString().replace(/\/+$/, ""),
+      token: input.token,
+    });
+
+    await this.appendAudit(userUid, {
+      deviceId: "apps-marketplace",
+      deviceName: manifest.name,
+      toolGroup: "apps",
+      action: "app.token.connect",
+      risk: "write",
+      decision: "permitted",
+      reason: `appId=${appId};account=${account.accountLabel}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return { account };
+  }
+
+  async testAppAccount(
+    userUid: string,
+    appId: string,
+    accountId: string,
+  ): Promise<{ ok: boolean; status: "healthy" | "error" | "expired"; message: string; account?: AppAccountRecord }> {
+    const account = await this.repo.getAppAccount(userUid, accountId);
+    if (!account || account.appId !== appId) {
+      return { ok: false, status: "error", message: "account-not-found" };
+    }
+    const token = await this.repo.resolveAppAccountToken(userUid, accountId);
+    const provider = getOAuthProviderConfig(appId);
+    if (provider && token) {
+      try {
+        const profile = await fetchOAuthAccountProfile(provider, token);
+        const healthy = profile.accountLabel !== `${provider.name} Account`;
+        const status = healthy ? "healthy" : "error";
+        const message = healthy ? `Connected as ${profile.accountLabel}` : "Unable to verify account identity";
+        const updated = await this.repo.updateAppAccountStatus(userUid, accountId, status, message);
+        return { ok: healthy, status, message, ...(updated ? { account: updated } : {}) };
+      } catch {
+        const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "error", "Verification failed");
+        return { ok: false, status: "error", message: "Verification failed", ...(updated ? { account: updated } : {}) };
+      }
+    }
+
+    const urlCheck = validateServiceEndpointUrl(account.endpointUrl, "direct-http");
+    if (!urlCheck.ok) {
+      const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "error", urlCheck.error);
+      return { ok: false, status: "error", message: urlCheck.error, ...(updated ? { account: updated } : {}) };
+    }
+
+    try {
+      const headers: Record<string, string> = {
+        Accept: appId === "github" ? "application/vnd.github+json" : "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(appId === "github" ? { "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "MyShell-Platform" } : {}),
+        ...(appId === "notion" ? { "Notion-Version": "2022-06-28" } : {}),
+      };
+      const result = await fetchDirectService(urlCheck.url.toString(), {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(8_000),
+        maxResponseBytes: 16 * 1024,
+      });
+      const ok = result.response.status < 400;
+      const status = result.response.status === 401 ? "expired" : ok ? "healthy" : "error";
+      const message = `HTTP ${result.response.status}`;
+      const updated = await this.repo.updateAppAccountStatus(userUid, accountId, status, message);
+      return { ok, status, message, ...(updated ? { account: updated } : {}) };
+    } catch {
+      const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "error", "Endpoint unreachable");
+      return { ok: false, status: "error", message: "Endpoint unreachable", ...(updated ? { account: updated } : {}) };
+    }
+  }
+
+  async deleteAppAccount(userUid: string, appId: string, accountId: string): Promise<boolean> {
+    const existing = await this.repo.getAppAccount(userUid, accountId);
+    if (!existing || existing.appId !== appId) return false;
+    return this.repo.deleteAppAccount(userUid, accountId);
+  }
+
+  async ensureFreshAppAccountToken(
+    userUid: string,
+    accountId: string,
+    options?: { forceRefresh?: boolean },
+  ): Promise<{
+    token?: string;
+    refreshed: boolean;
+    expired: boolean;
+    error?: string;
+    account?: AppAccountRecord;
+  }> {
+    const account = await this.repo.getAppAccount(userUid, accountId);
+    if (!account) return { refreshed: false, expired: false, error: "account-not-found" };
+    const secrets = await this.repo.resolveAppAccountSecrets(userUid, accountId);
+    if (!secrets) return { refreshed: false, expired: false, error: "account-not-found" };
+
+    const expiresMs = secrets.expiresAt ? new Date(secrets.expiresAt).getTime() : NaN;
+    const isNearExpiry = Number.isFinite(expiresMs) && expiresMs - Date.now() <= 120_000;
+    const shouldRefresh = Boolean(options?.forceRefresh) || isNearExpiry;
+
+    if (!shouldRefresh) {
+      return {
+        ...(secrets.accessToken ? { token: secrets.accessToken } : {}),
+        refreshed: false,
+        expired: false,
+        account,
+      };
+    }
+
+    const provider = getOAuthProviderConfig(account.appId);
+    if (!provider || account.authMethod !== "oauth2" || !secrets.refreshToken) {
+      if (isNearExpiry && !options?.forceRefresh) {
+        const updated = await this.repo.updateAppAccountStatus(
+          userUid,
+          accountId,
+          "expired",
+          "Token expired — reconnect account",
+        );
+        return {
+          ...(secrets.accessToken ? { token: secrets.accessToken } : {}),
+          refreshed: false,
+          expired: true,
+          error: "token-expired-reconnect-required",
+          ...(updated ? { account: updated } : {}),
+        };
+      }
+      return {
+        ...(secrets.accessToken ? { token: secrets.accessToken } : {}),
+        refreshed: false,
+        expired: false,
+        error: "refresh-token-not-available",
+        account,
+      };
+    }
+
+    const creds = getOAuthProviderCredentials(provider);
+    if (!creds) {
+      return {
+        ...(secrets.accessToken ? { token: secrets.accessToken } : {}),
+        refreshed: false,
+        expired: isNearExpiry,
+        error: "oauth-provider-not-configured",
+        account,
+      };
+    }
+
+    try {
+      const rotated = await refreshOAuthTokenForProvider(provider, creds, secrets.refreshToken);
+      const updated = await this.repo.updateAppAccountTokens(userUid, accountId, {
+        accessToken: rotated.accessToken,
+        ...(rotated.refreshToken ? { refreshToken: rotated.refreshToken } : {}),
+        ...(rotated.expiresAt ? { expiresAt: rotated.expiresAt } : {}),
+        ...(rotated.scopes.length > 0 ? { scopes: rotated.scopes } : {}),
+      });
+      await this.appendAudit(userUid, {
+        deviceId: "apps-marketplace",
+        deviceName: `${provider.name} (${account.accountLabel})`,
+        toolGroup: "apps",
+        action: "app.oauth.refresh",
+        risk: "write",
+        decision: "permitted",
+        reason: `appId=${account.appId};auto=${!options?.forceRefresh}`,
+        actor: "system-refresh",
+        lifecycleState: "completed",
+      });
+      return {
+        token: rotated.accessToken,
+        refreshed: true,
+        expired: false,
+        ...(updated ? { account: updated } : {}),
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "OAuth refresh failed";
+      const updated = await this.repo.updateAppAccountStatus(
+        userUid,
+        accountId,
+        "expired",
+        `Reconnect required: ${msg}`,
+      );
+      return {
+        refreshed: false,
+        expired: true,
+        error: msg,
+        ...(updated ? { account: updated } : {}),
+      };
+    }
+  }
+
+  async refreshAppAccount(
+    userUid: string,
+    appId: string,
+    accountId: string,
+  ): Promise<{ ok: boolean; refreshed: boolean; message: string; account?: AppAccountRecord }> {
+    const existing = await this.repo.getAppAccount(userUid, accountId);
+    if (!existing || existing.appId !== appId) {
+      return { ok: false, refreshed: false, message: "account-not-found" };
+    }
+    const res = await this.ensureFreshAppAccountToken(userUid, accountId, { forceRefresh: true });
+    if (res.refreshed) {
+      return {
+        ok: true,
+        refreshed: true,
+        message: "OAuth token refreshed",
+        ...(res.account ? { account: res.account } : {}),
+      };
+    }
+    return {
+      ok: false,
+      refreshed: false,
+      message: res.error ?? "Unable to refresh token",
+      ...(res.account ? { account: res.account } : {}),
+    };
+  }
+
+  async updateAppAccountPermissions(
+    userUid: string,
+    appId: string,
+    accountId: string,
+    input: {
+      mcpEnabled?: boolean;
+      allowedRisks?: OperationRisk[];
+      requireApprovalFor?: OperationRisk[];
+    },
+  ): Promise<AppAccountRecord | undefined> {
+    const existing = await this.repo.getAppAccount(userUid, accountId);
+    if (!existing || existing.appId !== appId) return undefined;
+    const allowedValid: OperationRisk[] = ["read", "write", "destructive", "privileged"];
+    const sanitizedAllowed = input.allowedRisks?.filter((r) => allowedValid.includes(r));
+    const sanitizedApproval = input.requireApprovalFor?.filter((r) => allowedValid.includes(r));
+    const updated = await this.repo.updateAppAccountPermissions(userUid, accountId, {
+      ...(typeof input.mcpEnabled === "boolean" ? { mcpEnabled: input.mcpEnabled } : {}),
+      ...(sanitizedAllowed ? { allowedRisks: sanitizedAllowed } : {}),
+      ...(sanitizedApproval ? { requireApprovalFor: sanitizedApproval } : {}),
+    });
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: "apps-marketplace",
+        deviceName: `${appId} (${existing.accountLabel})`,
+        toolGroup: "apps",
+        action: "app.permissions.update",
+        risk: "write",
+        decision: "permitted",
+        reason: `mcp=${updated.mcpEnabled};risks=${updated.allowedRisks.join(",")};approve=${updated.requireApprovalFor.join(",")}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated;
+  }
+
+  // --- Webhook Event Triggers & Execution Logs ---
+
+  async listAppTriggers(userUid: string, appId?: string): Promise<AppWebhookTriggerRecord[]> {
+    return this.repo.listAppWebhookTriggers(userUid, appId);
+  }
+
+  async createAppTrigger(
+    userUid: string,
+    appId: string,
+    input: {
+      eventType: string;
+      name: string;
+      accountId?: string;
+      targetActionId?: string;
+    },
+  ): Promise<{ trigger?: AppWebhookTriggerRecord; signingSecret?: string; error?: string }> {
+    const manifest = getAppManifest(appId);
+    if (!manifest) return { error: "app-not-found" };
+    const eventType = input.eventType.trim();
+    if (!eventType || eventType.length > 100) return { error: "event-type-required" };
+    const name = input.name.trim() || `${manifest.name}: ${eventType}`;
+    const signingSecret = `whsec_${crypto.randomBytes(24).toString("hex")}`;
+    let trigger: AppWebhookTriggerRecord;
+    try {
+      trigger = await this.repo.createAppWebhookTrigger(userUid, {
+        appId,
+        eventType,
+        name: name.slice(0, 120),
+        signingSecret,
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+        ...(input.targetActionId ? { targetActionId: input.targetActionId } : {}),
+      });
+    } catch {
+      return {
+        error: process.env["MYSHELL_VAULT_KEY"]?.trim()
+          ? "trigger-create-failed"
+          : "vault-key-missing",
+      };
+    }
+    await this.appendAudit(userUid, {
+      deviceId: "apps-marketplace",
+      deviceName: manifest.name,
+      toolGroup: "apps",
+      action: "app.trigger.create",
+      risk: "write",
+      decision: "permitted",
+      reason: `event=${eventType};triggerId=${trigger.id}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return { trigger, signingSecret };
+  }
+
+  async toggleAppTrigger(
+    userUid: string,
+    appId: string,
+    triggerId: string,
+    enabled: boolean,
+  ): Promise<AppWebhookTriggerRecord | undefined> {
+    const existing = await this.repo.getAppWebhookTrigger(userUid, triggerId);
+    if (!existing || existing.appId !== appId) return undefined;
+    return this.repo.updateAppWebhookTrigger(userUid, triggerId, { enabled });
+  }
+
+  async deleteAppTrigger(userUid: string, appId: string, triggerId: string): Promise<boolean> {
+    const existing = await this.repo.getAppWebhookTrigger(userUid, triggerId);
+    if (!existing || existing.appId !== appId) return false;
+    return this.repo.deleteAppWebhookTrigger(userUid, triggerId);
+  }
+
+  async simulateAppTrigger(
+    userUid: string,
+    appId: string,
+    triggerId: string,
+  ): Promise<{ ok: boolean; log?: AppExecutionLogRecord; error?: string }> {
+    const trigger = await this.repo.getAppWebhookTrigger(userUid, triggerId);
+    if (!trigger || trigger.appId !== appId) return { ok: false, error: "trigger-not-found" };
+    await this.repo.recordAppWebhookTriggerFired(userUid, trigger.id);
+    const log = await this.repo.appendAppExecutionLog(userUid, {
+      appId: trigger.appId,
+      ...(trigger.accountId ? { accountId: trigger.accountId } : {}),
+      accountLabel: trigger.name,
+      actionId: `webhook.${trigger.eventType}`,
+      source: "webhook",
+      risk: "read",
+      status: "success",
+      httpStatus: 200,
+      durationMs: 4,
+      actor: "trigger-simulator",
+      paramsSummary: JSON.stringify({ eventType: trigger.eventType, triggerId: trigger.id, simulated: true }),
+      outputPreview: JSON.stringify({ ok: true, simulated: true, event: trigger.eventType }),
+      redactedCount: 0,
+    });
+    return { ok: true, log };
+  }
+
+  async handleInboundAppWebhook(
+    triggerId: string,
+    rawBody: string,
+    headers: Record<string, string | string[] | undefined>,
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
+    const record = await this.repo.getAppWebhookTriggerForInbound(triggerId);
+    if (!record) return { status: 404, body: { error: "trigger-not-found" } };
+    if (!record.trigger.enabled) return { status: 403, body: { error: "trigger-disabled" } };
+    if (!verifyWebhookSignature(rawBody, record.signingSecret, headers)) {
+      await this.repo.appendAppExecutionLog(record.userUid, {
+        appId: record.trigger.appId,
+        ...(record.trigger.accountId ? { accountId: record.trigger.accountId } : {}),
+        accountLabel: record.trigger.name,
+        actionId: `webhook.${record.trigger.eventType}`,
+        source: "webhook",
+        risk: "write",
+        status: "denied",
+        httpStatus: 401,
+        durationMs: 2,
+        actor: "external-webhook",
+        paramsSummary: `triggerId=${triggerId}`,
+        outputPreview: "",
+        redactedCount: 0,
+        errorMessage: "invalid-webhook-signature",
+      });
+      return { status: 401, body: { error: "invalid-signature" } };
+    }
+
+    const redacted = redactSensitiveOutput(rawBody.slice(0, 1200));
+    await this.repo.recordAppWebhookTriggerFired(record.userUid, record.trigger.id);
+    await this.repo.appendAppExecutionLog(record.userUid, {
+      appId: record.trigger.appId,
+      ...(record.trigger.accountId ? { accountId: record.trigger.accountId } : {}),
+      accountLabel: record.trigger.name,
+      actionId: `webhook.${record.trigger.eventType}`,
+      source: "webhook",
+      risk: "read",
+      status: "success",
+      httpStatus: 202,
+      durationMs: 6,
+      actor: "external-webhook",
+      paramsSummary: JSON.stringify({ eventType: record.trigger.eventType, bytes: rawBody.length }),
+      outputPreview: redacted.text,
+      redactedCount: redacted.redactedCount,
+    });
+    return { status: 202, body: { accepted: true, triggerId: record.trigger.id } };
+  }
+
+  async listAppExecutionLogs(
+    userUid: string,
+    filters?: { appId?: string; source?: string; status?: string; limit?: number },
+  ): Promise<AppExecutionLogRecord[]> {
+    return this.repo.listAppExecutionLogs(userUid, filters);
+  }
+
   listAppActions(appId: string): AppActionDefinition[] {
     return getAppActions(appId);
+  }
+
+  private summarizeActionParams(params: Record<string, unknown> | undefined): string {
+    if (!params) return "{}";
+    const safe: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      const lower = k.toLowerCase();
+      if (lower.includes("token") || lower.includes("secret") || lower.includes("password") || lower.includes("key")) {
+        safe[k] = "[redacted]";
+      } else {
+        const str = typeof v === "string" ? v : JSON.stringify(v);
+        safe[k] = str.length > 80 ? `${str.slice(0, 77)}...` : str;
+      }
+    }
+    return JSON.stringify(safe).slice(0, 380);
   }
 
   async runAppAction(
@@ -1843,17 +2352,23 @@ export class MyShellStore {
       connectionId: string;
       params?: Record<string, unknown>;
       actor: string;
+      source?: AppExecutionSource;
+      approvalGranted?: boolean;
     },
   ): Promise<{
     ok: boolean;
     allowed: boolean;
     reason: string;
+    approvalId?: string;
     action?: AppActionDefinition;
     executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
   }> {
+    const startedAt = Date.now();
+    const source: AppExecutionSource = input.source ?? "ui";
+    const paramsSummary = this.summarizeActionParams(input.params);
     const manifest = getAppManifest(appId);
     if (!manifest) {
       return { ok: false, allowed: false, reason: "app-not-found", redactedCount: 0 };
@@ -1862,6 +2377,212 @@ export class MyShellStore {
     if (!built.ok) {
       return { ok: false, allowed: false, reason: built.error, redactedCount: 0 };
     }
+
+    // 1. Prefer native first-party app_accounts (OAuth 2.0 or direct token)
+    const appAccount = await this.repo.getAppAccount(userUid, input.connectionId);
+    if (appAccount) {
+      if (appAccount.appId !== appId) {
+        return { ok: false, allowed: false, reason: "connection-app-mismatch", redactedCount: 0 };
+      }
+
+      // Per-account MCP permissions & approval gates
+      if (source === "mcp") {
+        if (!appAccount.mcpEnabled) {
+          await this.repo.appendAppExecutionLog(userUid, {
+            appId,
+            accountId: appAccount.id,
+            accountLabel: appAccount.accountLabel,
+            actionId: built.action.id,
+            source,
+            risk: built.action.risk,
+            status: "denied",
+            durationMs: Date.now() - startedAt,
+            actor: input.actor,
+            paramsSummary,
+            outputPreview: "",
+            redactedCount: 0,
+            errorMessage: "mcp-disabled-for-account",
+          });
+          return { ok: false, allowed: false, reason: "mcp-disabled-for-account", action: built.action, redactedCount: 0 };
+        }
+        if (!appAccount.allowedRisks.includes(built.action.risk)) {
+          await this.repo.appendAppExecutionLog(userUid, {
+            appId,
+            accountId: appAccount.id,
+            accountLabel: appAccount.accountLabel,
+            actionId: built.action.id,
+            source,
+            risk: built.action.risk,
+            status: "denied",
+            durationMs: Date.now() - startedAt,
+            actor: input.actor,
+            paramsSummary,
+            outputPreview: "",
+            redactedCount: 0,
+            errorMessage: `risk-not-allowed:${built.action.risk}`,
+          });
+          return { ok: false, allowed: false, reason: `risk-not-allowed:${built.action.risk}`, action: built.action, redactedCount: 0 };
+        }
+      }
+
+      if (appAccount.requireApprovalFor.includes(built.action.risk) && !input.approvalGranted && source === "mcp") {
+        const approvalId = `appr-${crypto.randomUUID().slice(0, 10)}`;
+        await this.repo.insertApprovalRequest(userUid, {
+          id: approvalId,
+          createdAt: new Date().toISOString(),
+          deviceId: "apps-marketplace",
+          deviceName: `${manifest.name} (${appAccount.accountLabel})`,
+          toolName: built.action.id,
+          risk: built.action.risk,
+          command: paramsSummary,
+          requestedBy: input.actor,
+          status: "pending",
+          reason: `Account policy requires approval for ${built.action.risk} action ${built.action.id}`,
+        });
+        await this.repo.appendAppExecutionLog(userUid, {
+          appId,
+          accountId: appAccount.id,
+          accountLabel: appAccount.accountLabel,
+          actionId: built.action.id,
+          source,
+          risk: built.action.risk,
+          status: "approval-required",
+          durationMs: Date.now() - startedAt,
+          actor: input.actor,
+          paramsSummary,
+          outputPreview: "",
+          redactedCount: 0,
+          errorMessage: `approval-required:${approvalId}`,
+        });
+        return {
+          ok: false,
+          allowed: false,
+          reason: "approval-required",
+          approvalId,
+          action: built.action,
+          redactedCount: 0,
+        };
+      }
+
+      const urlCheck = validateServiceEndpointUrl(appAccount.endpointUrl, "direct-http");
+      if (!urlCheck.ok) {
+        return { ok: false, allowed: false, reason: urlCheck.error, redactedCount: 0 };
+      }
+      const targetCheck = resolveServiceTargetUrl(urlCheck.url, built.path);
+      if (!targetCheck.ok) {
+        return { ok: false, allowed: false, reason: targetCheck.error, redactedCount: 0 };
+      }
+
+      const fresh = await this.ensureFreshAppAccountToken(userUid, appAccount.id);
+      let activeToken = fresh.token;
+
+      const executeOnce = async (bearerToken: string | undefined) => {
+        const headers: Record<string, string> = {
+          ...built.headers,
+          ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+          ...(appId === "github" ? { "User-Agent": "MyShell-Platform" } : {}),
+        };
+        let bodyString: string | undefined;
+        if (built.body !== undefined && !["GET", "HEAD"].includes(built.method)) {
+          headers["Content-Type"] = "application/json";
+          bodyString = JSON.stringify(built.body);
+        }
+        return fetchDirectService(targetCheck.url.toString(), {
+          method: built.method,
+          headers,
+          ...(bodyString ? { body: bodyString } : {}),
+          signal: AbortSignal.timeout(10_000),
+          maxResponseBytes: 64 * 1024,
+        });
+      };
+
+      try {
+        let directResult = await executeOnce(activeToken);
+        // Retry once with automatic OAuth token refresh if provider rejected with 401
+        if (directResult.response.status === 401 && appAccount.authMethod === "oauth2" && appAccount.hasRefreshToken) {
+          const retryRefresh = await this.ensureFreshAppAccountToken(userUid, appAccount.id, { forceRefresh: true });
+          if (retryRefresh.refreshed && retryRefresh.token) {
+            activeToken = retryRefresh.token;
+            directResult = await executeOnce(activeToken);
+          }
+        }
+
+        const limitedBody = await readResponseTextLimited(directResult.response, 64 * 1024);
+        const redacted = redactSensitiveOutput(limitedBody.text.slice(0, 16_000));
+        const httpStatus = directResult.response.status;
+        const ok = httpStatus < 400;
+        await this.repo.updateAppAccountStatus(
+          userUid,
+          appAccount.id,
+          httpStatus === 401 ? "expired" : httpStatus < 500 ? "healthy" : "error",
+          `HTTP ${httpStatus}`,
+        );
+        await this.repo.appendAppExecutionLog(userUid, {
+          appId,
+          accountId: appAccount.id,
+          accountLabel: appAccount.accountLabel,
+          actionId: built.action.id,
+          source,
+          risk: built.action.risk,
+          status: ok ? "success" : "error",
+          httpStatus,
+          durationMs: Date.now() - startedAt,
+          actor: input.actor,
+          paramsSummary,
+          outputPreview: redacted.text.slice(0, 1000),
+          redactedCount: redacted.redactedCount,
+          ...(!ok ? { errorMessage: `HTTP ${httpStatus}` } : {}),
+        });
+        await this.appendAudit(userUid, {
+          deviceId: "apps-marketplace",
+          deviceName: `${manifest.name} (${appAccount.accountLabel})`,
+          toolGroup: "apps",
+          action: built.action.id,
+          risk: built.action.risk,
+          decision: "permitted",
+          reason: `http=${httpStatus};mode=oauth-direct;source=${source}`,
+          actor: input.actor,
+          lifecycleState: "completed",
+        });
+        return {
+          ok,
+          allowed: true,
+          reason: ok ? "permitted" : `http-${httpStatus}`,
+          action: built.action,
+          executionMode: "direct-http",
+          httpStatus,
+          output: redacted.text,
+          redactedCount: redacted.redactedCount,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "provider-request-failed";
+        await this.repo.appendAppExecutionLog(userUid, {
+          appId,
+          accountId: appAccount.id,
+          accountLabel: appAccount.accountLabel,
+          actionId: built.action.id,
+          source,
+          risk: built.action.risk,
+          status: "error",
+          durationMs: Date.now() - startedAt,
+          actor: input.actor,
+          paramsSummary,
+          outputPreview: "",
+          redactedCount: 0,
+          errorMessage: msg,
+        });
+        return {
+          ok: false,
+          allowed: false,
+          reason: msg,
+          action: built.action,
+          executionMode: "direct-http",
+          redactedCount: 0,
+        };
+      }
+    }
+
+    // 2. Fallback to custom Proxy Hub service_connections (e.g., self-hosted Coolify/Docker behind device tunnel)
     const conn = await this.repo.getServiceConnection(userUid, input.connectionId);
     if (!conn) {
       return { ok: false, allowed: false, reason: "service-not-found", redactedCount: 0 };
@@ -1882,6 +2603,24 @@ export class MyShellStore {
       ...(built.body !== undefined ? { body: built.body } : {}),
     });
 
+    const ok = res.allowed && (res.httpStatus === undefined || res.httpStatus < 400);
+    await this.repo.appendAppExecutionLog(userUid, {
+      appId,
+      accountId: conn.id,
+      accountLabel: conn.name,
+      actionId: built.action.id,
+      source,
+      risk: built.action.risk,
+      status: ok ? "success" : res.allowed ? "error" : "denied",
+      ...(res.httpStatus !== undefined ? { httpStatus: res.httpStatus } : {}),
+      durationMs: Date.now() - startedAt,
+      actor: input.actor,
+      paramsSummary,
+      outputPreview: (res.output ?? "").slice(0, 1000),
+      redactedCount: res.redactedCount,
+      ...(!ok ? { errorMessage: res.reason } : {}),
+    });
+
     await this.appendAudit(userUid, {
       deviceId: conn.deviceId ?? "apps-marketplace",
       deviceName: conn.name,
@@ -1895,7 +2634,7 @@ export class MyShellStore {
     });
 
     return {
-      ok: res.allowed && (res.httpStatus === undefined || res.httpStatus < 400),
+      ok,
       action: built.action,
       ...res,
     };
@@ -2198,7 +2937,7 @@ export class MyShellStore {
       for (const [rawKey, rawValue] of Object.entries(input.extraHeaders)) {
         const key = rawKey.toLowerCase();
         if (
-          (key === "accept" || key === "x-github-api-version") &&
+          (key === "accept" || key === "x-github-api-version" || key === "notion-version") &&
           typeof rawValue === "string" &&
           !/[\r\n\0]/.test(rawValue)
         ) {

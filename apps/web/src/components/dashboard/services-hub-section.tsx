@@ -104,9 +104,23 @@ export function ServicesHubSection({ devices, onUpdated }: ServicesHubSectionPro
   const [editing, setEditing] = React.useState<ServiceConnectionRecord | null>(null);
   const [name, setName] = React.useState("");
   const [kind, setKind] = React.useState<ServiceConnectionKind>("coolify");
-  const [transport, setTransport] = React.useState<ServiceTransport>("device-tunnel");
+  const [transport, setTransport] = React.useState<ServiceTransport>(() => {
+    if (typeof window === "undefined") return "device-tunnel";
+    const value = new URLSearchParams(window.location.search).get("transport");
+    return value === "direct-http" || value === "device-tunnel" ? value : "device-tunnel";
+  });
   const [deviceId, setDeviceId] = React.useState(devices[0]?.id ?? "");
-  const [endpointUrl, setEndpointUrl] = React.useState("http://127.0.0.1:8000/api/v1");
+  const [endpointUrl, setEndpointUrl] = React.useState(() => {
+    if (typeof window === "undefined") return "http://127.0.0.1:8000/api/v1";
+    const value = new URLSearchParams(window.location.search).get("baseUrl");
+    if (!value) return "http://127.0.0.1:8000/api/v1";
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? value : "http://127.0.0.1:8000/api/v1";
+    } catch {
+      return "http://127.0.0.1:8000/api/v1";
+    }
+  });
   const [authType, setAuthType] = React.useState<ServiceAuthType>("bearer");
   const [authHeaderName, setAuthHeaderName] = React.useState("");
   const [vaultSecretId, setVaultSecretId] = React.useState<string>("none");

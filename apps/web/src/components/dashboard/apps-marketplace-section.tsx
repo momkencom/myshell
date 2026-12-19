@@ -2,32 +2,40 @@
 
 import * as React from "react";
 import type {
-  AppActionDefinition,
+  AppAccountRecord,
   AppInstallationRecord,
-  AppManifestRecord,
+  AppOAuthProviderStatus,
 } from "@myshell/contracts";
 import {
-  Activity,
-  ArrowUpRight,
-  Boxes,
+  AlertTriangle,
   Check,
-  Cloud,
-  Code2,
-  Copy,
-  GitBranch,
-  MessageSquare,
-  Network,
+  KeyRound,
   Package,
-  Play,
+  Plus,
+  ScrollText,
   Search,
-  Trash2,
-  Unplug,
+  ShieldCheck,
+  Sparkles,
+  Webhook,
+  Wrench,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { AppConnectDialog } from "@/components/dashboard/app-connect-dialog";
+import {
+  APP_ICONS,
+  AppDetailSheet,
+  formatAuthMethod,
+  type LinkedConnection,
+  type MarketplaceApp,
+  type ToolkitTab,
+} from "@/components/dashboard/app-detail-sheet";
+import {
+  AppAccountsManagerPanel,
+  AppExecutionLogsPanel,
+  AppTriggersPanel,
+} from "@/components/dashboard/app-triggers-logs-panel";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +45,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -46,100 +53,115 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-type MarketplaceApp = AppManifestRecord & { installed: boolean; actionsCount?: number };
+type SortMode = "featured" | "actions" | "connected" | "name";
 
-interface LinkedConnection {
-  id: string;
-  name: string;
-  kind: string;
-  status: string;
-  endpointUrl: string;
-}
-
-interface ActionRunResult {
-  ok: boolean;
-  allowed: boolean;
-  reason: string;
-  executionMode?: string;
-  httpStatus?: number;
-  output?: string;
-  redactedCount: number;
-}
-
-const APP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  github: Code2,
-  coolify: Cloud,
-  docker: Boxes,
-  gitlab: GitBranch,
-  slack: MessageSquare,
-  "generic-rest": Network,
-  "generic-mcp": Package,
+const CATEGORY_LABELS: Record<string, { en: string; ar: string }> = {
+  development: { en: "Development", ar: "التطوير" },
+  devops: { en: "DevOps", ar: "DevOps" },
+  communication: { en: "Communication", ar: "التواصل" },
+  productivity: { en: "Productivity", ar: "الإنتاجية" },
+  observability: { en: "Observability", ar: "المراقبة" },
+  databases: { en: "Databases", ar: "قواعد البيانات" },
+  "ai-tools": { en: "AI & MCP", ar: "الذكاء وMCP" },
+  "developer-tools": { en: "Developer Tools", ar: "أدوات المطورين" },
 };
 
-function formatAuthMethod(method: string): string {
-  if (method === "bearer-token") return "Bearer Token";
-  if (method === "api-key") return "API Key";
-  if (method === "oauth2") return "OAuth 2.0";
-  if (method === "basic") return "Basic Auth";
-  return "No Auth";
-}
-
-function formatJsonIfPossible(raw: string | undefined): string {
-  if (!raw) return "";
-  try {
-    return JSON.stringify(JSON.parse(raw), null, 2);
-  } catch {
-    return raw;
-  }
+function isTrustedOAuthOrigin(origin: string): boolean {
+  return origin === window.location.origin;
 }
 
 export function AppsMarketplaceSection() {
   const { locale, dir } = useLocale();
   const isAr = locale === "ar";
-  const router = useRouter();
 
   const [apps, setApps] = React.useState<MarketplaceApp[]>([]);
   const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
+  const [accountsByApp, setAccountsByApp] = React.useState<Record<string, AppAccountRecord[]>>({});
+  const [legacyConnectionsByApp, setLegacyConnectionsByApp] = React.useState<
+    Record<string, LinkedConnection[]>
+  >({});
+  const [oauthProviders, setOauthProviders] = React.useState<Record<string, AppOAuthProviderStatus>>({});
+  const [redirectUri, setRedirectUri] = React.useState("");
+
+  const [activeView, setActiveView] = React.useState<"marketplace" | "accounts" | "triggers" | "logs">("marketplace");
+  const [logRefreshSignal, setLogRefreshSignal] = React.useState(0);
   const [query, setQuery] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<"all" | "installed" | "available">("all");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "available">("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
+  const [sortMode, setSortMode] = React.useState<SortMode>("featured");
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
-  const [connectionCounts, setConnectionCounts] = React.useState<Record<string, number>>({});
-  const [connectionDetails, setConnectionDetails] = React.useState<Record<string, LinkedConnection[]>>({});
-  const [expandedAppId, setExpandedAppId] = React.useState<string | null>(null);
-  const [testingConnectionId, setTestingConnectionId] = React.useState<string | null>(null);
+  const [testingId, setTestingId] = React.useState<string | null>(null);
 
-  // Confirm-delete dialog (replaces window.confirm for iframe compatibility)
-  const [pendingDelete, setPendingDelete] = React.useState<LinkedConnection | null>(null);
-  const [deletingConnection, setDeletingConnection] = React.useState(false);
+  // Popup OAuth state
+  const [connectingOAuthAppId, setConnectingOAuthAppId] = React.useState<string | null>(null);
+  const popupRef = React.useRef<Window | null>(null);
+  const pollTimerRef = React.useRef<number | null>(null);
 
-  // Provider Action Runner dialog state
-  const [runnerApp, setRunnerApp] = React.useState<MarketplaceApp | null>(null);
-  const [runnerActions, setRunnerActions] = React.useState<AppActionDefinition[]>([]);
-  const [runnerLoading, setRunnerLoading] = React.useState(false);
-  const [selectedActionId, setSelectedActionId] = React.useState("");
-  const [selectedConnectionId, setSelectedConnectionId] = React.useState("");
-  const [actionParams, setActionParams] = React.useState<Record<string, string>>({});
-  const [runningAction, setRunningAction] = React.useState(false);
-  const [actionResult, setActionResult] = React.useState<ActionRunResult | null>(null);
-  const [copiedOutput, setCopiedOutput] = React.useState(false);
+  // Connect dialog (OAuth setup guide OR direct token connect)
+  const [connectDialogApp, setConnectDialogApp] = React.useState<MarketplaceApp | null>(null);
+
+  // Detail sheet state
+  const [detailAppId, setDetailAppId] = React.useState<string | null>(null);
+  const [detailInitialTab, setDetailInitialTab] = React.useState<ToolkitTab>("overview");
+
+  // Accessible confirmation dialogs
+  const [pendingDeleteAccount, setPendingDeleteAccount] = React.useState<AppAccountRecord | null>(null);
+  const [pendingDeleteLegacy, setPendingDeleteLegacy] = React.useState<LinkedConnection | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+
+  const stopPolling = React.useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [marketplaceRes, installedRes] = await Promise.all([
+      const [marketplaceRes, installedRes, accountsRes, providersRes] = await Promise.all([
         authFetch("/v1/apps/marketplace", { cache: "no-store" }),
         authFetch("/v1/apps/installed", { cache: "no-store" }),
+        authFetch("/v1/apps/accounts", { cache: "no-store" }),
+        authFetch("/v1/apps/oauth/providers", { cache: "no-store" }),
       ]);
       if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
-      const marketplace = (await marketplaceRes.json()) as { apps?: MarketplaceApp[] };
+
+      const marketplace = (await marketplaceRes.json()) as {
+        apps?: MarketplaceApp[];
+        redirectUri?: string;
+      };
       const installed = (await installedRes.json()) as { installations?: AppInstallationRecord[] };
+      const accountsPayload = accountsRes.ok
+        ? ((await accountsRes.json()) as { accounts?: AppAccountRecord[] })
+        : { accounts: [] };
+      const providersPayload = providersRes.ok
+        ? ((await providersRes.json()) as {
+            redirectUri?: string;
+            providers?: AppOAuthProviderStatus[];
+          })
+        : { providers: [] };
+
       const nextApps = Array.isArray(marketplace.apps) ? marketplace.apps : [];
       const nextInstallations = Array.isArray(installed.installations) ? installed.installations : [];
       setApps(nextApps);
       setInstallations(nextInstallations);
+      setRedirectUri(providersPayload.redirectUri ?? marketplace.redirectUri ?? "");
 
+      const groupedAccounts: Record<string, AppAccountRecord[]> = {};
+      for (const acc of accountsPayload.accounts ?? []) {
+        (groupedAccounts[acc.appId] ??= []).push(acc);
+      }
+      setAccountsByApp(groupedAccounts);
+
+      const provMap: Record<string, AppOAuthProviderStatus> = {};
+      for (const p of providersPayload.providers ?? []) {
+        provMap[p.appId] = p;
+      }
+      setOauthProviders(provMap);
+
+      // Keep any previously linked Proxy Hub connections visible as optional fallback
       const connected = await Promise.all(
         nextInstallations
           .filter((item) => item.enabled)
@@ -160,8 +182,7 @@ export function AppsMarketplaceSection() {
             }
           }),
       );
-      setConnectionDetails(Object.fromEntries(connected));
-      setConnectionCounts(Object.fromEntries(connected.map(([appId, items]) => [appId, items.length])));
+      setLegacyConnectionsByApp(Object.fromEntries(connected));
     } catch {
       toast.error(isAr ? "تعذر تحميل سوق التطبيقات." : "Unable to load the apps marketplace.");
     } finally {
@@ -173,30 +194,201 @@ export function AppsMarketplaceSection() {
     void load();
   }, [load]);
 
+  // Support Cmd+K deep-link: /apps?toolkit=github
+  React.useEffect(() => {
+    if (typeof window === "undefined" || apps.length === 0) return;
+    const requested = new URLSearchParams(window.location.search).get("toolkit");
+    if (!requested) return;
+    const match = apps.find((a) => a.id === requested);
+    if (match) {
+      setDetailAppId(match.id);
+      setDetailInitialTab((match.actionsCount ?? 0) > 0 ? "tools" : "overview");
+    }
+  }, [apps]);
+
+  // Listen for exact same-origin OAuth popup completion messages
+  React.useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!popupRef.current || event.source !== popupRef.current) return;
+      const data = event.data as { type?: string; appId?: string; accountLabel?: string; error?: string } | undefined;
+      if (data?.type === "OAUTH_AUTH_SUCCESS") {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingOAuthAppId(null);
+        setConnectDialogApp(null);
+        toast.success(
+          isAr
+            ? `تم ربط ${data.accountLabel ?? data.appId ?? "الحساب"} بنجاح.`
+            : `Connected ${data.accountLabel ?? data.appId ?? "account"} successfully!`,
+        );
+        void load();
+      } else if (data?.type === "OAUTH_AUTH_ERROR") {
+        stopPolling();
+        popupRef.current = null;
+        setConnectingOAuthAppId(null);
+        toast.error(
+          data.error ?? (isAr ? "تعذرت الموافقة على الربط." : "Authorization failed."),
+        );
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+      stopPolling();
+    };
+  }, [isAr, load, stopPolling]);
+
+  const launchOAuthPopup = React.useCallback(
+    async (app: MarketplaceApp) => {
+      setConnectingOAuthAppId(app.id);
+      try {
+        const res = await authFetch(`/v1/apps/oauth/${encodeURIComponent(app.id)}/url`, {
+          credentials: "include",
+          cache: "no-store",
+        });
+        const data = (await res.json()) as {
+          url?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.url) {
+          setConnectingOAuthAppId(null);
+          if (data.error === "oauth-provider-not-configured") {
+            setConnectDialogApp(app);
+            return;
+          }
+          toast.error(data.error ?? (isAr ? "تعذر بدء الربط." : "Unable to start OAuth flow."));
+          return;
+        }
+
+        // Open provider authorization URL directly in a popup (never a container route)
+        const popup = window.open(data.url, "oauth_popup", "width=620,height=720");
+        if (!popup) {
+          setConnectingOAuthAppId(null);
+          toast.error(
+            isAr
+              ? "يرجى السماح بالنوافذ المنبثقة لهذا الموقع لإكمال الموافقة."
+              : "Please allow popups for this site to complete authorization.",
+          );
+          return;
+        }
+
+        popupRef.current = popup;
+        stopPolling();
+        pollTimerRef.current = window.setInterval(() => {
+          if (!popup.closed) return;
+          stopPolling();
+          popupRef.current = null;
+          setConnectingOAuthAppId(null);
+          // Re-fetch in case strict COOP severed window.opener
+          void load();
+        }, 500);
+      } catch {
+        setConnectingOAuthAppId(null);
+        toast.error(isAr ? "تعذر الاتصال بالخادم." : "Unable to reach the server.");
+      }
+    },
+    [isAr, load, stopPolling],
+  );
+
+  const handleConnectClick = (app: MarketplaceApp) => {
+    const providerStatus = oauthProviders[app.id];
+    if (app.oauthSupported && providerStatus?.configured) {
+      void launchOAuthPopup(app);
+      return;
+    }
+    setConnectDialogApp(app);
+  };
+
   const installedIds = React.useMemo(
     () => new Set(installations.filter((item) => item.enabled).map((item) => item.appId)),
     [installations],
   );
-  const categories = React.useMemo(
-    () => [...new Set(apps.map((app) => app.category).filter(Boolean))].sort(),
+
+  const connectedAppIds = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const [appId, list] of Object.entries(accountsByApp)) {
+      if (list.length > 0) set.add(appId);
+    }
+    for (const [appId, list] of Object.entries(legacyConnectionsByApp)) {
+      if (list.length > 0) set.add(appId);
+    }
+    return set;
+  }, [accountsByApp, legacyConnectionsByApp]);
+
+  const categoryCounts = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const app of apps) {
+      counts.set(app.category, (counts.get(app.category) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [apps]);
+
+  const totalActions = React.useMemo(
+    () => apps.reduce((sum, app) => sum + (app.actionsCount ?? 0), 0),
     [apps],
   );
+
+  const totalAccounts = React.useMemo(
+    () => Object.values(accountsByApp).reduce((sum, list) => sum + list.length, 0),
+    [accountsByApp],
+  );
+
+  const featuredApps = React.useMemo(
+    () => apps.filter((app) => app.featured).slice(0, 4),
+    [apps],
+  );
+
   const filteredApps = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return apps.filter((app) => {
-      const installed = installedIds.has(app.id);
+    const list = apps.filter((app) => {
+      const isConnected = connectedAppIds.has(app.id);
       const matchesStatus =
-        statusFilter === "all" || (statusFilter === "installed" ? installed : !installed);
+        statusFilter === "all" || (statusFilter === "connected" ? isConnected : !isConnected);
       const matchesCategory = categoryFilter === "all" || app.category === categoryFilter;
       const matchesQuery =
         !needle ||
-        [app.name, app.publisher, app.category, app.description, ...app.capabilities]
+        [
+          app.name,
+          app.id,
+          app.publisher,
+          app.category,
+          app.description,
+          ...app.capabilities,
+          ...(app.actionIds ?? []),
+        ]
           .join(" ")
           .toLowerCase()
           .includes(needle);
       return matchesStatus && matchesCategory && matchesQuery;
     });
-  }, [apps, categoryFilter, installedIds, query, statusFilter]);
+
+    return [...list].sort((a, b) => {
+      if (sortMode === "actions") {
+        return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
+      }
+      if (sortMode === "connected") {
+        const diff = Number(connectedAppIds.has(b.id)) - Number(connectedAppIds.has(a.id));
+        return diff !== 0 ? diff : a.name.localeCompare(b.name);
+      }
+      if (sortMode === "name") {
+        return a.name.localeCompare(b.name);
+      }
+      const featDiff = Number(b.featured) - Number(a.featured);
+      if (featDiff !== 0) return featDiff;
+      return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
+    });
+  }, [apps, categoryFilter, connectedAppIds, query, sortMode, statusFilter]);
+
+  const activeDetailApp = React.useMemo(
+    () => (detailAppId ? apps.find((item) => item.id === detailAppId) ?? null : null),
+    [apps, detailAppId],
+  );
+
+  const openToolkit = (app: MarketplaceApp, tab: ToolkitTab = "overview") => {
+    setDetailInitialTab(tab);
+    setDetailAppId(app.id);
+  };
 
   const toggleInstall = async (app: MarketplaceApp, currentlyInstalled: boolean) => {
     setBusyAppId(app.id);
@@ -210,8 +402,8 @@ export function AppsMarketplaceSection() {
       if (!response.ok) throw new Error("marketplace-action-failed");
       toast.success(
         currentlyInstalled
-          ? isAr ? "تمت إزالة التطبيق." : "App uninstalled."
-          : isAr ? "تم تثبيت التطبيق." : "App installed.",
+          ? isAr ? "تمت إزالة المجموعة." : "Toolkit uninstalled."
+          : isAr ? "تم تثبيت المجموعة." : "Toolkit installed.",
       );
       await load();
     } catch {
@@ -221,692 +413,601 @@ export function AppsMarketplaceSection() {
     }
   };
 
-  const testConnection = async (connection: LinkedConnection) => {
-    setTestingConnectionId(connection.id);
+  const testAccount = async (appId: string, account: AppAccountRecord) => {
+    setTestingId(account.id);
+    try {
+      const res = await authFetch(
+        `/v1/apps/${encodeURIComponent(appId)}/accounts/${encodeURIComponent(account.id)}/test`,
+        { method: "POST" },
+      );
+      const data = (await res.json()) as { ok?: boolean; message?: string };
+      if (data.ok) {
+        toast.success(`${account.accountLabel}: ${data.message ?? (isAr ? "متصل" : "Healthy")}`);
+      } else {
+        toast.error(`${account.accountLabel}: ${data.message ?? (isAr ? "فشل الفحص" : "Check failed")}`);
+      }
+      await load();
+    } catch {
+      toast.error(isAr ? "تعذر فحص الحساب." : "Unable to verify account.");
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const testLegacyConnection = async (connection: LinkedConnection) => {
+    setTestingId(connection.id);
     try {
       const response = await authFetch(`/v1/services/${encodeURIComponent(connection.id)}/test`, {
         method: "POST",
       });
       const result = (await response.json()) as { ok?: boolean; message?: string };
-      if (!response.ok) throw new Error(result.message ?? "connection-test-failed");
       if (result.ok) {
-        toast.success(
-          `${connection.name}: ${result.message ?? (isAr ? "الاتصال يعمل." : "Connection is healthy.")}`,
-        );
+        toast.success(`${connection.name}: ${result.message ?? (isAr ? "يعمل" : "Healthy")}`);
       } else {
-        toast.error(
-          `${connection.name}: ${result.message ?? (isAr ? "فشل اختبار الاتصال." : "Connection test failed.")}`,
-        );
+        toast.error(`${connection.name}: ${result.message ?? (isAr ? "فشل" : "Failed")}`);
       }
       await load();
     } catch {
       toast.error(isAr ? "تعذر اختبار الاتصال." : "Unable to test the connection.");
     } finally {
-      setTestingConnectionId(null);
+      setTestingId(null);
     }
   };
 
-  const confirmDeleteConnection = async () => {
-    if (!pendingDelete) return;
-    setDeletingConnection(true);
+  const confirmDelete = async () => {
+    setDeleting(true);
     try {
-      const response = await authFetch(
-        `/v1/services/${encodeURIComponent(pendingDelete.id)}`,
-        { method: "DELETE" },
-      );
-      if (!response.ok) throw new Error("connection-delete-failed");
-      toast.success(isAr ? "تمت إزالة الاتصال." : "Connection removed.");
-      setPendingDelete(null);
+      if (pendingDeleteAccount) {
+        const res = await authFetch(
+          `/v1/apps/${encodeURIComponent(pendingDeleteAccount.appId)}/accounts/${encodeURIComponent(pendingDeleteAccount.id)}`,
+          { method: "DELETE" },
+        );
+        if (!res.ok) throw new Error("delete-failed");
+        toast.success(isAr ? "تم فصل الحساب." : "Account disconnected.");
+        setPendingDeleteAccount(null);
+      } else if (pendingDeleteLegacy) {
+        const res = await authFetch(
+          `/v1/services/${encodeURIComponent(pendingDeleteLegacy.id)}`,
+          { method: "DELETE" },
+        );
+        if (!res.ok) throw new Error("delete-failed");
+        toast.success(isAr ? "تمت إزالة الاتصال." : "Connection removed.");
+        setPendingDeleteLegacy(null);
+      }
       await load();
     } catch {
-      toast.error(isAr ? "تعذر إزالة الاتصال." : "Unable to remove the connection.");
+      toast.error(isAr ? "تعذر إكمال الحذف." : "Unable to complete removal.");
     } finally {
-      setDeletingConnection(false);
+      setDeleting(false);
     }
   };
 
-  const openActionRunner = async (app: MarketplaceApp) => {
-    setRunnerApp(app);
-    setRunnerActions([]);
-    setSelectedActionId("");
-    setActionParams({});
-    setActionResult(null);
-    const linked = connectionDetails[app.id] ?? [];
-    setSelectedConnectionId(linked[0]?.id ?? "");
-    setRunnerLoading(true);
-    try {
-      const res = await authFetch(`/v1/apps/${encodeURIComponent(app.id)}/actions`, {
-        cache: "no-store",
-      });
-      if (!res.ok) throw new Error("actions-load-failed");
-      const data = (await res.json()) as { actions?: AppActionDefinition[] };
-      const list = Array.isArray(data.actions) ? data.actions : [];
-      setRunnerActions(list);
-      setSelectedActionId(list[0]?.id ?? "");
-    } catch {
-      toast.error(isAr ? "تعذر تحميل إجراءات التطبيق." : "Unable to load provider actions.");
-    } finally {
-      setRunnerLoading(false);
-    }
-  };
-
-  const activeAction = React.useMemo(
-    () => runnerActions.find((item) => item.id === selectedActionId) ?? null,
-    [runnerActions, selectedActionId],
-  );
-
-  const runSelectedAction = async () => {
-    if (!runnerApp || !activeAction) return;
-    if (!selectedConnectionId) {
-      toast.error(
-        isAr
-          ? "اختر اتصالاً مربوطاً بهذا التطبيق أولاً."
-          : "Select a linked connection for this app first.",
-      );
-      return;
-    }
-    setRunningAction(true);
-    setActionResult(null);
-    try {
-      const res = await authFetch(
-        `/v1/apps/${encodeURIComponent(runnerApp.id)}/actions/${encodeURIComponent(activeAction.id)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            connectionId: selectedConnectionId,
-            params: actionParams,
-          }),
-        },
-      );
-      const data = (await res.json()) as ActionRunResult & { error?: string };
-      if (!res.ok) {
-        setActionResult({
-          ok: false,
-          allowed: false,
-          reason: data.error ?? `HTTP ${res.status}`,
-          redactedCount: 0,
-        });
-        toast.error(data.error ?? (isAr ? "تعذر تنفيذ الإجراء." : "Action failed."));
-        return;
-      }
-      setActionResult(data);
-      if (data.ok) {
-        toast.success(
-          isAr
-            ? `اكتمل الإجراء (${data.executionMode ?? "direct"}).`
-            : `Action completed (${data.executionMode ?? "direct"}).`,
-        );
-      } else {
-        toast.error(data.reason || (isAr ? "فشل الإجراء." : "Action returned an error."));
-      }
-    } catch {
-      toast.error(isAr ? "تعذر الاتصال بالخادم." : "Unable to reach the server.");
-    } finally {
-      setRunningAction(false);
-    }
-  };
-
-  const installedCount = apps.filter((app) => installedIds.has(app.id)).length;
-  const runnerConnections = runnerApp ? connectionDetails[runnerApp.id] ?? [] : [];
+  const showFeaturedStrip =
+    !loading &&
+    !query.trim() &&
+    categoryFilter === "all" &&
+    statusFilter === "all" &&
+    featuredApps.length > 0;
 
   return (
-    <section className="space-y-4" dir={dir}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Check className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          <span>
-            {isAr ? "التطبيقات المثبتة" : "Installed apps"}:{" "}
-            <strong className="font-semibold text-foreground tabular-nums">
-              {installedCount} / {apps.length}
-            </strong>
-          </span>
+    <section className="space-y-6" dir={dir}>
+      {/* Flat Single-Elevation KPI Summary Strip */}
+      <div className="grid grid-cols-2 divide-y divide-border overflow-hidden rounded-xl border bg-card sm:grid-cols-4 sm:divide-y-0 sm:divide-x rtl:sm:divide-x-reverse">
+        <div className="px-4 py-3.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {isAr ? "مجموعات الأدوات" : "Toolkits"}
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {loading ? "—" : apps.length}
+          </p>
         </div>
-        <span className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
-          {isAr
-            ? `عرض ${filteredApps.length} من ${apps.length}`
-            : `Showing ${filteredApps.length} of ${apps.length}`}
-        </span>
+        <div className="px-4 py-3.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {isAr ? "تطبيقات متصلة" : "Connected Apps"}
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {loading ? "—" : connectedAppIds.size}
+          </p>
+        </div>
+        <div className="px-4 py-3.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {isAr ? "إجراءات جاهزة" : "Executable Tools"}
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {loading ? "—" : totalActions}
+          </p>
+        </div>
+        <div className="px-4 py-3.5">
+          <p className="text-[11px] font-medium text-muted-foreground">
+            {isAr ? "حسابات OAuth والرموز" : "Connected Accounts"}
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+            {loading ? "—" : totalAccounts}
+          </p>
+        </div>
       </div>
 
-      <div className="relative">
-        <Search className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-        <Input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={isAr ? "ابحث عن تطبيق أو قدرة..." : "Search apps or capabilities..."}
-          className="min-h-11 ps-9"
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={isAr ? "تصفية التطبيقات" : "Filter apps"}>
-        {([
-          ["all", isAr ? "الكل" : "All", apps.length],
-          ["installed", isAr ? "مثبّتة" : "Installed", installedCount],
-          ["available", isAr ? "غير مثبّتة" : "Available", apps.length - installedCount],
-        ] as const).map(([value, label, count]) => (
-          <Button
-            key={value}
-            type="button"
-            size="sm"
-            variant={statusFilter === value ? "default" : "outline"}
-            aria-pressed={statusFilter === value}
-            onClick={() => setStatusFilter(value)}
-            className="min-h-[38px]"
-          >
-            <span>{label}</span>
-            <span className="ms-1.5 font-mono text-xs opacity-80 tabular-nums">{count}</span>
-          </Button>
-        ))}
-      </div>
-
-      {categories.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={isAr ? "فئات التطبيقات" : "App categories"}>
-          <Button
-            type="button"
-            size="sm"
-            variant={categoryFilter === "all" ? "secondary" : "ghost"}
-            aria-pressed={categoryFilter === "all"}
-            onClick={() => setCategoryFilter("all")}
-          >
-            {isAr ? "كل الفئات" : "All categories"}
-          </Button>
-          {categories.map((category) => (
+      {/* Reconnect Alert Banner */}
+      {(() => {
+        const flatAccounts = Object.values(accountsByApp).flat();
+        const expiredAccounts = flatAccounts.filter(
+          (acc) => acc.needsReconnect || acc.status === "expired" || acc.status === "error",
+        );
+        if (expiredAccounts.length === 0) return null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2.5 text-foreground">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                {isAr
+                  ? `${expiredAccounts.length} حساب يحتاج إلى إعادة ربط أو تحديث رمز OAuth.`
+                  : `${expiredAccounts.length} connected account${expiredAccounts.length === 1 ? "" : "s"} need reconnection or token refresh.`}
+              </span>
+            </div>
             <Button
-              key={category}
               type="button"
               size="sm"
-              variant={categoryFilter === category ? "secondary" : "ghost"}
-              aria-pressed={categoryFilter === category}
-              onClick={() => setCategoryFilter(category)}
+              variant="outline"
+              onClick={() => setActiveView("accounts")}
+              className="h-8 text-xs"
             >
-              {category}
+              {isAr ? "إدارة الحسابات" : "Manage Accounts"}
             </Button>
-          ))}
+          </div>
+        );
+      })()}
+
+      {/* Section View Switcher */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-border pb-px">
+        {([
+          { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر", count: apps.length },
+          { id: "accounts", icon: KeyRound, en: "Accounts & Permissions", ar: "الحسابات والصلاحيات", count: totalAccounts },
+          { id: "triggers", icon: Webhook, en: "Webhook Triggers", ar: "محفزات Webhook" },
+          { id: "logs", icon: ScrollText, en: "Execution Logs", ar: "سجل التنفيذ" },
+        ] as const).map((item) => {
+          const Icon = item.icon;
+          const active = activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveView(item.id)}
+              className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? "border-primary text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Icon className="size-3.5" aria-hidden="true" />
+              <span>{isAr ? item.ar : item.en}</span>
+              {"count" in item && (
+                <span className="tabular-nums text-[11px] text-muted-foreground">
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeView === "accounts" && (
+        <AppAccountsManagerPanel
+          apps={apps}
+          accounts={Object.values(accountsByApp).flat()}
+          onRefreshData={load}
+          onReconnectApp={handleConnectClick}
+          onRequestDeleteAccount={(account) => setPendingDeleteAccount(account)}
+        />
+      )}
+
+      {activeView === "triggers" && (
+        <AppTriggersPanel
+          apps={apps}
+          onLogCreated={() => setLogRefreshSignal((n) => n + 1)}
+        />
+      )}
+
+      {activeView === "logs" && (
+        <AppExecutionLogsPanel refreshSignal={logRefreshSignal} />
+      )}
+
+      {activeView === "marketplace" && (
+      <>
+      {/* Featured Toolkits Highlight Row */}
+      {showFeaturedStrip && (
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Sparkles className="size-3.5 text-primary" aria-hidden="true" />
+            <span>{isAr ? "ربط سريع عبر OAuth والمنصات الرئيسية" : "Quick-connect featured toolkits"}</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {featuredApps.map((app) => {
+              const Icon = APP_ICONS[app.id] ?? Package;
+              const isConnected = connectedAppIds.has(app.id);
+              return (
+                <button
+                  key={app.id}
+                  type="button"
+                  onClick={() => openToolkit(app, (app.actionsCount ?? 0) > 0 ? "tools" : "overview")}
+                  className="group flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3.5 text-start transition-colors hover:border-foreground/25 hover:bg-muted/30"
+                >
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
+                    <Icon className="size-4 text-foreground" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {app.name}
+                      </span>
+                      {isConnected && (
+                        <Check
+                          className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="truncate text-[11px] text-muted-foreground tabular-nums">
+                      {app.oauthSupported ? "OAuth 2.0" : app.category} · {app.actionsCount ?? 0}{" "}
+                      {isAr ? "إجراءات" : "tools"}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
+      {/* Search, Status Filter, and Sort Bar */}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center">
+        <div className="relative min-w-0 flex-1">
+          <Search
+            className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={
+              isAr
+                ? "ابحث عن أداة أو إجراء أو قدرة..."
+                : "Search toolkits, actions, or capabilities..."
+            }
+            className="min-h-11 ps-9"
+          />
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-lg border bg-muted/30 p-0.5"
+            role="group"
+            aria-label={isAr ? "تصفية حسب الحالة" : "Filter by status"}
+          >
+            {([
+              ["all", isAr ? "الكل" : "All"],
+              ["connected", isAr ? "متصل" : "Connected"],
+              ["available", isAr ? "متاح" : "Available"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={statusFilter === value}
+                onClick={() => setStatusFilter(value)}
+                className={`min-h-9 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  statusFilter === value
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <Select value={sortMode} onValueChange={(value) => setSortMode(value as SortMode)}>
+            <SelectTrigger
+              aria-label={isAr ? "ترتيب الأدوات" : "Sort toolkits"}
+              className="min-h-10 w-[155px]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="featured">{isAr ? "المميزة أولاً" : "Featured"}</SelectItem>
+              <SelectItem value="actions">{isAr ? "الأكثر إجراءات" : "Most Tools"}</SelectItem>
+              <SelectItem value="connected">{isAr ? "المتصلة أولاً" : "Connected First"}</SelectItem>
+              <SelectItem value="name">{isAr ? "أبجدياً A–Z" : "Name A–Z"}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      {/* Scrollable Category Filter Strip */}
+      {categoryCounts.length > 0 && (
+        <div className="flex items-center justify-between gap-3">
+          <div
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-1"
+            role="group"
+            aria-label={isAr ? "فئات الأدوات" : "Toolkit categories"}
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={categoryFilter === "all" ? "secondary" : "ghost"}
+              aria-pressed={categoryFilter === "all"}
+              onClick={() => setCategoryFilter("all")}
+              className="min-h-9 shrink-0 whitespace-nowrap"
+            >
+              <span>{isAr ? "كل الفئات" : "All"}</span>
+              <span className="ms-1 font-mono text-[11px] opacity-75 tabular-nums">
+                {apps.length}
+              </span>
+            </Button>
+            {categoryCounts.map(([category, count]) => {
+              const labelObj = CATEGORY_LABELS[category];
+              const label = labelObj ? (isAr ? labelObj.ar : labelObj.en) : category;
+              return (
+                <Button
+                  key={category}
+                  type="button"
+                  size="sm"
+                  variant={categoryFilter === category ? "secondary" : "ghost"}
+                  aria-pressed={categoryFilter === category}
+                  onClick={() => setCategoryFilter(category)}
+                  className="min-h-9 shrink-0 whitespace-nowrap"
+                >
+                  <span>{label}</span>
+                  <span className="ms-1 font-mono text-[11px] opacity-75 tabular-nums">
+                    {count}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+          <span
+            className="hidden shrink-0 text-xs text-muted-foreground tabular-nums sm:inline"
+            aria-live="polite"
+          >
+            {isAr
+              ? `${filteredApps.length} من ${apps.length}`
+              : `${filteredApps.length} of ${apps.length}`}
+          </span>
+        </div>
+      )}
+
+      {/* Toolkit Grid */}
       {loading ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="h-56 animate-pulse rounded-xl border bg-muted/30" />
+            <div key={index} className="h-52 animate-pulse rounded-xl border bg-muted/30" />
           ))}
         </div>
       ) : filteredApps.length === 0 ? (
-        <div className="rounded-xl border border-dashed p-10 text-center text-sm text-muted-foreground">
-          {isAr ? "لا توجد تطبيقات مطابقة لبحثك." : "No apps match your search."}
+        <div className="space-y-3 rounded-xl border border-dashed p-10 text-center">
+          <p className="text-sm text-muted-foreground">
+            {isAr ? "لا توجد أدوات مطابقة لمعايير البحث." : "No toolkits match your current filters."}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setQuery("");
+              setStatusFilter("all");
+              setCategoryFilter("all");
+            }}
+          >
+            {isAr ? "إعادة ضبط التصفية" : "Reset Filters"}
+          </Button>
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filteredApps.map((app) => {
             const Icon = APP_ICONS[app.id] ?? Package;
-            const installed = installedIds.has(app.id);
+            const appAccounts = accountsByApp[app.id] ?? [];
+            const isConnected = appAccounts.length > 0;
+            const isOAuthBusy = connectingOAuthAppId === app.id;
             const actionsCount = app.actionsCount ?? 0;
             const protocolText = app.protocols.map((p) => p.toUpperCase()).join(" / ");
             const authText = app.authMethods.map(formatAuthMethod).join(" · ");
-            const linkedCount = connectionCounts[app.id] ?? 0;
 
             return (
-              <Card key={app.id} className="flex min-w-0 flex-col shadow-none">
-                <CardHeader className="space-y-3 pb-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-lg border bg-muted/40">
-                      <Icon className="size-5" aria-hidden="true" />
+              <article
+                key={app.id}
+                className="flex min-w-0 flex-col rounded-xl border bg-card p-5 transition-colors hover:border-foreground/20"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openToolkit(app, "overview")}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-start"
+                  >
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
+                      <Icon className="size-5 text-foreground" aria-hidden="true" />
                     </div>
-                    {installed && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                        <Check className="size-3.5" aria-hidden="true" />
-                        {isAr ? "مثبّت" : "Installed"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <CardTitle className="text-base">{app.name}</CardTitle>
-                    <p className="text-xs text-muted-foreground">
-                      <span dir="ltr" className="font-medium">{protocolText}</span> · {app.category}
-                      {actionsCount > 0 ? ` · ${actionsCount} ${isAr ? "إجراءات" : "actions"}` : ""}
-                    </p>
-                    <CardDescription
-                      dir="ltr"
-                      className="min-h-10 text-xs leading-5 rtl:text-right ltr:text-left"
-                    >
-                      {app.description}
-                    </CardDescription>
-                  </div>
-                </CardHeader>
-
-                <CardContent className="mt-auto space-y-3">
-                  <div className="space-y-1 border-t pt-3 text-xs text-muted-foreground">
-                    <div>
-                      {isAr ? "المصادقة:" : "Auth:"}{" "}
-                      <span dir="ltr" className="text-foreground">{authText}</span>
-                    </div>
-                    {app.plannedAuthMethods && app.plannedAuthMethods.length > 0 && (
-                      <div>
-                        {isAr ? "قريباً:" : "Planned:"}{" "}
-                        <span dir="ltr">
-                          {app.plannedAuthMethods.map(formatAuthMethod).join(" · ")}
+                    <div className="min-w-0 flex-1">
+                      <h3 className="truncate text-base font-semibold leading-snug text-foreground hover:underline">
+                        {app.name}
+                      </h3>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        <span dir="ltr" className="font-medium">
+                          {protocolText}
                         </span>
-                      </div>
-                    )}
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="shrink-0">{isAr ? "القدرات:" : "Capabilities:"}</span>
-                      <span dir="ltr" className="min-w-0 truncate font-mono text-[11px]">
-                        {app.capabilities.slice(0, 3).join(", ")}
-                        {app.capabilities.length > 3 ? ` +${app.capabilities.length - 3}` : ""}
-                      </span>
+                        <span> · </span>
+                        <span className="tabular-nums">
+                          {actionsCount > 0
+                            ? `${actionsCount} ${isAr ? "إجراءات" : "tools"}`
+                            : isAr ? "مخصص" : "Custom"}
+                        </span>
+                      </p>
                     </div>
-                  </div>
+                  </button>
 
-                  {installed && (
-                    <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
+                  {isConnected && (
+                    <span className="inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      <Check className="size-3.5" aria-hidden="true" />
+                      {isAr ? "متصل" : "Connected"}
+                    </span>
+                  )}
+                </div>
+
+                <p
+                  dir="ltr"
+                  className="mt-3 min-h-10 text-xs leading-5 text-muted-foreground rtl:text-right ltr:text-left"
+                >
+                  {app.description}
+                </p>
+
+                <div className="mt-auto space-y-3 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+                    <span dir="ltr" className="truncate">
+                      {authText}
+                    </span>
+                    {isConnected ? (
                       <button
                         type="button"
-                        className="flex min-h-8 w-full items-center justify-between gap-2 text-start text-xs font-medium"
-                        aria-expanded={expandedAppId === app.id}
-                        onClick={() =>
-                          setExpandedAppId((current) => (current === app.id ? null : app.id))
-                        }
+                        onClick={() => openToolkit(app, "accounts")}
+                        className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline tabular-nums"
                       >
-                        <span>
-                          {isAr
-                            ? `الاتصالات المربوطة (${linkedCount})`
-                            : `Linked connections (${linkedCount})`}
-                        </span>
-                        <span className="text-muted-foreground" aria-hidden="true">
-                          {expandedAppId === app.id ? "−" : "+"}
-                        </span>
+                        {appAccounts.length}{" "}
+                        {isAr ? "حساب" : appAccounts.length === 1 ? "account" : "accounts"}
                       </button>
-
-                      {expandedAppId === app.id && (
-                        <div className="space-y-2 border-t pt-2">
-                          {(connectionDetails[app.id] ?? []).length === 0 ? (
-                            <p className="text-xs text-muted-foreground">
-                              {isAr
-                                ? "لا توجد اتصالات بعد. أضف اتصالاً من مركز الخدمات."
-                                : "No connections yet. Add one from the Services Hub."}
-                            </p>
-                          ) : (
-                            (connectionDetails[app.id] ?? []).map((connection) => (
-                              <div
-                                key={connection.id}
-                                className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs"
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate font-medium">{connection.name}</p>
-                                  <p dir="ltr" className="truncate text-[11px] text-muted-foreground rtl:text-right ltr:text-left">
-                                    {connection.kind} · {connection.status}
-                                  </p>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={testingConnectionId === connection.id}
-                                    onClick={() => void testConnection(connection)}
-                                    className="h-8 px-2"
-                                  >
-                                    <Activity className="size-3.5" aria-hidden="true" />
-                                    <span className="sr-only sm:not-sr-only sm:ms-1">
-                                      {testingConnectionId === connection.id
-                                        ? isAr ? "فحص..." : "Testing"
-                                        : isAr ? "فحص" : "Test"}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 px-2"
-                                    onClick={() =>
-                                      router.push(
-                                        `/services?appId=${encodeURIComponent(app.id)}&edit=${encodeURIComponent(connection.id)}`,
-                                      )
-                                    }
-                                  >
-                                    {isAr ? "تعديل" : "Edit"}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-8 px-2 text-destructive hover:text-destructive"
-                                    aria-label={isAr ? `إزالة ${connection.name}` : `Remove ${connection.name}`}
-                                    onClick={() => setPendingDelete(connection)}
-                                  >
-                                    <Trash2 className="size-3.5" aria-hidden="true" />
-                                  </Button>
-                                </div>
-                              </div>
-                            ))
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="w-full"
-                            onClick={() =>
-                              router.push(`/services?appId=${encodeURIComponent(app.id)}`)
-                            }
-                          >
-                            {isAr ? "إضافة اتصال في مركز الخدمات" : "Add Connection in Proxy Hub"}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-2">
-                    {installed && actionsCount > 0 && (
-                      <Button
-                        type="button"
-                        className="flex-1 min-h-[40px]"
-                        onClick={() => void openActionRunner(app)}
-                      >
-                        <Play className="size-4" aria-hidden="true" />
-                        <span>{isAr ? "تشغيل الإجراءات" : "Run Actions"}</span>
-                      </Button>
+                    ) : (
+                      <span className="shrink-0">
+                        {app.oauthSupported && oauthProviders[app.id]?.configured
+                          ? isAr ? "OAuth جاهز" : "OAuth ready"
+                          : app.category}
+                      </span>
                     )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
                     <Button
                       type="button"
-                      className={installed && actionsCount > 0 ? "min-h-[40px]" : "w-full min-h-[40px]"}
-                      variant={installed ? "outline" : "default"}
-                      disabled={busyAppId === app.id}
-                      onClick={() => void toggleInstall(app, installed)}
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 flex-1"
+                      onClick={() => openToolkit(app, actionsCount > 0 ? "tools" : "overview")}
                     >
-                      {busyAppId === app.id ? (
-                        isAr ? "جارٍ التنفيذ..." : "Working..."
-                      ) : installed ? (
-                        <>
-                          <Unplug className="size-4" aria-hidden="true" />
-                          <span>{isAr ? "إزالة" : "Uninstall"}</span>
-                        </>
+                      <Wrench className="size-3.5" aria-hidden="true" />
+                      <span>
+                        {actionsCount > 0
+                          ? isAr ? "الأدوات" : "Tools"
+                          : isAr ? "التفاصيل" : "Details"}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isConnected ? "secondary" : "default"}
+                      className="min-h-10 shrink-0"
+                      disabled={isOAuthBusy}
+                      onClick={() => handleConnectClick(app)}
+                    >
+                      {app.oauthSupported ? (
+                        <ShieldCheck className="size-3.5" aria-hidden="true" />
                       ) : (
-                        <>
-                          <ArrowUpRight className="size-4" aria-hidden="true" />
-                          <span>{isAr ? "تثبيت التطبيق" : "Install App"}</span>
-                        </>
+                        <Plus className="size-3.5" aria-hidden="true" />
                       )}
+                      <span>
+                        {isOAuthBusy
+                          ? isAr ? "جارٍ..." : "Opening..."
+                          : isConnected
+                            ? isAr ? "إضافة حساب" : "Add Account"
+                            : isAr ? "ربط" : "Connect"}
+                      </span>
                     </Button>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
+              </article>
             );
           })}
         </div>
       )}
+      </>
+      )}
 
-      {/* Confirm Delete Connection Dialog */}
+      {/* Connect Dialog (OAuth Setup Guide or Direct Token Connect) */}
+      <AppConnectDialog
+        app={connectDialogApp}
+        oauthStatus={connectDialogApp ? oauthProviders[connectDialogApp.id] ?? null : null}
+        redirectUri={redirectUri}
+        onClose={() => setConnectDialogApp(null)}
+        onConnected={load}
+        onLaunchOAuth={launchOAuthPopup}
+        connectingOAuth={Boolean(connectDialogApp && connectingOAuthAppId === connectDialogApp.id)}
+      />
+
+      {/* Composio-Style 4-Tab Toolkit Detail Drawer */}
+      <AppDetailSheet
+        app={activeDetailApp}
+        initialTab={detailInitialTab}
+        installed={activeDetailApp ? installedIds.has(activeDetailApp.id) : false}
+        busy={activeDetailApp ? busyAppId === activeDetailApp.id : false}
+        accounts={activeDetailApp ? accountsByApp[activeDetailApp.id] ?? [] : []}
+        legacyConnections={
+          activeDetailApp ? legacyConnectionsByApp[activeDetailApp.id] ?? [] : []
+        }
+        testingId={testingId}
+        connectingOAuth={Boolean(activeDetailApp && connectingOAuthAppId === activeDetailApp.id)}
+        onClose={() => setDetailAppId(null)}
+        onConnectClick={handleConnectClick}
+        onToggleInstall={toggleInstall}
+        onTestAccount={testAccount}
+        onRequestDeleteAccount={(account) => setPendingDeleteAccount(account)}
+        onTestLegacyConnection={testLegacyConnection}
+        onRequestDeleteLegacyConnection={(connection) => setPendingDeleteLegacy(connection)}
+      />
+
+      {/* Confirm Disconnect / Remove Dialog */}
       <Dialog
-        open={Boolean(pendingDelete)}
+        open={Boolean(pendingDeleteAccount || pendingDeleteLegacy)}
         onOpenChange={(open) => {
-          if (!open && !deletingConnection) setPendingDelete(null);
+          if (!open && !deleting) {
+            setPendingDeleteAccount(null);
+            setPendingDeleteLegacy(null);
+          }
         }}
       >
         <DialogContent className="max-w-md" dir={dir}>
           <DialogHeader>
-            <DialogTitle>{isAr ? "إزالة اتصال الخدمة" : "Remove Service Connection"}</DialogTitle>
+            <DialogTitle>
+              {pendingDeleteAccount
+                ? isAr ? "فصل الحساب المتصل" : "Disconnect Account"
+                : isAr ? "إزالة اتصال الخدمة" : "Remove Service Connection"}
+            </DialogTitle>
             <DialogDescription>
-              {isAr
-                ? `هل تريد إزالة الاتصال "${pendingDelete?.name ?? ""}"؟ لا يمكن التراجع عن هذا الإجراء.`
-                : `Remove "${pendingDelete?.name ?? ""}"? This cannot be undone.`}
+              {pendingDeleteAccount
+                ? isAr
+                  ? `هل تريد فصل الحساب "${pendingDeleteAccount.accountLabel}"؟ يمكنك إعادة ربطه لاحقاً في أي وقت.`
+                  : `Disconnect "${pendingDeleteAccount.accountLabel}"? You can re-authorize it at any time.`
+                : isAr
+                  ? `هل تريد إزالة الاتصال "${pendingDeleteLegacy?.name ?? ""}"؟ لا يمكن التراجع عن هذا الإجراء.`
+                  : `Remove "${pendingDeleteLegacy?.name ?? ""}"? This cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
             <Button
               type="button"
               variant="outline"
-              disabled={deletingConnection}
-              onClick={() => setPendingDelete(null)}
+              disabled={deleting}
+              onClick={() => {
+                setPendingDeleteAccount(null);
+                setPendingDeleteLegacy(null);
+              }}
             >
               {isAr ? "إلغاء" : "Cancel"}
             </Button>
             <Button
               type="button"
               variant="destructive"
-              disabled={deletingConnection}
-              onClick={() => void confirmDeleteConnection()}
+              disabled={deleting}
+              onClick={() => void confirmDelete()}
             >
-              {deletingConnection ? (isAr ? "جارٍ الإزالة..." : "Removing...") : isAr ? "إزالة" : "Remove"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Provider Action Runner Dialog */}
-      <Dialog
-        open={Boolean(runnerApp)}
-        onOpenChange={(open) => {
-          if (!open && !runningAction) setRunnerApp(null);
-        }}
-      >
-        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto" dir={dir}>
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Play className="size-4 text-primary" aria-hidden="true" />
-              <span>
-                {runnerApp?.name} — {isAr ? "تشغيل إجراءات الموفر" : "Provider Action Runner"}
-              </span>
-            </DialogTitle>
-            <DialogDescription>
-              {isAr
-                ? "تنفذ الإجراءات عبر الاتصال المربوط مع حقن المفاتيح من الخزنة وتنقيح الأسرار تلقائياً."
-                : "Actions execute through the linked Proxy Hub connection with server-side credential injection and output redaction."}
-            </DialogDescription>
-          </DialogHeader>
-
-          {runnerLoading ? (
-            <div className="py-8 text-center text-sm text-muted-foreground">
-              {isAr ? "جارٍ تحميل الإجراءات..." : "Loading provider actions..."}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="runner-connection" className="text-xs">
-                    {isAr ? "الاتصال المرتبط" : "Linked Connection"}
-                  </Label>
-                  {runnerConnections.length === 0 ? (
-                    <div className="space-y-2 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-                      <p>
-                        {isAr
-                          ? `لا يوجد اتصال ${runnerApp?.name ?? ""} مربوط بعد.`
-                          : `No ${runnerApp?.name ?? ""} connection linked yet.`}
-                      </p>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          const appId = runnerApp?.id ?? "";
-                          setRunnerApp(null);
-                          router.push(`/services?appId=${encodeURIComponent(appId)}`);
-                        }}
-                      >
-                        {isAr ? "إضافة اتصال الآن" : "Add Connection"}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Select
-                      value={selectedConnectionId}
-                      onValueChange={(value) => setSelectedConnectionId(value)}
-                    >
-                      <SelectTrigger id="runner-connection" className="min-h-[40px]">
-                        <SelectValue placeholder={isAr ? "اختر اتصالاً" : "Select connection"} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {runnerConnections.map((conn) => (
-                          <SelectItem key={conn.id} value={conn.id}>
-                            {conn.name} ({conn.status})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="runner-action" className="text-xs">
-                    {isAr ? "الإجراء" : "Action"}
-                  </Label>
-                  <Select
-                    value={selectedActionId}
-                    onValueChange={(value) => {
-                      setSelectedActionId(value);
-                      setActionParams({});
-                      setActionResult(null);
-                    }}
-                  >
-                    <SelectTrigger id="runner-action" className="min-h-[40px]">
-                      <SelectValue placeholder={isAr ? "اختر إجراءً" : "Select action"} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {runnerActions.map((act) => (
-                        <SelectItem key={act.id} value={act.id}>
-                          {isAr ? act.labelAr : act.labelEn}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-
-              {activeAction && (
-                <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-muted-foreground">
-                      {isAr ? activeAction.descriptionAr : activeAction.descriptionEn}
-                    </p>
-                    <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
-                      {activeAction.method} {activeAction.defaultPath}
-                    </span>
-                  </div>
-
-                  {activeAction.params.length > 0 && (
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {activeAction.params.map((param) => (
-                        <div
-                          key={param.key}
-                          className={param.multiline ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}
-                        >
-                          <Label htmlFor={`param-${param.key}`} className="text-xs">
-                            {isAr ? param.labelAr : param.labelEn}
-                            {param.required ? " *" : ""}
-                          </Label>
-                          {param.multiline ? (
-                            <textarea
-                              id={`param-${param.key}`}
-                              value={actionParams[param.key] ?? ""}
-                              onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
-                                setActionParams((prev) => ({
-                                  ...prev,
-                                  [param.key]: e.target.value,
-                                }))
-                              }
-                              placeholder={param.placeholder}
-                              rows={3}
-                              className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                            />
-                          ) : (
-                            <Input
-                              id={`param-${param.key}`}
-                              dir="ltr"
-                              value={actionParams[param.key] ?? ""}
-                              onChange={(e) =>
-                                setActionParams((prev) => ({
-                                  ...prev,
-                                  [param.key]: e.target.value,
-                                }))
-                              }
-                              placeholder={param.placeholder}
-                              className="min-h-[40px]"
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {actionResult && (
-                <div className="space-y-2 rounded-lg border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={
-                          actionResult.ok
-                            ? "font-semibold text-emerald-700 dark:text-emerald-400"
-                            : "font-semibold text-destructive"
-                        }
-                      >
-                        {actionResult.ok
-                          ? isAr ? "نجح التنفيذ" : "Success"
-                          : isAr ? "تعذر التنفيذ" : "Failed"}
-                      </span>
-                      {actionResult.httpStatus !== undefined && (
-                        <span dir="ltr" className="font-mono text-muted-foreground tabular-nums">
-                          HTTP {actionResult.httpStatus}
-                        </span>
-                      )}
-                      {actionResult.executionMode && (
-                        <span dir="ltr" className="font-mono text-muted-foreground">
-                          {actionResult.executionMode}
-                        </span>
-                      )}
-                      {actionResult.redactedCount > 0 && (
-                        <span className="text-amber-700 dark:text-amber-400 tabular-nums">
-                          {actionResult.redactedCount} {isAr ? "أسرار منقّحة" : "redacted"}
-                        </span>
-                      )}
-                    </div>
-                    {actionResult.output && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(actionResult.output ?? "").catch(() => {});
-                          setCopiedOutput(true);
-                          setTimeout(() => setCopiedOutput(false), 1500);
-                        }}
-                      >
-                        {copiedOutput ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                        <span className="ms-1">{copiedOutput ? (isAr ? "نُسخ" : "Copied") : (isAr ? "نسخ" : "Copy")}</span>
-                      </Button>
-                    )}
-                  </div>
-                  <pre
-                    dir="ltr"
-                    className="max-h-72 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
-                  >
-                    {actionResult.output
-                      ? formatJsonIfPossible(actionResult.output)
-                      : actionResult.reason}
-                  </pre>
-                </div>
-              )}
-            </div>
-          )}
-
-          <DialogFooter className="gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={runningAction}
-              onClick={() => setRunnerApp(null)}
-            >
-              {isAr ? "إغلاق" : "Close"}
-            </Button>
-            <Button
-              type="button"
-              disabled={runningAction || !activeAction || !selectedConnectionId}
-              onClick={() => void runSelectedAction()}
-            >
-              <Play className="size-4" aria-hidden="true" />
-              <span>{runningAction ? (isAr ? "جارٍ التنفيذ..." : "Running...") : isAr ? "تنفيذ الآن" : "Execute Action"}</span>
+              {deleting
+                ? isAr ? "جارٍ التنفيذ..." : "Working..."
+                : pendingDeleteAccount
+                  ? isAr ? "فصل الحساب" : "Disconnect"
+                  : isAr ? "إزالة" : "Remove"}
             </Button>
           </DialogFooter>
         </DialogContent>

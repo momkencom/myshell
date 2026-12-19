@@ -12,6 +12,13 @@ import {
   resolvePublicOrigin,
 } from "./apps/api/src/agent-bundle.js";
 import { mountNestApi, MyShellStore } from "./apps/api/src/server.js";
+import {
+  consumeAppOAuthState,
+  OAUTH_CALLBACK_PATH,
+  OAUTH_STATE_COOKIE_NAME,
+  parseCookieHeader,
+  renderOAuthCallbackHtml,
+} from "./apps/api/src/services/app-oauth.js";
 import { createMcpHttpHandler, MCP_ENDPOINT } from "./apps/mcp/src/index.js";
 
 const HOST = "0.0.0.0";
@@ -38,6 +45,101 @@ async function bootstrap() {
   mcpApp.all("/", createMcpHttpHandler(store));
 
   const rootApp = express();
+  // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
+  rootApp.set("trust proxy", 1);
+
+  // Dynamic 3P OAuth 2.0 popup callback handler (both with and without trailing slash)
+  rootApp.get([OAUTH_CALLBACK_PATH, `${OAUTH_CALLBACK_PATH}/`], async (req, res) => {
+    const error = typeof req.query["error"] === "string" ? req.query["error"] : undefined;
+    const errorDesc =
+      typeof req.query["error_description"] === "string" ? req.query["error_description"] : undefined;
+    const code = typeof req.query["code"] === "string" ? req.query["code"] : undefined;
+    const state = typeof req.query["state"] === "string" ? req.query["state"] : undefined;
+    const cookieNonce = parseCookieHeader(req.headers.cookie, OAUTH_STATE_COOKIE_NAME);
+
+    res.clearCookie(OAUTH_STATE_COOKIE_NAME, {
+      httpOnly: true,
+      secure: true,
+      sameSite: "none",
+      path: OAUTH_CALLBACK_PATH,
+    });
+
+    if (error) {
+      res
+        .status(400)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, { error: errorDesc || error }));
+      return;
+    }
+
+    const pending = consumeAppOAuthState(state, cookieNonce);
+    if (!code || !pending) {
+      res
+        .status(400)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, { error: "Invalid or expired OAuth state. Please try connecting again." }));
+      return;
+    }
+
+    try {
+      const completed = await store.completeAppOAuthCallback({
+        userUid: pending.userUid,
+        appId: pending.appId,
+        code,
+        ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
+      });
+      if (!completed.ok) {
+        res
+          .status(400)
+          .type("html")
+          .send(renderOAuthCallbackHtml(false, { appId: pending.appId, error: completed.error }));
+        return;
+      }
+      res
+        .status(200)
+        .type("html")
+        .send(
+          renderOAuthCallbackHtml(true, {
+            appId: pending.appId,
+            accountLabel: completed.account.accountLabel,
+          }),
+        );
+    } catch (err) {
+      console.error("OAuth callback error:", err);
+      const message = err instanceof Error ? err.message : "OAuth token exchange failed";
+      // Never return 502/503/504 from /auth/callback (Nginx intercepts them with warmup.html)
+      res
+        .status(500)
+        .type("html")
+        .send(renderOAuthCallbackHtml(false, { appId: pending.appId, error: message }));
+    }
+  });
+
+  // Public HMAC-verified inbound webhook trigger endpoint
+  rootApp.post(
+    "/webhooks/apps/:triggerId",
+    express.raw({ type: "*/*", limit: "256kb" }),
+    async (req, res) => {
+      const triggerId = String(req.params["triggerId"] || "").trim();
+      if (!triggerId || !/^[a-zA-Z0-9_-]{4,64}$/.test(triggerId)) {
+        res.status(400).json({ error: "invalid-trigger-id" });
+        return;
+      }
+      const rawBody = Buffer.isBuffer(req.body)
+        ? req.body.toString("utf8")
+        : typeof req.body === "string"
+          ? req.body
+          : "";
+      try {
+        const result = await store.handleInboundAppWebhook(triggerId, rawBody, req.headers);
+        res.status(result.status).json(result.body);
+      } catch (err) {
+        console.error("Webhook handler error:", err);
+        res.status(500).json({ error: "webhook-processing-failed" });
+      }
+    },
+  );
+
   rootApp.use(async (req, res, nextFn) => {
     const pathname = req.url.split("?")[0] ?? "/";
     if (

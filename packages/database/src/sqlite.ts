@@ -1,7 +1,14 @@
 import crypto from "node:crypto";
 import { and, count, desc, eq, gt, like, lt, ne, or, sql } from "drizzle-orm";
 import type {
+  AppAccountAuthMethod,
+  AppAccountRecord,
+  AppAccountStatus,
+  AppExecutionLogRecord,
+  AppExecutionSource,
+  AppExecutionStatus,
   AppInstallationRecord,
+  AppWebhookTriggerRecord,
   ApprovalExecutionPayload,
   ApprovalRequestRecord,
   ApprovalStatus,
@@ -36,7 +43,10 @@ import type {
 } from "@myshell/contracts";
 import { db } from "./connection.js";
 import {
+  appAccounts,
+  appExecutionLogs,
   appInstallations,
+  appWebhookTriggers,
   approvalRequests,
   auditEvents,
   deviceCredentials,
@@ -1504,6 +1514,656 @@ export class MyShellSqliteRepository {
       return rows.length > 0;
     } catch (error) {
       throwDbError("uninstallApp failed", error);
+    }
+  }
+
+  // --- First-Party App Connected Accounts (OAuth 2.0 & Direct Token) ---
+
+  private mapAppAccountRow(row: typeof appAccounts.$inferSelect): AppAccountRecord {
+    const allowedRisks: OperationRisk[] = Array.isArray(row.allowedRisksJson)
+      ? (row.allowedRisksJson as OperationRisk[])
+      : ["read", "write"];
+    const requireApprovalFor: OperationRisk[] = Array.isArray(row.requireApprovalForJson)
+      ? (row.requireApprovalForJson as OperationRisk[])
+      : ["destructive", "privileged"];
+    const hasRefreshToken = Boolean(row.refreshTokenCiphertext);
+    const isExpiredByTime =
+      row.expiresAt !== null && new Date(row.expiresAt).getTime() <= Date.now();
+    const needsReconnect =
+      row.status === "expired" ||
+      row.status === "error" ||
+      (isExpiredByTime && !hasRefreshToken);
+
+    const rec: AppAccountRecord = {
+      id: row.id,
+      appId: row.appId,
+      authMethod: row.authMethod as AppAccountAuthMethod,
+      accountLabel: row.accountLabel,
+      endpointUrl: row.endpointUrl,
+      scopes: Array.isArray(row.scopesJson) ? row.scopesJson : [],
+      hasToken: Boolean(row.accessTokenCiphertext),
+      hasRefreshToken,
+      mcpEnabled: Boolean(row.mcpEnabled),
+      allowedRisks,
+      requireApprovalFor,
+      needsReconnect,
+      status: row.status as AppAccountStatus,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+    if (row.externalAccountId !== null) rec.externalAccountId = row.externalAccountId;
+    if (row.avatarUrl !== null) rec.avatarUrl = row.avatarUrl;
+    if (row.tokenMasked !== null) rec.tokenMasked = row.tokenMasked;
+    if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
+    if (row.lastRefreshedAt !== null) rec.lastRefreshedAt = row.lastRefreshedAt;
+    if (row.lastCheckedAt !== null) rec.lastCheckedAt = row.lastCheckedAt;
+    if (row.lastStatusMessage !== null) rec.lastStatusMessage = row.lastStatusMessage;
+    return rec;
+  }
+
+  async listAppAccounts(userUid: string, appId?: string): Promise<AppAccountRecord[]> {
+    try {
+      const conditions = [eq(appAccounts.userUid, userUid)];
+      if (appId) conditions.push(eq(appAccounts.appId, appId));
+      const rows = await db
+        .select()
+        .from(appAccounts)
+        .where(and(...conditions))
+        .orderBy(desc(appAccounts.updatedAt));
+      return rows.map((row) => this.mapAppAccountRow(row));
+    } catch (error) {
+      throwDbError("listAppAccounts failed", error);
+    }
+  }
+
+  async getAppAccount(userUid: string, id: string): Promise<AppAccountRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(appAccounts)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)))
+        .limit(1);
+      return rows[0] ? this.mapAppAccountRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getAppAccount failed", error);
+    }
+  }
+
+  async upsertOAuthAppAccount(
+    userUid: string,
+    input: {
+      appId: string;
+      externalAccountId: string;
+      accountLabel: string;
+      avatarUrl?: string;
+      endpointUrl: string;
+      scopes: string[];
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: string;
+    },
+  ): Promise<AppAccountRecord> {
+    try {
+      const now = new Date().toISOString();
+      const accessEnc = encryptSecretValue(input.accessToken);
+      const refreshEnc = input.refreshToken ? encryptSecretValue(input.refreshToken) : undefined;
+
+      const existingRows = await db
+        .select()
+        .from(appAccounts)
+        .where(
+          and(
+            eq(appAccounts.userUid, userUid),
+            eq(appAccounts.appId, input.appId),
+            eq(appAccounts.externalAccountId, input.externalAccountId),
+          ),
+        )
+        .limit(1);
+
+      const existing = existingRows[0];
+      if (existing) {
+        await db
+          .update(appAccounts)
+          .set({
+            accountLabel: input.accountLabel,
+            avatarUrl: input.avatarUrl ?? existing.avatarUrl,
+            endpointUrl: input.endpointUrl,
+            scopesJson: input.scopes,
+            accessTokenCiphertext: accessEnc.ciphertext,
+            accessTokenIv: accessEnc.iv,
+            accessTokenAuthTag: accessEnc.authTag,
+            ...(refreshEnc
+              ? {
+                  refreshTokenCiphertext: refreshEnc.ciphertext,
+                  refreshTokenIv: refreshEnc.iv,
+                  refreshTokenAuthTag: refreshEnc.authTag,
+                }
+              : {}),
+            tokenMasked: accessEnc.maskedHint,
+            expiresAt: input.expiresAt ?? null,
+            status: "healthy",
+            lastCheckedAt: now,
+            lastStatusMessage: "Authorized via OAuth 2.0",
+            updatedAt: now,
+          })
+          .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, existing.id)));
+        const updated = await this.getAppAccount(userUid, existing.id);
+        if (!updated) throw new Error("app-account-update-failed");
+        return updated;
+      }
+
+      const id = `appacc-${crypto.randomUUID().slice(0, 12)}`;
+      await db.insert(appAccounts).values({
+        id,
+        userUid,
+        appId: input.appId,
+        authMethod: "oauth2",
+        externalAccountId: input.externalAccountId,
+        accountLabel: input.accountLabel,
+        avatarUrl: input.avatarUrl ?? null,
+        endpointUrl: input.endpointUrl,
+        scopesJson: input.scopes,
+        accessTokenCiphertext: accessEnc.ciphertext,
+        accessTokenIv: accessEnc.iv,
+        accessTokenAuthTag: accessEnc.authTag,
+        refreshTokenCiphertext: refreshEnc?.ciphertext ?? null,
+        refreshTokenIv: refreshEnc?.iv ?? null,
+        refreshTokenAuthTag: refreshEnc?.authTag ?? null,
+        tokenMasked: accessEnc.maskedHint,
+        expiresAt: input.expiresAt ?? null,
+        lastRefreshedAt: now,
+        mcpEnabled: true,
+        allowedRisksJson: ["read", "write"],
+        requireApprovalForJson: ["destructive", "privileged"],
+        status: "healthy",
+        lastCheckedAt: now,
+        lastStatusMessage: "Authorized via OAuth 2.0",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const created = await this.getAppAccount(userUid, id);
+      if (!created) throw new Error("app-account-create-failed");
+      return created;
+    } catch (error) {
+      throwDbError("upsertOAuthAppAccount failed", error);
+    }
+  }
+
+  async createTokenAppAccount(
+    userUid: string,
+    input: {
+      appId: string;
+      accountLabel: string;
+      endpointUrl: string;
+      token: string;
+    },
+  ): Promise<AppAccountRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `appacc-${crypto.randomUUID().slice(0, 12)}`;
+      const trimmed = input.token.trim();
+      const enc = trimmed ? encryptSecretValue(trimmed) : undefined;
+      await db.insert(appAccounts).values({
+        id,
+        userUid,
+        appId: input.appId,
+        authMethod: "token",
+        externalAccountId: null,
+        accountLabel: input.accountLabel.trim(),
+        avatarUrl: null,
+        endpointUrl: input.endpointUrl.trim(),
+        scopesJson: [],
+        accessTokenCiphertext: enc?.ciphertext ?? null,
+        accessTokenIv: enc?.iv ?? null,
+        accessTokenAuthTag: enc?.authTag ?? null,
+        refreshTokenCiphertext: null,
+        refreshTokenIv: null,
+        refreshTokenAuthTag: null,
+        tokenMasked: enc?.maskedHint ?? null,
+        expiresAt: null,
+        lastRefreshedAt: null,
+        mcpEnabled: true,
+        allowedRisksJson: ["read", "write"],
+        requireApprovalForJson: ["destructive", "privileged"],
+        status: "unknown",
+        lastCheckedAt: null,
+        lastStatusMessage: "Connected with token",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const created = await this.getAppAccount(userUid, id);
+      if (!created) throw new Error("app-account-create-failed");
+      return created;
+    } catch (error) {
+      throwDbError("createTokenAppAccount failed", error);
+    }
+  }
+
+  async resolveAppAccountToken(userUid: string, id: string): Promise<string | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(appAccounts)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row?.accessTokenCiphertext || !row.accessTokenIv || !row.accessTokenAuthTag) {
+        return undefined;
+      }
+      return decryptSecretValue({
+        ciphertext: row.accessTokenCiphertext,
+        iv: row.accessTokenIv,
+        authTag: row.accessTokenAuthTag,
+      });
+    } catch (error) {
+      throwDbError("resolveAppAccountToken failed", error);
+    }
+  }
+
+  async updateAppAccountStatus(
+    userUid: string,
+    id: string,
+    status: AppAccountStatus,
+    message: string,
+  ): Promise<AppAccountRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      await db
+        .update(appAccounts)
+        .set({
+          status,
+          lastCheckedAt: now,
+          lastStatusMessage: message.slice(0, 240),
+          updatedAt: now,
+        })
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)));
+      return this.getAppAccount(userUid, id);
+    } catch (error) {
+      throwDbError("updateAppAccountStatus failed", error);
+    }
+  }
+
+  async deleteAppAccount(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(appAccounts)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)))
+        .returning({ id: appAccounts.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteAppAccount failed", error);
+    }
+  }
+
+  async resolveAppAccountSecrets(
+    userUid: string,
+    id: string,
+  ): Promise<{ accessToken?: string; refreshToken?: string; expiresAt?: string } | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(appAccounts)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return undefined;
+      const result: { accessToken?: string; refreshToken?: string; expiresAt?: string } = {};
+      if (row.accessTokenCiphertext && row.accessTokenIv && row.accessTokenAuthTag) {
+        result.accessToken = decryptSecretValue({
+          ciphertext: row.accessTokenCiphertext,
+          iv: row.accessTokenIv,
+          authTag: row.accessTokenAuthTag,
+        });
+      }
+      if (row.refreshTokenCiphertext && row.refreshTokenIv && row.refreshTokenAuthTag) {
+        result.refreshToken = decryptSecretValue({
+          ciphertext: row.refreshTokenCiphertext,
+          iv: row.refreshTokenIv,
+          authTag: row.refreshTokenAuthTag,
+        });
+      }
+      if (row.expiresAt !== null) result.expiresAt = row.expiresAt;
+      return result;
+    } catch (error) {
+      throwDbError("resolveAppAccountSecrets failed", error);
+    }
+  }
+
+  async updateAppAccountTokens(
+    userUid: string,
+    id: string,
+    input: {
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: string;
+      scopes?: string[];
+    },
+  ): Promise<AppAccountRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const accessEnc = encryptSecretValue(input.accessToken);
+      const refreshEnc = input.refreshToken ? encryptSecretValue(input.refreshToken) : undefined;
+      await db
+        .update(appAccounts)
+        .set({
+          accessTokenCiphertext: accessEnc.ciphertext,
+          accessTokenIv: accessEnc.iv,
+          accessTokenAuthTag: accessEnc.authTag,
+          ...(refreshEnc
+            ? {
+                refreshTokenCiphertext: refreshEnc.ciphertext,
+                refreshTokenIv: refreshEnc.iv,
+                refreshTokenAuthTag: refreshEnc.authTag,
+              }
+            : {}),
+          tokenMasked: accessEnc.maskedHint,
+          expiresAt: input.expiresAt ?? null,
+          ...(input.scopes ? { scopesJson: input.scopes } : {}),
+          lastRefreshedAt: now,
+          status: "healthy",
+          lastCheckedAt: now,
+          lastStatusMessage: "OAuth token refreshed automatically",
+          updatedAt: now,
+        })
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)));
+      return this.getAppAccount(userUid, id);
+    } catch (error) {
+      throwDbError("updateAppAccountTokens failed", error);
+    }
+  }
+
+  async updateAppAccountPermissions(
+    userUid: string,
+    id: string,
+    input: {
+      mcpEnabled?: boolean;
+      allowedRisks?: OperationRisk[];
+      requireApprovalFor?: OperationRisk[];
+    },
+  ): Promise<AppAccountRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const patch: Partial<typeof appAccounts.$inferInsert> = { updatedAt: now };
+      if (typeof input.mcpEnabled === "boolean") patch.mcpEnabled = input.mcpEnabled;
+      if (input.allowedRisks) patch.allowedRisksJson = input.allowedRisks;
+      if (input.requireApprovalFor) patch.requireApprovalForJson = input.requireApprovalFor;
+      await db
+        .update(appAccounts)
+        .set(patch)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)));
+      return this.getAppAccount(userUid, id);
+    } catch (error) {
+      throwDbError("updateAppAccountPermissions failed", error);
+    }
+  }
+
+  // --- App Webhook Triggers ---
+
+  private mapAppTriggerRow(row: typeof appWebhookTriggers.$inferSelect): AppWebhookTriggerRecord {
+    const rec: AppWebhookTriggerRecord = {
+      id: row.id,
+      appId: row.appId,
+      eventType: row.eventType,
+      name: row.name,
+      secretMasked: row.secretMasked,
+      enabled: Boolean(row.enabled),
+      triggerCount: row.triggerCount,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+    if (row.accountId !== null) rec.accountId = row.accountId;
+    if (row.targetActionId !== null) rec.targetActionId = row.targetActionId;
+    if (row.lastTriggeredAt !== null) rec.lastTriggeredAt = row.lastTriggeredAt;
+    return rec;
+  }
+
+  async listAppWebhookTriggers(
+    userUid: string,
+    appId?: string,
+  ): Promise<AppWebhookTriggerRecord[]> {
+    try {
+      const conditions = [eq(appWebhookTriggers.userUid, userUid)];
+      if (appId) conditions.push(eq(appWebhookTriggers.appId, appId));
+      const rows = await db
+        .select()
+        .from(appWebhookTriggers)
+        .where(and(...conditions))
+        .orderBy(desc(appWebhookTriggers.createdAt));
+      return rows.map((row) => this.mapAppTriggerRow(row));
+    } catch (error) {
+      throwDbError("listAppWebhookTriggers failed", error);
+    }
+  }
+
+  async getAppWebhookTrigger(
+    userUid: string,
+    triggerId: string,
+  ): Promise<AppWebhookTriggerRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(appWebhookTriggers)
+        .where(and(eq(appWebhookTriggers.userUid, userUid), eq(appWebhookTriggers.id, triggerId)))
+        .limit(1);
+      return rows[0] ? this.mapAppTriggerRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getAppWebhookTrigger failed", error);
+    }
+  }
+
+  async getAppWebhookTriggerForInbound(triggerId: string): Promise<{
+    trigger: AppWebhookTriggerRecord;
+    userUid: string;
+    signingSecret: string;
+  } | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(appWebhookTriggers)
+        .where(eq(appWebhookTriggers.id, triggerId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return undefined;
+      const signingSecret = decryptSecretValue({
+        ciphertext: row.signingSecretCiphertext,
+        iv: row.signingSecretIv,
+        authTag: row.signingSecretAuthTag,
+      });
+      return {
+        trigger: this.mapAppTriggerRow(row),
+        userUid: row.userUid,
+        signingSecret,
+      };
+    } catch (error) {
+      throwDbError("getAppWebhookTriggerForInbound failed", error);
+    }
+  }
+
+  async createAppWebhookTrigger(
+    userUid: string,
+    input: {
+      appId: string;
+      accountId?: string;
+      eventType: string;
+      name: string;
+      signingSecret: string;
+      targetActionId?: string;
+    },
+  ): Promise<AppWebhookTriggerRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `trig-${crypto.randomUUID().slice(0, 12)}`;
+      const enc = encryptSecretValue(input.signingSecret);
+      await db.insert(appWebhookTriggers).values({
+        id,
+        userUid,
+        appId: input.appId,
+        accountId: input.accountId ?? null,
+        eventType: input.eventType.trim(),
+        name: input.name.trim(),
+        signingSecretCiphertext: enc.ciphertext,
+        signingSecretIv: enc.iv,
+        signingSecretAuthTag: enc.authTag,
+        secretMasked: enc.maskedHint,
+        enabled: true,
+        targetActionId: input.targetActionId ?? null,
+        triggerCount: 0,
+        lastTriggeredAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const created = await this.getAppWebhookTrigger(userUid, id);
+      if (!created) throw new Error("app-trigger-create-failed");
+      return created;
+    } catch (error) {
+      throwDbError("createAppWebhookTrigger failed", error);
+    }
+  }
+
+  async updateAppWebhookTrigger(
+    userUid: string,
+    triggerId: string,
+    input: { enabled?: boolean; name?: string },
+  ): Promise<AppWebhookTriggerRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const patch: Partial<typeof appWebhookTriggers.$inferInsert> = { updatedAt: now };
+      if (typeof input.enabled === "boolean") patch.enabled = input.enabled;
+      if (typeof input.name === "string" && input.name.trim()) patch.name = input.name.trim();
+      await db
+        .update(appWebhookTriggers)
+        .set(patch)
+        .where(and(eq(appWebhookTriggers.userUid, userUid), eq(appWebhookTriggers.id, triggerId)));
+      return this.getAppWebhookTrigger(userUid, triggerId);
+    } catch (error) {
+      throwDbError("updateAppWebhookTrigger failed", error);
+    }
+  }
+
+  async recordAppWebhookTriggerFired(userUid: string, triggerId: string): Promise<void> {
+    try {
+      const now = new Date().toISOString();
+      await db
+        .update(appWebhookTriggers)
+        .set({
+          triggerCount: sql`${appWebhookTriggers.triggerCount} + 1`,
+          lastTriggeredAt: now,
+          updatedAt: now,
+        })
+        .where(and(eq(appWebhookTriggers.userUid, userUid), eq(appWebhookTriggers.id, triggerId)));
+    } catch (error) {
+      throwDbError("recordAppWebhookTriggerFired failed", error);
+    }
+  }
+
+  async deleteAppWebhookTrigger(userUid: string, triggerId: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(appWebhookTriggers)
+        .where(and(eq(appWebhookTriggers.userUid, userUid), eq(appWebhookTriggers.id, triggerId)))
+        .returning({ id: appWebhookTriggers.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteAppWebhookTrigger failed", error);
+    }
+  }
+
+  // --- App Execution Logs ---
+
+  private mapAppExecutionLogRow(row: typeof appExecutionLogs.$inferSelect): AppExecutionLogRecord {
+    const rec: AppExecutionLogRecord = {
+      id: row.id,
+      appId: row.appId,
+      actionId: row.actionId,
+      source: row.source as AppExecutionSource,
+      risk: row.risk as OperationRisk,
+      status: row.status as AppExecutionStatus,
+      durationMs: row.durationMs,
+      actor: row.actor,
+      paramsSummary: row.paramsSummary,
+      outputPreview: row.outputPreview,
+      redactedCount: row.redactedCount,
+      createdAt: row.createdAt,
+    };
+    if (row.accountId !== null) rec.accountId = row.accountId;
+    if (row.accountLabel !== null) rec.accountLabel = row.accountLabel;
+    if (row.httpStatus !== null) rec.httpStatus = row.httpStatus;
+    if (row.errorMessage !== null) rec.errorMessage = row.errorMessage;
+    return rec;
+  }
+
+  async appendAppExecutionLog(
+    userUid: string,
+    input: {
+      appId: string;
+      accountId?: string;
+      accountLabel?: string;
+      actionId: string;
+      source: AppExecutionSource;
+      risk: OperationRisk;
+      status: AppExecutionStatus;
+      httpStatus?: number;
+      durationMs: number;
+      actor: string;
+      paramsSummary: string;
+      outputPreview: string;
+      redactedCount: number;
+      errorMessage?: string;
+    },
+  ): Promise<AppExecutionLogRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `applog-${crypto.randomUUID().slice(0, 12)}`;
+      await db.insert(appExecutionLogs).values({
+        id,
+        userUid,
+        appId: input.appId,
+        accountId: input.accountId ?? null,
+        accountLabel: input.accountLabel ?? null,
+        actionId: input.actionId,
+        source: input.source,
+        risk: input.risk,
+        status: input.status,
+        httpStatus: input.httpStatus ?? null,
+        durationMs: Math.max(0, Math.round(input.durationMs)),
+        actor: input.actor.slice(0, 120),
+        paramsSummary: input.paramsSummary.slice(0, 400),
+        outputPreview: input.outputPreview.slice(0, 1200),
+        redactedCount: input.redactedCount,
+        errorMessage: input.errorMessage ? input.errorMessage.slice(0, 300) : null,
+        createdAt: now,
+      });
+      const rows = await db
+        .select()
+        .from(appExecutionLogs)
+        .where(and(eq(appExecutionLogs.userUid, userUid), eq(appExecutionLogs.id, id)))
+        .limit(1);
+      if (!rows[0]) throw new Error("app-log-create-failed");
+      return this.mapAppExecutionLogRow(rows[0]);
+    } catch (error) {
+      throwDbError("appendAppExecutionLog failed", error);
+    }
+  }
+
+  async listAppExecutionLogs(
+    userUid: string,
+    filters?: { appId?: string; source?: string; status?: string; limit?: number },
+  ): Promise<AppExecutionLogRecord[]> {
+    try {
+      const conditions = [eq(appExecutionLogs.userUid, userUid)];
+      if (filters?.appId) conditions.push(eq(appExecutionLogs.appId, filters.appId));
+      if (filters?.source) conditions.push(eq(appExecutionLogs.source, filters.source));
+      if (filters?.status) conditions.push(eq(appExecutionLogs.status, filters.status));
+      const limit = Math.min(200, Math.max(1, filters?.limit ?? 80));
+      const rows = await db
+        .select()
+        .from(appExecutionLogs)
+        .where(and(...conditions))
+        .orderBy(desc(appExecutionLogs.createdAt))
+        .limit(limit);
+      return rows.map((row) => this.mapAppExecutionLogRow(row));
+    } catch (error) {
+      throwDbError("listAppExecutionLogs failed", error);
     }
   }
 

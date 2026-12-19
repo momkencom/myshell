@@ -26,6 +26,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -67,6 +68,7 @@ import { SystemctlSection } from "./systemctl-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
+import { CommandPalette } from "./command-palette";
 export type NavTab =
   | "overview"
   | "devices"
@@ -164,6 +166,7 @@ export function MyShellDashboard() {
   const deviceDetailRequest = React.useRef(0);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [pairingOpen, setPairingOpen] = React.useState(false);
+  const [commandOpen, setCommandOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [avatarFailed, setAvatarFailed] = React.useState(false);
   const [authEmail, setAuthEmail] = React.useState("");
@@ -792,6 +795,14 @@ export function MyShellDashboard() {
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              aria-label={locale === "ar" ? "بحث سريع" : "Search commands"}
+              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+            >
+              <Search className="size-4" />
+            </button>
             <button              type="button"
               onClick={() => setAutoSync((prev) => !prev)}
               aria-label={t.autoSync.toggleSyncAria}
@@ -838,6 +849,19 @@ export function MyShellDashboard() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCommandOpen(true)}
+              className="min-h-[38px] gap-2 text-muted-foreground whitespace-nowrap shrink-0"
+            >
+              <Search className="size-3.5" aria-hidden="true" />
+              <span className="text-xs">{locale === "ar" ? "بحث سريع..." : "Search..."}</span>
+              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]" dir="ltr">
+                ⌘K
+              </kbd>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1086,6 +1110,13 @@ export function MyShellDashboard() {
         open={pairingOpen}
         onOpenChange={setPairingOpen}
         onUpdated={fetchOverview}
+      />
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        devices={overview?.devices ?? []}
+        isAdmin={Boolean(user?.isAdmin)}
+        onOpenPairing={() => setPairingOpen(true)}
       />
     </div>
   );
