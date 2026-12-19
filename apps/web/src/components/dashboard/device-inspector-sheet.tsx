@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import type { DeviceMode, DeviceRecord, OperationRisk } from "@myshell/contracts";
-import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Play, ShieldAlert, ShieldCheck, Trash2, Clock3, CalendarDays, Fingerprint, Radio, Server } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Play, ShieldAlert, ShieldCheck, Trash2, Clock3, CalendarDays, Fingerprint, Radio, Server, Users } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
