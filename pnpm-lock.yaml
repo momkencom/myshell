@@ -169,6 +169,21 @@ importers:
         specifier: ^2.0.8
         version: 2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
 
+  apps/admin_web:
+    dependencies:
+      '@myshell/contracts':
+        specifier: '*'
+        version: link:../../packages/contracts
+      '@myshell/security':
+        specifier: '*'
+        version: link:../../packages/security
+      next-themes:
+        specifier: ^0.4.6
+        version: 0.4.6(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      sonner:
+        specifier: ^2.0.8
+        version: 2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+
   packages/contracts: {}
 
   packages/database:
