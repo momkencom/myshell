@@ -172,6 +172,12 @@ importers:
         specifier: '*'
         version: link:../../packages/security
 
+  apps/mcp-toolkit:
+    dependencies:
+      '@myshell/security':
+        specifier: '*'
+        version: link:../../packages/security
+
   apps/web:
     dependencies:
       '@myshell/contracts':
