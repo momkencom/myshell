@@ -13,11 +13,13 @@ import {
   appInstallations,
   db,
   encryptSecretValue,
+  decryptSecretValue,
   marketplaceAppCatalog,
   marketplaceAppToolDefinitions,
   maskSecretValue,
 } from "@myshell/database";
 import {
+  buildAuthHeadersForService,
   readResponseTextLimited,
   validateServiceEndpointUrl,
 } from "../proxy-security.js";
@@ -688,6 +690,189 @@ export async function probeMarketplaceAppEndpoint(
       authType: row.authType,
       checkedAt,
     };
+  }
+}
+
+/**
+ * Performs an MCP Streamable HTTP initialize + tools/list handshake for a
+ * global Marketplace app. Only direct-http is supported here; private-network
+ * targets must use an explicitly implemented device relay, never cloud fetch.
+ */
+export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
+  ok: boolean;
+  message: string;
+  toolsCount: number;
+  discoveredAt: string | null;
+}> {
+  const row = db
+    .select()
+    .from(marketplaceAppCatalog)
+    .where(and(
+      eq(marketplaceAppCatalog.id, appId),
+      eq(marketplaceAppCatalog.visibility, "global"),
+      isNull(marketplaceAppCatalog.ownerUid),
+    ))
+    .limit(1)
+    .get();
+  if (!row) return { ok: false, message: "app-not-found", toolsCount: 0, discoveredAt: null };
+
+  const now = new Date().toISOString();
+  const fail = (message: string) => {
+    db.update(marketplaceAppCatalog)
+      .set({ mcpDiscoveryStatus: "error", mcpDiscoveryError: message.slice(0, 240), updatedAt: now })
+      .where(eq(marketplaceAppCatalog.id, row.id))
+      .run();
+    return { ok: false, message, toolsCount: 0, discoveredAt: null };
+  };
+
+  if (row.recommendedTransport !== "direct-http") {
+    return fail("mcp-device-tunnel-discovery-not-supported");
+  }
+  const checked = validateServiceEndpointUrl(row.baseUrl, "direct-http");
+  if (!checked.ok) return fail(checked.error);
+  if (row.authType === "oauth2" || row.authType === "github_app") {
+    return fail("mcp-oauth-credential-flow-not-configured");
+  }
+
+  let token: string | undefined;
+  if (row.mcpAuthTokenCiphertext && row.mcpAuthTokenIv && row.mcpAuthTokenAuthTag) {
+    try {
+      token = decryptSecretValue({
+        ciphertext: row.mcpAuthTokenCiphertext,
+        iv: row.mcpAuthTokenIv,
+        authTag: row.mcpAuthTokenAuthTag,
+      });
+    } catch {
+      return fail("mcp-credential-decryption-failed");
+    }
+  }
+  if (row.authType !== "none" && !token) return fail("mcp-auth-credential-required");
+
+  const authType = row.authType === "api_key" ? "api-key" : row.authType === "basic" ? "basic" : row.authType === "none" ? "none" : "bearer";
+  const headers = {
+    ...buildAuthHeadersForService(authType, token, row.authHeaderName ?? undefined),
+    Accept: "application/json, text/event-stream",
+    "Content-Type": "application/json",
+  };
+  const send = async (payload: Record<string, unknown>, sessionId?: string) => {
+    const requestHeaders = { ...headers, ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}) };
+    const result = await fetchDirectService(checked.url.toString(), {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000),
+      maxResponseBytes: 256 * 1024,
+    });
+    if (result.truncated) throw new Error("mcp-response-too-large");
+    if (result.response.status < 200 || result.response.status >= 300) {
+      await readResponseTextLimited(result.response, 2 * 1024).catch(() => {});
+      throw new Error(`mcp-http-${result.response.status}`);
+    }
+    const content = await readResponseTextLimited(result.response, 256 * 1024);
+    if (content.truncated) throw new Error("mcp-response-too-large");
+    const contentType = result.response.headers.get("content-type") ?? "";
+    let parsed: unknown;
+    if (contentType.includes("text/event-stream")) {
+      const data = content.text.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
+      for (const item of data) {
+        try {
+          const candidate = JSON.parse(item) as Record<string, unknown>;
+          if (candidate["jsonrpc"] === "2.0") { parsed = candidate; break; }
+        } catch { /* ignore SSE comments and non-JSON data frames */ }
+      }
+    } else if (content.text.trim()) {
+      try { parsed = JSON.parse(content.text); } catch { throw new Error("mcp-invalid-json-response"); }
+    }
+    return { parsed, sessionId: result.response.headers.get("mcp-session-id") ?? sessionId };
+  };
+
+  try {
+    const initialized = await send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "MyShell Marketplace", version: "1.0.0" },
+      },
+    });
+    const initResponse = initialized.parsed as Record<string, unknown> | undefined;
+    if (!initResponse || initResponse["id"] !== 1 || initResponse["error"]) {
+      return fail("mcp-initialize-failed");
+    }
+    const result = initResponse["result"] as Record<string, unknown> | undefined;
+    if (!result || typeof result !== "object" || typeof result["protocolVersion"] !== "string") {
+      return fail("mcp-initialize-invalid-result");
+    }
+    const sessionId = initialized.sessionId;
+    const notificationHeaders = { ...headers, ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}) };
+    const notification = await fetchDirectService(checked.url.toString(), {
+      method: "POST",
+      headers: notificationHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      signal: AbortSignal.timeout(8_000),
+      maxResponseBytes: 8 * 1024,
+    });
+    if (notification.response.status < 200 || notification.response.status >= 300) {
+      return fail(`mcp-initialized-notification-http-${notification.response.status}`);
+    }
+    const listed = await send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {},
+    }, sessionId);
+    const listResponse = listed.parsed as Record<string, unknown> | undefined;
+    const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
+    if (!listResponse || listResponse["id"] !== 2 || listResponse["error"] || !Array.isArray(listResult?.["tools"])) {
+      return fail("mcp-tools-list-failed");
+    }
+    const discovered = (listResult["tools"] as unknown[]).slice(0, 50).flatMap((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const tool = item as Record<string, unknown>;
+      const name = typeof tool["name"] === "string" ? tool["name"].trim() : "";
+      if (!name || name.length > 128 || /[\u0000-\u001f\u007f]/.test(name)) return [];
+      const inputSchema = tool["inputSchema"];
+      const schema = inputSchema && typeof inputSchema === "object" && !Array.isArray(inputSchema)
+        ? inputSchema as Record<string, unknown>
+        : { type: "object", properties: {} };
+      if (JSON.stringify(schema).length > 64 * 1024) return [];
+      const description = typeof tool["description"] === "string" ? tool["description"].slice(0, 2000) : name;
+      return [{ name, description, schema }];
+    });
+    if (discovered.length === 0 && (listResult["tools"] as unknown[]).length > 0) {
+      return fail("mcp-tools-list-invalid-tools");
+    }
+    const tx = db.transaction((trx) => {
+      trx.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, row.id)).run();
+      for (const tool of discovered) {
+        const actionKey = `${normalizeSlug(row.slug)}.${tool.name.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").slice(0, 48)}`;
+        trx.insert(marketplaceAppToolDefinitions).values({
+          id: `tool-${randomUUID().slice(0, 12)}`,
+          appId: row.id,
+          actionKey,
+          mcpToolName: tool.name,
+          name: tool.name.slice(0, 80),
+          description: tool.description,
+          method: "POST",
+          path: "/",
+          parametersSchemaJson: tool.schema,
+          riskLevel: "read",
+        }).run();
+      }
+      trx.update(marketplaceAppCatalog).set({
+        mcpDiscoveryStatus: "ready",
+        mcpDiscoveredAt: now,
+        mcpDiscoveryError: null,
+        capabilitiesJson: discovered.length ? discovered.slice(0, 20).map((tool) => tool.name) : ["tools.list", "tools.call"],
+        updatedAt: now,
+      }).where(eq(marketplaceAppCatalog.id, row.id)).run();
+    });
+    tx();
+    return { ok: true, message: `discovered-${discovered.length}-mcp-tools`, toolsCount: discovered.length, discoveredAt: now };
+  } catch (error) {
+    return fail(error instanceof Error ? error.message.slice(0, 240) : "mcp-discovery-failed");
   }
 }
 
