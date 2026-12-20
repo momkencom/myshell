@@ -2,26 +2,24 @@ import { describe, expect, it } from "vitest";
 import { getDevicePresets, resolveConsoleToolSpec } from "./device-console-tools.js";
 
 describe("device-console-tools", () => {
-  it("resolveConsoleToolSpec maps risk authoritatively and rejects unknown tools", () => {
-    expect(resolveConsoleToolSpec("files.read")).toEqual({
-      toolName: "files.read",
-      toolGroup: "files",
-      risk: "read",
-      createJob: false,
-    });
-    expect(resolveConsoleToolSpec("terminal.exec")?.risk).toBe("privileged");
-    expect(resolveConsoleToolSpec("process.terminate")?.risk).toBe("destructive");
-    expect(resolveConsoleToolSpec("files.write_patch")?.risk).toBe("write");
+  it("allows browser automation only and rejects host administration tools", () => {
+    expect(resolveConsoleToolSpec("browser.navigate")?.toolGroup).toBe("browser");
+    expect(resolveConsoleToolSpec("browser.click")?.risk).toBe("write");
+    for (const tool of [
+      "files.read", "files.write_patch", "processes.list", "process.terminate",
+      "terminal.exec", "docker.ps", "docker.action", "nginx.status",
+      "nginx.reload", "systemctl.status", "systemctl.action",
+      "env.sync_pull", "env.sync_push", "proxy.http_request",
+    ]) {
+      expect(resolveConsoleToolSpec(tool), tool).toBeNull();
+    }
     expect(resolveConsoleToolSpec("unknown.evil_tool")).toBeNull();
   });
 
-  it("getDevicePresets returns OS-appropriate presets", () => {
-    const linuxPresets = getDevicePresets("linux");
-    expect(linuxPresets.some((p) => p.toolName === "processes.snapshot")).toBe(true);
-    expect(linuxPresets.some((p) => p.command === "uname -a")).toBe(true);
-
-    const winPresets = getDevicePresets("windows");
-    expect(winPresets.some((p) => p.path === "C:/Users/Public/myshell-ro")).toBe(true);
-    expect(winPresets.some((p) => p.command === "whoami")).toBe(true);
+  it("returns only a browser connectivity preset", () => {
+    const presets = getDevicePresets("linux");
+    expect(presets).toHaveLength(1);
+    expect(presets[0]?.toolName).toBe("browser.navigate");
+    expect(presets[0]?.category).toBe("browser");
   });
 });
