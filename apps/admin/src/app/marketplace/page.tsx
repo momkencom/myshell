@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Wrench,
   X,
 } from "lucide-react";
 import { useAdmin } from "@/components/admin-providers";
@@ -459,8 +460,8 @@ export default function AdminMarketplacePage() {
           }
           description={
             ar
-              ? "اضبط بيانات التطبيق والمصادقة ثم أنشئ الأدوات مرئياً أو عبر OpenAPI."
-              : "Configure app metadata, authentication methods, and visual MCP tool definitions."
+              ? "اضبط بيانات خادم MCP والمصادقة ثم اكتشف الأدوات من الخادم."
+              : "Configure MCP server metadata and authentication. Discover tools from the connected server."
           }
           actions={
             <button
