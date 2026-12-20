@@ -1359,6 +1359,7 @@ export async function upsertAdminMarketplaceApp(input: {
   iconUrl?: string;
   tools?: Array<{
     actionKey?: string;
+    mcpToolName?: string;
     name: string;
     labelAr?: string;
     description: string;
@@ -1557,6 +1558,7 @@ export async function upsertAdminMarketplaceApp(input: {
         id: `tool-${randomUUID().slice(0, 10)}`,
         appId,
         actionKey: typeof tool.actionKey === "string" && tool.actionKey.trim() ? tool.actionKey.trim().slice(0, 96) : null,
+        mcpToolName: typeof tool.mcpToolName === "string" && tool.mcpToolName.trim() ? tool.mcpToolName.trim().slice(0, 128) : null,
         name: toolName,
         labelAr: typeof tool.labelAr === "string" && tool.labelAr.trim() ? tool.labelAr.trim().slice(0, 80) : toolName,
         description: typeof tool.description === "string" ? tool.description.trim().slice(0, 400) : toolName,
