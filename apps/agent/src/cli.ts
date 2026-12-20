@@ -3,9 +3,10 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import type { CorrelationEnvelope, DevicePolicyConfig, Platform } from "@myshell/contracts";
+import type { DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
-import { executeLocalOsOperation, type LocalAgentExecutionInput } from "./runtime.js";
+import { executeLocalOsOperation } from "./runtime.js";
+import { isValidExecuteEnvelope } from "./client.js";
 import { collectHostMetrics } from "./metrics.js";
 import { mergeDevicePolicies } from "@myshell/security";
 
@@ -351,9 +352,9 @@ async function main(): Promise<void> {
       try {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
-          envelope?: CorrelationEnvelope<LocalAgentExecutionInput>;
+          envelope?: unknown;
         };
-        if (msg.type !== "execute" || !msg.envelope) return;
+        if (msg.type !== "execute" || !isValidExecuteEnvelope(msg.envelope, credsRef.deviceId)) return;
 
         console.log(`[myshell-agent] Received task: ${msg.envelope.payload.toolName} (risk: ${msg.envelope.payload.risk})`);
 
