@@ -9,21 +9,13 @@ export interface AgentWireCommand {
   toolGroup: string;
   risk: OperationRisk;
   policy: DevicePolicyConfig;
-  command?: string;
-  path?: string;
-  content?: string;
-  oldText?: string;
-  newText?: string;
-  query?: string;
-  pattern?: string;
-  processId?: string;
   url?: string;
   selector?: string;
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
   approvalGranted?: boolean;
-  source?: "mcp" | "console" | "internal";
+  source?: "mcp" | "internal";
 }
 
 interface ExecuteEnvelope {
@@ -75,20 +67,12 @@ export function isValidExecuteEnvelope(
     !["read", "write", "destructive", "privileged"].includes(payload.risk as string) ||
     typeof payload.policy !== "object" ||
     payload.policy === null ||
-    !boundedString(payload.command, 16_384) ||
-    !boundedString(payload.path, 4_096) ||
-    !boundedString(payload.content, 64_000) ||
-    !boundedString(payload.oldText, 64_000) ||
-    !boundedString(payload.newText, 64_000) ||
-    !boundedString(payload.query, 4_096) ||
-    !boundedString(payload.pattern, 4_096) ||
-    !boundedString(payload.processId, 128) ||
     !boundedString(payload.url, 2_048) ||
     !boundedString(payload.selector, 2_048) ||
     !boundedString(payload.text, 16_384) ||
     !boundedString(payload.sessionId, 128) ||
     (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
-    (payload.source !== undefined && !["mcp", "console", "internal"].includes(payload.source))
+    (payload.source !== undefined && !["mcp", "internal"].includes(payload.source))
   ) return false;
 
   return true;
