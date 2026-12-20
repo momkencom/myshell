@@ -130,8 +130,15 @@ export function DeviceDetailSection({
   const [revoking, setRevoking] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [rotatingAgent, setRotatingAgent] = React.useState(false);
+  const [confirmingAgentRepair, setConfirmingAgentRepair] = React.useState(false);
   const [rotatedAgentToken, setRotatedAgentToken] = React.useState<string | null>(null);
   const [copiedAgentToken, setCopiedAgentToken] = React.useState(false);
+
+  React.useEffect(() => {
+    setRotatedAgentToken(null);
+    setCopiedAgentToken(false);
+    setConfirmingAgentRepair(false);
+  }, [device?.id]);
 
   const lastDeviceIdRef = React.useRef<string | null>(null);
   const lastPolicySigRef = React.useRef<string>("");
@@ -415,6 +422,11 @@ export function DeviceDetailSection({
 
   const handleRepairAgent = async () => {
     if (isRevoked) return;
+    if (!confirmingAgentRepair) {
+      setConfirmingAgentRepair(true);
+      return;
+    }
+    setConfirmingAgentRepair(false);
     setRotatingAgent(true);
     setRotatedAgentToken(null);
     setCopiedAgentToken(false);
@@ -565,8 +577,13 @@ export function DeviceDetailSection({
               className="min-h-[38px] whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`size-3.5 ${rotatingAgent ? "animate-spin" : ""}`} aria-hidden="true" />
-              <span>{ar ? "إعادة إقران Agent" : "Re-pair Agent"}</span>
+              <span>{confirmingAgentRepair ? (ar ? "تأكيد إعادة الإقران" : "Confirm re-pair") : (ar ? "إعادة إقران Agent" : "Re-pair Agent")}</span>
             </Button>
+            {confirmingAgentRepair && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingAgentRepair(false)} className="min-h-[38px]">
+                {ar ? "إلغاء" : "Cancel"}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
