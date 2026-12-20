@@ -81,7 +81,6 @@ import {
   sanitizeToolPrefix,
   type PolicyDecision,
 } from "@myshell/security";
-import { resolveConsoleToolSpec } from "../device-console-tools.js";
 import {
   buildAuthHeadersForService,
   filterAiReadableEnv,
@@ -958,81 +957,6 @@ export class MyShellStore {
     if (approvalRequestId !== undefined) response.approvalRequestId = approvalRequestId;
     if (jobId !== undefined) response.jobId = jobId;
     return response;
-  }
-
-  async executeDeviceConsoleAction(
-    userUid: string,
-    deviceId: string,
-    actor: string,
-    body: {
-      toolName: string;
-      command?: string;
-      path?: string;
-      content?: string;
-      oldText?: string;
-      newText?: string;
-      query?: string;
-      pattern?: string;
-      processId?: string;
-      url?: string;
-      selector?: string;
-      text?: string;
-      sessionId?: string;
-      fullPage?: boolean;
-      approvalGranted?: boolean;
-      createJob?: boolean;
-    },
-  ): Promise<{
-    error?: string;
-    executionMode?: "live-tunnel";
-    allowed?: boolean;
-    reason?: string;
-    output?: string;
-    imageBase64?: string;
-    imageMimeType?: string;
-    redactedCount?: number;
-    lifecycleState?: string;
-    approvalRequestId?: string;
-    jobId?: string;
-  }> {
-    const spec = resolveConsoleToolSpec(body.toolName);
-    if (!spec) {
-      return { error: "unsupported-console-tool" };
-    }
-    const device = await this.repo.getDevice(userUid, deviceId);
-    if (!device) {
-      return { error: "device-not-found" };
-    }
-    const liveTunnelConnected = this.relay.hasLiveAgent(deviceId);
-    const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
-      deviceId,
-      toolName: spec.toolName,
-      toolGroup: spec.toolGroup,
-      risk: spec.risk,
-      actor,
-      createJob: spec.createJob || Boolean(body.createJob),
-      source: "console",
-    };
-    if (body.command !== undefined && body.command.trim().length > 0) dispatchInput.command = body.command.trim();
-    if (body.path !== undefined && body.path.trim().length > 0) dispatchInput.path = body.path.trim();
-    if (body.content !== undefined) dispatchInput.content = body.content;
-    if (body.oldText !== undefined) dispatchInput.oldText = body.oldText;
-    if (body.newText !== undefined) dispatchInput.newText = body.newText;
-    if (body.query !== undefined && body.query.trim().length > 0) dispatchInput.query = body.query.trim();
-    if (body.pattern !== undefined && body.pattern.trim().length > 0) dispatchInput.pattern = body.pattern.trim();
-    if (body.processId !== undefined && body.processId.trim().length > 0) dispatchInput.processId = body.processId.trim();
-    if (body.url !== undefined && body.url.trim().length > 0) dispatchInput.url = body.url.trim();
-    if (body.selector !== undefined && body.selector.trim().length > 0) dispatchInput.selector = body.selector.trim();
-    if (body.text !== undefined) dispatchInput.text = body.text;
-    if (body.sessionId !== undefined && body.sessionId.trim().length > 0) dispatchInput.sessionId = body.sessionId.trim();
-    if (body.fullPage !== undefined) dispatchInput.fullPage = body.fullPage;
-    if (body.approvalGranted !== undefined) dispatchInput.approvalGranted = body.approvalGranted;
-
-    const result = await this.dispatchMcpToolCall(userUid, dispatchInput);
-    return {
-      ...result,
-      ...(liveTunnelConnected ? { executionMode: "live-tunnel" as const } : {}),
-    };
   }
 
   async flushQueuedJobsForDevice(deviceId: string): Promise<number> {
