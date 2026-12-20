@@ -422,12 +422,12 @@ export function AppTriggersPanel({ apps, onLogCreated }: TriggersPanelProps) {
         `/v1/apps/${encodeURIComponent(trigger.appId)}/triggers/${encodeURIComponent(trigger.id)}/simulate`,
         { method: "POST" },
       );
-      if (!res.ok) throw new Error("sim-failed");
-      toast.success(isAr ? "تم تسجيل حدث تجريبي في السجلات." : "Simulated webhook event logged.");
+      if (!res.ok) throw new Error("test-failed");
+      toast.success(isAr ? "تم إرسال اختبار يدوي للمحفز في السجلات." : "Manual webhook test event logged.");
       await loadTriggers();
       onLogCreated();
     } catch {
-      toast.error(isAr ? "تعذر المحاكاة." : "Unable to simulate trigger.");
+      toast.error(isAr ? "تعذر تشغيل اختبار المحفز." : "Unable to run webhook trigger test.");
     }
   };
 

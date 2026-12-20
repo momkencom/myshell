@@ -43,10 +43,15 @@ import type {
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import {
   buildUnifiedActionRequest,
+  deletePrivateCustomApp,
   getUnifiedAppActions,
   getUnifiedAppManifest,
   getUnifiedMarketplaceApps,
+  listPrivateCustomApps,
   mapDbAuthTypeToHeaderAuthType,
+  probeMarketplaceAppEndpoint,
+  upsertPrivateCustomApp,
+  type PrivateCustomAppRecord,
 } from "../services/dynamic-marketplace.js";
 import {
   consumeUserQuota,
@@ -76,7 +81,7 @@ import {
   sanitizeToolPrefix,
   type PolicyDecision,
 } from "@myshell/security";
-import { buildSandboxPreviewOutput, resolveConsoleToolSpec } from "../device-console-tools.js";
+import { resolveConsoleToolSpec } from "../device-console-tools.js";
 import {
   buildAuthHeadersForService,
   filterAiReadableEnv,
@@ -668,7 +673,6 @@ export class MyShellStore {
       sessionId?: string;
       fullPage?: boolean;
       approvalGranted?: boolean;
-      simulatedOutput?: string;
       createJob?: boolean;
       existingJobId?: string;
       source?: "mcp" | "console" | "internal";
@@ -798,42 +802,32 @@ export class MyShellStore {
       if (liveRes.result.imageBase64 !== undefined) exec.imageBase64 = liveRes.result.imageBase64;
       if (liveRes.result.imageMimeType !== undefined) exec.imageMimeType = liveRes.result.imageMimeType;
     } else {
-      const envelope = this.relay.createEnvelope(device.id, input);
-      const dispatchResult = await this.relay.dispatch(envelope, async (env) => {
-        const execReq: Parameters<typeof executeAgentOperation>[0] = {
-          platform: device.platform,
-          policy: device.policy,
-          risk: env.payload.risk,
-          toolName: env.payload.toolName,
-          source: env.payload.source ?? source,
-        };
-        if (env.payload.command !== undefined) execReq.command = env.payload.command;
-        if (env.payload.path !== undefined) execReq.path = env.payload.path;
-        if (env.payload.approvalGranted !== undefined) {
-          execReq.approvalGranted = env.payload.approvalGranted;
-        }
-        if (env.payload.simulatedOutput !== undefined) {
-          execReq.simulatedOutput = env.payload.simulatedOutput;
-        }
-        return executeAgentOperation(execReq);
-      });
-
-      const localExec = dispatchResult.result;
-      if (!localExec) {
-        return {
-          allowed: false,
-          reason: dispatchResult.error ?? "relay-dispatch-failed",
-          redactedCount: 0,
-          lifecycleState: dispatchResult.lifecycleState,
-        };
-      }
-      exec = {
-        allowed: localExec.allowed,
-        decisionReason: localExec.decision.reason,
-        redactedCount: localExec.redactedCount,
-        lifecycleState: localExec.allowed ? dispatchResult.lifecycleState : "rejected",
+      const execReq: Parameters<typeof executeAgentOperation>[0] = {
+        platform: device.platform,
+        policy: device.policy,
+        risk: input.risk,
+        toolName: input.toolName,
+        source,
       };
-      if (localExec.output !== undefined) exec.output = localExec.output;
+      if (input.command !== undefined) execReq.command = input.command;
+      if (input.path !== undefined) execReq.path = input.path;
+      if (input.approvalGranted !== undefined) {
+        execReq.approvalGranted = input.approvalGranted;
+      }
+      const policyCheck = executeAgentOperation(execReq);
+      exec = policyCheck.allowed
+        ? {
+            allowed: false,
+            decisionReason: "live-tunnel-required",
+            redactedCount: 0,
+            lifecycleState: "rejected",
+          }
+        : {
+            allowed: false,
+            decisionReason: policyCheck.decision.reason,
+            redactedCount: 0,
+            lifecycleState: "rejected",
+          };
     }
 
     const auditPayload: Omit<AuditEventRecord, "id" | "timestamp"> = {
@@ -990,7 +984,7 @@ export class MyShellStore {
     },
   ): Promise<{
     error?: string;
-    executionMode?: "live-tunnel" | "sandbox-preview";
+    executionMode?: "live-tunnel";
     allowed?: boolean;
     reason?: string;
     output?: string;
@@ -1018,7 +1012,6 @@ export class MyShellStore {
       actor,
       createJob: spec.createJob || Boolean(body.createJob),
       source: "console",
-      simulatedOutput: buildSandboxPreviewOutput(spec.toolName, body, device),
     };
     if (body.command !== undefined && body.command.trim().length > 0) dispatchInput.command = body.command.trim();
     if (body.path !== undefined && body.path.trim().length > 0) dispatchInput.path = body.path.trim();
@@ -1038,7 +1031,7 @@ export class MyShellStore {
     const result = await this.dispatchMcpToolCall(userUid, dispatchInput);
     return {
       ...result,
-      executionMode: liveTunnelConnected ? "live-tunnel" : "sandbox-preview",
+      ...(liveTunnelConnected ? { executionMode: "live-tunnel" as const } : {}),
     };
   }
 
@@ -1324,7 +1317,7 @@ export class MyShellStore {
       }
     } else {
       const device = await this.repo.getDevice(userUid, resolved.deviceId);
-      if (device && device.status === "offline") {
+      if (device && (device.status === "offline" || !this.relay.hasLiveAgent(device.id))) {
         if (resolved.jobId) {
           job = await this.repo.updateJobStatus(
             userUid,
@@ -1386,18 +1379,6 @@ export class MyShellStore {
         if (payload?.text !== undefined) dispatchInput.text = payload.text;
         if (payload?.sessionId !== undefined) dispatchInput.sessionId = payload.sessionId;
         if (payload?.fullPage !== undefined) dispatchInput.fullPage = payload.fullPage;
-        if (device) {
-          dispatchInput.simulatedOutput = buildSandboxPreviewOutput(
-            resolved.toolName,
-            {
-              ...(cmd ? { command: cmd } : {}),
-              ...(pathVal ? { path: pathVal } : {}),
-              ...(payload?.url ? { url: payload.url } : {}),
-              ...(payload?.processId ? { processId: payload.processId } : {}),
-            },
-            device,
-          );
-        }
 
         const execRes = await this.dispatchMcpToolCall(userUid, dispatchInput);
         const targetJobId = execRes.jobId ?? resolved.jobId;
@@ -1664,7 +1645,7 @@ export class MyShellStore {
   ): Promise<{
     ok: boolean;
     error?: string;
-    transportMode?: "live-tunnel" | "sandbox-preview";
+    transportMode?: "live-tunnel";
     pushedCount: number;
     pulledCount: number;
     conflicts: Array<{ key: string; cloudValue: string; deviceValue: string }>;
@@ -1683,8 +1664,30 @@ export class MyShellStore {
     }
 
     const isLive = this.relay.hasLiveAgent(deviceId);
+    if (!isLive) {
+      await this.appendAudit(userUid, {
+        deviceId: device.id,
+        deviceName: device.name,
+        toolGroup: "env",
+        action: `env.sync_${mode}`,
+        risk: mode === "pull" ? "read" : "write",
+        decision: "denied",
+        reason: "live-tunnel-required",
+        actor: "workspace-owner",
+        lifecycleState: "rejected",
+      });
+      return {
+        ok: false,
+        error: "live-tunnel-required",
+        pushedCount: 0,
+        pulledCount: 0,
+        conflicts: [],
+        variables: await this.repo.listEnvVariables(userUid),
+      };
+    }
+
     let deviceEntries: PullEnvEntry[] = [];
-    if (isLive && (mode === "pull" || mode === "two-way")) {
+    if (mode === "pull" || mode === "two-way") {
       const pullRes = await this.dispatchMcpToolCall(userUid, {
         deviceId,
         toolName: "env.sync_pull",
@@ -1749,27 +1752,18 @@ export class MyShellStore {
     }
 
     if (plan.toPush.length > 0) {
-      if (isLive) {
-        const pushRes = await this.dispatchMcpToolCall(userUid, {
-          deviceId,
-          toolName: "env.sync_push",
-          toolGroup: "env",
-          risk: "write",
-          actor: "env-two-way-sync",
-          content: JSON.stringify(plan.toPush.map((p) => ({ key: p.key, value: p.value }))),
-          approvalGranted: true,
-          createJob: true,
-          source: "internal",
-        });
-        if (pushRes.allowed) {
-          pushedCount = plan.toPush.length;
-          await this.repo.markEnvSynced(
-            userUid,
-            plan.toPush.map((p) => p.id),
-            now,
-          );
-        }
-      } else {
+      const pushRes = await this.dispatchMcpToolCall(userUid, {
+        deviceId,
+        toolName: "env.sync_push",
+        toolGroup: "env",
+        risk: "write",
+        actor: "env-two-way-sync",
+        content: JSON.stringify(plan.toPush.map((p) => ({ key: p.key, value: p.value }))),
+        approvalGranted: true,
+        createJob: true,
+        source: "internal",
+      });
+      if (pushRes.allowed) {
         pushedCount = plan.toPush.length;
         await this.repo.markEnvSynced(
           userUid,
@@ -1793,7 +1787,7 @@ export class MyShellStore {
 
     return {
       ok: true,
-      transportMode: isLive ? "live-tunnel" : "sandbox-preview",
+      transportMode: "live-tunnel",
       pushedCount,
       pulledCount,
       conflicts: plan.conflicts,
@@ -1815,7 +1809,7 @@ export class MyShellStore {
   }> {
     const installations = await this.repo.listAppInstallations(userUid);
     const apps = installations
-      .map((installation) => getUnifiedAppManifest(installation.appId))
+      .map((installation) => getUnifiedAppManifest(installation.appId, userUid))
       .filter((app): app is NonNullable<ReturnType<typeof getUnifiedAppManifest>> => Boolean(app));
     return { installations, apps };
   }
@@ -1835,7 +1829,7 @@ export class MyShellStore {
     installation?: AppInstallationRecord;
     error?: string;
   }> {
-    const manifest = getUnifiedAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return { error: "app-not-found" };
     const installation = await this.repo.installApp(userUid, appId);
     await this.appendAudit(userUid, {
@@ -1853,7 +1847,7 @@ export class MyShellStore {
   }
 
   async uninstallMarketplaceApp(userUid: string, appId: string): Promise<boolean> {
-    const manifest = getUnifiedAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return false;
     const deleted = await this.repo.uninstallApp(userUid, appId);
     if (deleted) {
@@ -1870,6 +1864,25 @@ export class MyShellStore {
       });
     }
     return deleted;
+  }
+
+  listPrivateApps(userUid: string): PrivateCustomAppRecord[] {
+    return listPrivateCustomApps(userUid);
+  }
+
+  upsertPrivateApp(
+    userUid: string,
+    input: Omit<Parameters<typeof upsertPrivateCustomApp>[0], "ownerUid">,
+  ): PrivateCustomAppRecord {
+    return upsertPrivateCustomApp({ ...input, ownerUid: userUid });
+  }
+
+  deletePrivateApp(userUid: string, appId: string): boolean {
+    return deletePrivateCustomApp(userUid, appId);
+  }
+
+  async probePrivateApp(userUid: string, appId: string) {
+    return probeMarketplaceAppEndpoint(appId, userUid);
   }
 
   // --- First-Party App Accounts (OAuth 2.0 & Direct Token) ---
@@ -1984,7 +1997,7 @@ export class MyShellStore {
     appId: string,
     input: { accountLabel: string; endpointUrl?: string; token: string },
   ): Promise<{ account?: AppAccountRecord; error?: string }> {
-    const manifest = getUnifiedAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return { error: "app-not-found" };
     const endpoint = (input.endpointUrl?.trim() || manifest.defaultBaseUrl || "").trim();
     if (!endpoint) return { error: "endpoint-url-required" };
@@ -2361,7 +2374,7 @@ export class MyShellStore {
       targetActionId?: string;
     },
   ): Promise<{ trigger?: AppWebhookTriggerRecord; signingSecret?: string; error?: string }> {
-    const manifest = getUnifiedAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return { error: "app-not-found" };
     const eventType = input.eventType.trim();
     if (!eventType || eventType.length > 100) return { error: "event-type-required" };
@@ -2433,9 +2446,9 @@ export class MyShellStore {
       status: "success",
       httpStatus: 200,
       durationMs: 4,
-      actor: "trigger-simulator",
-      paramsSummary: JSON.stringify({ eventType: trigger.eventType, triggerId: trigger.id, simulated: true }),
-      outputPreview: JSON.stringify({ ok: true, simulated: true, event: trigger.eventType }),
+      actor: "manual-webhook-test",
+      paramsSummary: JSON.stringify({ eventType: trigger.eventType, triggerId: trigger.id, manualTest: true }),
+      outputPreview: JSON.stringify({ ok: true, manualTest: true, event: trigger.eventType }),
       redactedCount: 0,
     });
     return { ok: true, log };
@@ -2500,8 +2513,8 @@ export class MyShellStore {
     return consumeUserQuota(userUid, amount);
   }
 
-  listAppActions(appId: string): AppActionDefinition[] {
-    return getUnifiedAppActions(appId);
+  listAppActions(appId: string, viewerUid?: string): AppActionDefinition[] {
+    return getUnifiedAppActions(appId, viewerUid);
   }
 
   private summarizeActionParams(params: Record<string, unknown> | undefined): string {
@@ -2537,7 +2550,7 @@ export class MyShellStore {
     reason: string;
     approvalId?: string;
     action?: AppActionDefinition;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
@@ -2547,11 +2560,11 @@ export class MyShellStore {
     const startedAt = Date.now();
     const source: AppExecutionSource = input.source ?? "ui";
     const paramsSummary = this.summarizeActionParams(input.params);
-    const manifest = getUnifiedAppManifest(appId);
+    const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) {
       return { ok: false, allowed: false, reason: "app-not-found", redactedCount: 0 };
     }
-    const built = buildUnifiedActionRequest(appId, actionId, input.params ?? {});
+    const built = buildUnifiedActionRequest(appId, actionId, input.params ?? {}, userUid);
     if (!built.ok) {
       return { ok: false, allowed: false, reason: built.error, redactedCount: 0 };
     }
@@ -2737,7 +2750,7 @@ export class MyShellStore {
         const authHeaderType = mapDbAuthTypeToHeaderAuthType(manifest.authType);
         const authHeaders =
           bearerToken && authHeaderType !== "none"
-            ? buildAuthHeadersForService(authHeaderType, bearerToken)
+            ? buildAuthHeadersForService(authHeaderType, bearerToken, manifest.authHeaderName)
             : {};
         const headers: Record<string, string> = {
           ...built.headers,
@@ -3050,20 +3063,6 @@ export class MyShellStore {
         allowedTools: conn.allowedTools,
       };
     }
-    if (invokeRes.executionMode === "sandbox-preview") {
-      await this.repo.updateServiceConnectionStatus(
-        userUid,
-        id,
-        "unreachable",
-        "device-agent-offline",
-      );
-      return {
-        ok: false,
-        message: "device-agent-offline",
-        tools: [],
-        allowedTools: conn.allowedTools,
-      };
-    }
     if (typeof invokeRes.httpStatus === "number" && invokeRes.httpStatus >= 400) {
       await this.repo.updateServiceConnectionStatus(
         userUid,
@@ -3171,7 +3170,7 @@ export class MyShellStore {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
@@ -3293,22 +3292,16 @@ export class MyShellStore {
         };
       }
 
-      // Standby sandbox response when device agent isn't connected on WS yet
-      const preview = JSON.stringify({
-        mode: "sandbox-preview",
-        service: conn.name,
-        kind: conn.kind,
-        targetUrl,
-        method,
-        note: "Configured for device-tunnel relay. Connect the paired device agent to forward real local traffic.",
-      }, null, 2);
-      await this.repo.updateServiceConnectionStatus(userUid, conn.id, "healthy", "Sandbox preview ready (agent standby)");
+      await this.repo.updateServiceConnectionStatus(
+        userUid,
+        conn.id,
+        "unreachable",
+        "live-tunnel-required",
+      );
       return {
-        allowed: true,
-        reason: "permitted",
-        executionMode: "sandbox-preview",
-        httpStatus: 200,
-        output: preview,
+        allowed: false,
+        reason: "live-tunnel-required",
+        executionMode: "device-tunnel",
         redactedCount: 0,
       };
     }
@@ -3652,7 +3645,7 @@ export class MyShellStore {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     isError?: boolean;

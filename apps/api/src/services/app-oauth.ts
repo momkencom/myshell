@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { AppOAuthProviderStatus, AppOAuthStrategy } from "@myshell/contracts";
 import {
   db,
@@ -206,7 +206,13 @@ function readCatalogOAuthRow(appId: string): typeof marketplaceAppCatalog.$infer
     return db
       .select()
       .from(marketplaceAppCatalog)
-      .where(eq(marketplaceAppCatalog.slug, appId))
+      .where(
+        and(
+          eq(marketplaceAppCatalog.slug, appId),
+          eq(marketplaceAppCatalog.visibility, "global"),
+          isNull(marketplaceAppCatalog.ownerUid),
+        ),
+      )
       .limit(1)
       .get();
   } catch {
@@ -426,7 +432,11 @@ function collectAllKnownOAuthAppIds(): string[] {
     for (const row of dbRows) {
       if (row.appId) ids.add(normalizeSlug(row.appId));
     }
-    const catalogRows = db.select().from(marketplaceAppCatalog).all();
+    const catalogRows = db
+      .select()
+      .from(marketplaceAppCatalog)
+      .where(and(eq(marketplaceAppCatalog.visibility, "global"), isNull(marketplaceAppCatalog.ownerUid)))
+      .all();
     for (const row of catalogRows) {
       if (row.authType === "oauth2" || row.authType === "github_app") {
         ids.add(normalizeSlug(row.slug));
@@ -501,7 +511,11 @@ export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
   let catalogRows: Array<typeof marketplaceAppCatalog.$inferSelect> = [];
   try {
     dbRows = db.select().from(platformOAuthConfigs).all();
-    catalogRows = db.select().from(marketplaceAppCatalog).all();
+    catalogRows = db
+      .select()
+      .from(marketplaceAppCatalog)
+      .where(and(eq(marketplaceAppCatalog.visibility, "global"), isNull(marketplaceAppCatalog.ownerUid)))
+      .all();
   } catch {
     dbRows = [];
     catalogRows = [];

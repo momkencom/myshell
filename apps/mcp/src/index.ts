@@ -53,7 +53,7 @@ export interface McpGatewayBackend {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     isError?: boolean;
@@ -96,13 +96,13 @@ export interface McpGatewayBackend {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
   }>;
   listAppAccounts(userUid: string, appId?: string): Promise<AppAccountRecord[]>;
-  listAppActions(appId: string): AppActionDefinition[];
+  listAppActions(appId: string, viewerUid?: string): AppActionDefinition[];
   runAppAction(
     userUid: string,
     appId: string,
@@ -121,7 +121,7 @@ export interface McpGatewayBackend {
     reason: string;
     approvalId?: string;
     action?: AppActionDefinition;
-    executionMode?: "device-tunnel" | "direct-http" | "sandbox-preview";
+    executionMode?: "device-tunnel" | "direct-http";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
@@ -186,7 +186,6 @@ export interface McpGatewayBackend {
       sessionId?: string;
       fullPage?: boolean;
       approvalGranted?: boolean;
-      simulatedOutput?: string;
       createJob?: boolean;
     },
   ): Promise<{
@@ -866,7 +865,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               ) {
                 continue;
               }
-              const actions = backend.listAppActions(acc.appId);
+              const actions = backend.listAppActions(acc.appId, userUid);
               for (const action of actions) {
                 if (!acc.allowedRisks.includes(action.risk)) continue;
                 if (gateway && riskRank(action.risk) > riskRank(gateway.maxRisk)) continue;
@@ -1533,7 +1532,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device filesystem was accessed]\n[dir] config\n[file] access.log\n[file] error.log",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -1580,7 +1578,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device file was read]\nSample file content for " + args.path + "\nAUTHORIZATION=Bearer preview-secret-123456",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -1629,7 +1626,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             path: args.path,
-            simulatedOutput: "[SIMULATED PREVIEW ONLY — no device search was performed]\n" + args.path + "/service.log:14\n" + args.path + "/worker.conf:4",
           };
           if (typeof args.pattern === "string") searchPayload.pattern = args.pattern;
           if (typeof args.query === "string") searchPayload.query = args.query;
@@ -1789,8 +1785,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             toolGroup: "processes",
             risk: "read",
             actor: verifiedToken.name,
-            simulatedOutput:
-              "PID 101 node myshell-agent (rss=42MB)\nPID 214 nginx worker (rss=18MB)",
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -1890,11 +1884,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             processId: args.processId,
-            simulatedOutput: JSON.stringify({
-              processId: args.processId,
-              status: "running",
-              output: "Listening on 127.0.0.1:8080",
-            }),
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -2167,12 +2156,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             url: args.url,
-            simulatedOutput: JSON.stringify({
-              sessionId: typeof args.sessionId === "string" ? args.sessionId : "default",
-              url: args.url,
-              status: 200,
-              mode: "sandbox-ready (connect live device agent for Playwright Chromium)",
-            }),
           };
           if (typeof args.sessionId === "string") payload.sessionId = args.sessionId;
           const result = await backend.dispatchMcpToolCall(userUid, payload);
@@ -2219,11 +2202,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             toolGroup: "browser",
             risk: "read",
             actor: verifiedToken.name,
-            simulatedOutput: JSON.stringify({
-              sessionId: typeof args.sessionId === "string" ? args.sessionId : "default",
-              url: typeof args.url === "string" ? args.url : "about:blank",
-              text: "Playwright DOM extract ready — connect device agent for live Chromium DOM",
-            }),
           };
           if (typeof args.url === "string") payload.url = args.url;
           if (typeof args.selector === "string") payload.selector = args.selector;
@@ -2272,11 +2250,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             toolGroup: "browser",
             risk: "read",
             actor: verifiedToken.name,
-            simulatedOutput: JSON.stringify({
-              sessionId: typeof args.sessionId === "string" ? args.sessionId : "default",
-              url: typeof args.url === "string" ? args.url : "about:blank",
-              note: "Connect live device agent for real Playwright PNG screenshot",
-            }),
           };
           if (typeof args.url === "string") payload.url = args.url;
           if (typeof args.path === "string") payload.path = args.path;
@@ -2575,7 +2548,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             });
             return;
           }
-          const actions = backend.listAppActions(args.appId);
+          const actions = backend.listAppActions(args.appId, userUid);
           res.status(200).json({
             jsonrpc: "2.0",
             id,
@@ -2665,7 +2638,7 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               continue;
             }
             const foundAction = backend
-              .listAppActions(acc.appId)
+              .listAppActions(acc.appId, userUid)
               .find((a) => `app_${a.id.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64) === toolName);
             if (foundAction) {
               if (gateway && riskRank(foundAction.risk) > riskRank(gateway.maxRisk)) {
@@ -2795,7 +2768,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             ...(typeof args.containerId === "string" ? { command: args.containerId } : {}),
-            simulatedOutput: `Docker ${args.action} preview on ${args.deviceId}`,
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -2847,7 +2819,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             toolGroup: "nginx",
             risk: "read",
             actor: verifiedToken.name,
-            simulatedOutput: `Nginx ${args.action} OK`,
           });
           res.status(200).json({
             jsonrpc: "2.0",
@@ -2894,9 +2865,6 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             risk: "read",
             actor: verifiedToken.name,
             ...(isUnit ? { command: String(args.unit) } : {}),
-            simulatedOutput: isUnit
-              ? `● ${String(args.unit)} - Active: active (running)`
-              : "nginx.service active running\ndocker.service active running",
           });
           res.status(200).json({
             jsonrpc: "2.0",

@@ -214,6 +214,8 @@ export function EnvSection({ devices, onUpdated }: EnvSectionProps) {
       });
       if (!res.ok) throw new Error("Failed");
       const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
         pushedCount: number;
         pulledCount: number;
         conflicts: Array<{ key: string }>;
@@ -221,6 +223,12 @@ export function EnvSection({ devices, onUpdated }: EnvSectionProps) {
         variables?: EnvVariableRecord[];
       };
       if (Array.isArray(data.variables)) setVariables(data.variables);
+      if (data.ok === false) {
+        const msg = (t.reasons as Record<string, string>)[data.error ?? "live-tunnel-required"] ?? data.error ?? t.empty.error;
+        setSyncSummary(msg);
+        toast.error(msg);
+        return;
+      }
       const summary =
         locale === "ar"
           ? `${data.transportMode ?? "synced"} · تم دفع ${data.pushedCount} · سحب ${data.pulledCount} · تعارضات ${data.conflicts.length}`

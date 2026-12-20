@@ -15,7 +15,6 @@ export interface AgentExecutionRequest {
   command?: string;
   path?: string;
   approvalGranted?: boolean;
-  simulatedOutput?: string;
   source?: "mcp" | "console" | "internal";
 }
 
@@ -68,9 +67,7 @@ export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutio
     }
   }
 
-  const rawOutput =
-    req.simulatedOutput ??
-    `[agent:${req.platform}] executed ${req.toolName} (${req.risk})${req.path ? ` path=${req.path}` : ""}${req.command ? ` cmd=${req.command}` : ""}`;
+  const rawOutput = `[agent:${req.platform}] policy-verified ${req.toolName} (${req.risk})${req.path ? ` path=${req.path}` : ""}${req.command ? ` cmd=${req.command}` : ""}`;
 
   const redacted = redactSensitiveOutput(rawOutput);
   return {

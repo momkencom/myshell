@@ -1,15 +1,21 @@
-import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import type {
   AppActionDefinition,
   AppActionParam,
   AppAuthMethod,
   AppManifestRecord,
+  AppProtocol,
   OperationRisk,
 } from "@myshell/contracts";
 import {
+  appAccounts,
+  appInstallations,
   db,
+  encryptSecretValue,
   marketplaceAppCatalog,
   marketplaceAppToolDefinitions,
+  maskSecretValue,
 } from "@myshell/database";
 import {
   readResponseTextLimited,
@@ -17,17 +23,19 @@ import {
 } from "../proxy-security.js";
 import { fetchDirectService } from "../proxy-transport.js";
 import {
+  APP_ACTIONS,
   buildProviderActionRequest,
-  getAppActions,
   type BuiltProviderActionRequest,
 } from "./app-actions.js";
-import { APP_MARKETPLACE } from "./apps-marketplace.catalog.js";
 import { getOAuthProviderConfig, getOAuthProviderCredentials } from "./app-oauth.js";
+import { ensureOfficialMarketplaceCatalogSeeded } from "./marketplace-seed.js";
 
 const VALID_RISKS = new Set<OperationRisk>(["read", "write", "destructive", "privileged"]);
 const VALID_METHODS = new Set<AppActionDefinition["method"]>(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+const VALID_AUTH_TYPES = new Set(["bearer_token", "oauth2", "github_app", "api_key", "basic", "none"]);
 
 export interface DynamicMarketplaceAppRecord extends AppManifestRecord {
+  catalogId?: string;
   isDynamic: boolean;
   isPublished: boolean;
   authType?: string;
@@ -47,6 +55,46 @@ export interface EndpointProbeResult {
   toolsCount: number;
   authType: string;
   checkedAt: string;
+}
+
+export interface PrivateCustomAppToolInput {
+  name: string;
+  labelAr?: string;
+  description: string;
+  descriptionAr?: string;
+  method: string;
+  path: string;
+  riskLevel: string;
+  parametersSchemaJson?: Record<string, unknown>;
+}
+
+export interface PrivateCustomAppRecord {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  docsUrl: string | null;
+  recommendedTransport: "direct-http" | "device-tunnel";
+  authType: string;
+  authHeaderName: string | null;
+  baseUrl: string;
+  iconUrl: string | null;
+  protocols: AppProtocol[];
+  createdAt: string;
+  updatedAt: string;
+  tools: Array<typeof marketplaceAppToolDefinitions.$inferSelect>;
+  account: {
+    id: string;
+    accountLabel: string;
+    endpointUrl: string;
+    hasToken: boolean;
+    tokenMasked: string | null;
+    mcpEnabled: boolean;
+    allowedRisks: OperationRisk[];
+    requireApprovalFor: OperationRisk[];
+    status: string;
+  } | null;
 }
 
 export function normalizeSlug(raw: string): string {
@@ -92,6 +140,28 @@ export function mapDbAuthTypeToHeaderAuthType(authType?: string): "bearer" | "ap
   }
 }
 
+function mapAuthTypeToStrategy(
+  authType: string,
+  oauthCredsStrategy?: "oauth2" | "github-app",
+): NonNullable<DynamicMarketplaceAppRecord["authStrategy"]> {
+  if (oauthCredsStrategy) return oauthCredsStrategy;
+  switch (authType) {
+    case "github_app":
+      return "github-app";
+    case "oauth2":
+      return "oauth2";
+    case "api_key":
+      return "api-key";
+    case "basic":
+      return "basic";
+    case "none":
+      return "none";
+    case "bearer_token":
+    default:
+      return "token";
+  }
+}
+
 function normalizeRisk(raw: string | undefined): OperationRisk {
   if (raw && VALID_RISKS.has(raw as OperationRisk)) {
     return raw as OperationRisk;
@@ -122,70 +192,171 @@ function extractParamsFromSchema(schema: Record<string, unknown> | null | undefi
     if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(key)) continue;
     const def = (rawDef && typeof rawDef === "object" ? rawDef : {}) as Record<string, unknown>;
     const desc = typeof def["description"] === "string" ? def["description"] : key;
-    const example = typeof def["example"] === "string" ? def["example"] : typeof def["default"] === "string" ? def["default"] : "";
+    const labelAr = typeof def["labelAr"] === "string" && def["labelAr"].trim() ? def["labelAr"].trim() : desc;
+    const example =
+      typeof def["example"] === "string"
+        ? def["example"]
+        : typeof def["default"] === "string"
+          ? def["default"]
+          : "";
     const typeLabel = typeof def["type"] === "string" ? def["type"] : "string";
     params.push({
       key,
-      labelEn: desc.length <= 48 ? desc : key,
-      labelAr: desc.length <= 48 ? desc : key,
+      labelEn: desc.length <= 64 ? desc : key,
+      labelAr: labelAr.length <= 64 ? labelAr : key,
       placeholder: example || (typeLabel === "object" ? "{}" : key),
       required: requiredSet.has(key),
-      multiline: typeLabel === "object" || typeLabel === "array",
+      multiline: Boolean(def["multiline"]) || typeLabel === "object" || typeLabel === "array",
     });
   }
   return params;
 }
 
-function readPublishedDbRows(): {
+function loadToolsMapForApps(appIds: string[]): Map<string, Array<typeof marketplaceAppToolDefinitions.$inferSelect>> {
+  const toolsByAppId = new Map<string, Array<typeof marketplaceAppToolDefinitions.$inferSelect>>();
+  if (appIds.length === 0) return toolsByAppId;
+  const idSet = new Set(appIds);
+  const tools = db.select().from(marketplaceAppToolDefinitions).all();
+  for (const tool of tools) {
+    if (!idSet.has(tool.appId)) continue;
+    const list = toolsByAppId.get(tool.appId) ?? [];
+    list.push(tool);
+    toolsByAppId.set(tool.appId, list);
+  }
+  return toolsByAppId;
+}
+
+function readGlobalPublishedDbRows(): {
   apps: Array<typeof marketplaceAppCatalog.$inferSelect>;
   toolsByAppId: Map<string, Array<typeof marketplaceAppToolDefinitions.$inferSelect>>;
 } {
+  ensureOfficialMarketplaceCatalogSeeded(false);
   try {
     const apps = db
       .select()
       .from(marketplaceAppCatalog)
-      .where(eq(marketplaceAppCatalog.isPublished, true))
+      .where(
+        and(
+          eq(marketplaceAppCatalog.visibility, "global"),
+          isNull(marketplaceAppCatalog.ownerUid),
+          eq(marketplaceAppCatalog.isPublished, true),
+        ),
+      )
       .all();
-    if (apps.length === 0) {
-      return { apps: [], toolsByAppId: new Map() };
-    }
-    const tools = db.select().from(marketplaceAppToolDefinitions).all();
-    const toolsByAppId = new Map<string, Array<typeof marketplaceAppToolDefinitions.$inferSelect>>();
-    for (const tool of tools) {
-      const list = toolsByAppId.get(tool.appId) ?? [];
-      list.push(tool);
-      toolsByAppId.set(tool.appId, list);
-    }
-    return { apps, toolsByAppId };
+    return {
+      apps,
+      toolsByAppId: loadToolsMapForApps(apps.map((a) => a.id)),
+    };
   } catch {
     return { apps: [], toolsByAppId: new Map() };
   }
+}
+
+function readPrivateUserDbRow(
+  ownerUid: string,
+  appIdOrSlug: string,
+): {
+  app?: typeof marketplaceAppCatalog.$inferSelect;
+  tools: Array<typeof marketplaceAppToolDefinitions.$inferSelect>;
+} {
+  const key = appIdOrSlug.trim();
+  const slugKey = normalizeSlug(key);
+  try {
+    const row = db
+      .select()
+      .from(marketplaceAppCatalog)
+      .where(
+        and(
+          eq(marketplaceAppCatalog.ownerUid, ownerUid),
+          eq(marketplaceAppCatalog.visibility, "private"),
+          or(eq(marketplaceAppCatalog.id, key), eq(marketplaceAppCatalog.slug, slugKey || key)),
+        ),
+      )
+      .limit(1)
+      .get();
+    if (!row) return { tools: [] };
+    const tools = db
+      .select()
+      .from(marketplaceAppToolDefinitions)
+      .where(eq(marketplaceAppToolDefinitions.appId, row.id))
+      .all();
+    return { app: row, tools };
+  } catch {
+    return { tools: [] };
+  }
+}
+
+function parseProtocols(raw: unknown): AppProtocol[] {
+  if (Array.isArray(raw)) {
+    const list = raw.filter((v): v is AppProtocol => v === "rest" || v === "mcp");
+    if (list.length > 0) return list;
+  }
+  return ["rest", "mcp"];
+}
+
+function parseAuthMethods(raw: unknown, authType: string): AppAuthMethod[] {
+  const allowed = new Set<AppAuthMethod>(["api-key", "bearer-token", "oauth2", "basic", "none"]);
+  if (Array.isArray(raw)) {
+    const list = raw.filter((v): v is AppAuthMethod => typeof v === "string" && allowed.has(v as AppAuthMethod));
+    if (list.length > 0) return list;
+  }
+  return mapDbAuthTypeToMethods(authType);
 }
 
 function dbRowToManifest(
   row: typeof marketplaceAppCatalog.$inferSelect,
   tools: Array<typeof marketplaceAppToolDefinitions.$inferSelect>,
 ): DynamicMarketplaceAppRecord {
-  const protocols: AppManifestRecord["protocols"] = ["rest", "mcp"];
+  const isPrivate = row.visibility === "private" || Boolean(row.ownerUid);
   const slug = normalizeSlug(row.slug) || row.id;
   const category = row.category.trim().toLowerCase().replace(/\s+/g, "-") || "developer-tools";
-  const authMethods = mapDbAuthTypeToMethods(row.authType);
+  const protocols = parseProtocols(row.protocolsJson);
+  const baseAuthMethods = parseAuthMethods(row.authMethodsJson, row.authType);
+  const capabilities =
+    Array.isArray(row.capabilitiesJson) && row.capabilitiesJson.length > 0
+      ? row.capabilitiesJson.filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
+      : tools.length > 0
+        ? tools.slice(0, 8).map((t) => t.name)
+        : ["http.request"];
+
+  const provider = isPrivate ? undefined : getOAuthProviderConfig(slug);
+  const creds = provider ? getOAuthProviderCredentials(provider) : null;
+  const isOfficialOAuth =
+    !isPrivate && (row.authType === "oauth2" || row.authType === "github_app" || Boolean(provider));
+  const authMethods =
+    isOfficialOAuth && !baseAuthMethods.includes("oauth2")
+      ? (["oauth2", ...baseAuthMethods] as AppAuthMethod[])
+      : baseAuthMethods;
+
   return {
+    catalogId: row.id,
     id: slug,
     name: row.name,
-    publisher: "Marketplace Admin",
+    publisher: row.publisher || (isPrivate ? "Private Custom App" : "MyShell"),
     category,
     description: row.description,
-    icon: row.iconUrl && /^https?:\/\//i.test(row.iconUrl) ? "globe" : "braces",
+    icon: row.iconUrl?.trim() || "braces",
     protocols,
     authMethods,
-    capabilities: tools.length > 0 ? tools.slice(0, 8).map((t) => t.name) : ["http.request"],
-    featured: true,
+    capabilities,
+    featured: Boolean(row.featured),
     defaultBaseUrl: row.baseUrl,
-    recommendedTransport: "direct-http",
+    ...(row.docsUrl ? { docsUrl: row.docsUrl } : {}),
+    recommendedTransport: row.recommendedTransport === "device-tunnel" ? "device-tunnel" : "direct-http",
+    ...(Array.isArray(row.plannedTriggersJson) && row.plannedTriggersJson.length > 0
+      ? { plannedTriggers: row.plannedTriggersJson }
+      : {}),
+    visibility: isPrivate ? "private" : "global",
+    isPrivate,
+    ownerUid: row.ownerUid ?? null,
+    ...(row.authHeaderName ? { authHeaderName: row.authHeaderName } : {}),
     isDynamic: true,
-    isPublished: row.isPublished,
+    isPublished: Boolean(row.isPublished),
     authType: row.authType,
+    isOfficialOAuth,
+    oauthReady: isOfficialOAuth ? Boolean(creds) : false,
+    authStrategy: mapAuthTypeToStrategy(row.authType, creds?.authStrategy),
+    toolsCount: tools.length,
   };
 }
 
@@ -193,19 +364,21 @@ function dbToolToActionDefinition(
   appSlug: string,
   tool: typeof marketplaceAppToolDefinitions.$inferSelect,
 ): AppActionDefinition {
-  const cleanName = tool.name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_.-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 48) || tool.id;
+  const cleanName =
+    tool.name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || tool.id;
+  const actionId = tool.actionKey?.trim() || `${appSlug}.${cleanName}`;
   return {
-    id: `${appSlug}.${cleanName}`,
+    id: actionId,
     appId: appSlug,
     labelEn: tool.name,
-    labelAr: tool.name,
+    labelAr: tool.labelAr?.trim() || tool.name,
     descriptionEn: tool.description || tool.name,
-    descriptionAr: tool.description || tool.name,
+    descriptionAr: tool.descriptionAr?.trim() || tool.description || tool.name,
     risk: normalizeRisk(tool.riskLevel),
     method: normalizeMethod(tool.method),
     defaultPath: tool.path || "/",
@@ -214,116 +387,65 @@ function dbToolToActionDefinition(
 }
 
 /**
- * Returns the unified Marketplace catalog: first-party hardcoded apps merged
- * with all published dynamic apps authored in Admin Marketplace.
+ * Returns the global published Marketplace catalog strictly from SQLite.
  */
 export function getUnifiedMarketplaceApps(): DynamicMarketplaceAppRecord[] {
-  const byId = new Map<string, DynamicMarketplaceAppRecord>();
-  for (const app of APP_MARKETPLACE) {
-    const provider = getOAuthProviderConfig(app.id);
-    const creds = provider ? getOAuthProviderCredentials(provider) : null;
-    const isOfficialOAuth = Boolean(provider);
-    const authMethods: AppAuthMethod[] = isOfficialOAuth
-      ? ["oauth2"]
-      : app.authMethods;
-    byId.set(app.id, {
-      ...app,
-      authMethods,
-      isDynamic: false,
-      isPublished: true,
-      isOfficialOAuth,
-      oauthReady: Boolean(creds),
-      ...(isOfficialOAuth
-        ? { authStrategy: creds?.authStrategy ?? provider?.authStrategy ?? "oauth2" }
-        : {
-            authStrategy: app.authMethods.includes("api-key")
-              ? "api-key"
-              : app.authMethods.includes("basic")
-                ? "basic"
-                : app.authMethods.includes("none")
-                  ? "none"
-                  : "token",
-          }),
-    });
-  }
-
-  const { apps, toolsByAppId } = readPublishedDbRows();
-  for (const row of apps) {
-    const tools = toolsByAppId.get(row.id) ?? [];
-    const manifest = dbRowToManifest(row, tools);
-    const provider = getOAuthProviderConfig(manifest.id);
-    const creds = provider ? getOAuthProviderCredentials(provider) : null;
-    const isOfficialOAuth =
-      row.authType === "oauth2" || row.authType === "github_app" || Boolean(provider);
-    const existing = byId.get(manifest.id);
-    if (existing) {
-      const mergedBaseUrl = manifest.defaultBaseUrl || existing.defaultBaseUrl;
-      byId.set(manifest.id, {
-        ...existing,
-        name: manifest.name || existing.name,
-        description: manifest.description || existing.description,
-        authMethods: isOfficialOAuth ? ["oauth2"] : manifest.authMethods,
-        ...(mergedBaseUrl ? { defaultBaseUrl: mergedBaseUrl } : {}),
-        capabilities:
-          tools.length > 0
-            ? [...new Set([...existing.capabilities, ...manifest.capabilities])]
-            : existing.capabilities,
-        isDynamic: true,
-        isPublished: true,
-        authType: row.authType,
-        isOfficialOAuth,
-        oauthReady: Boolean(creds),
-        ...(isOfficialOAuth
-          ? { authStrategy: creds?.authStrategy ?? (row.authType === "github_app" ? "github-app" : "oauth2") }
-          : {}),
-      });
-    } else {
-      byId.set(manifest.id, {
-        ...manifest,
-        isOfficialOAuth,
-        oauthReady: Boolean(creds),
-        ...(isOfficialOAuth
-          ? { authStrategy: creds?.authStrategy ?? (row.authType === "github_app" ? "github-app" : "oauth2") }
-          : {}),
-      });
-    }
-  }
-
-  return [...byId.values()];
-}
-
-export function getUnifiedAppManifest(appIdOrSlug: string): DynamicMarketplaceAppRecord | undefined {
-  const key = appIdOrSlug.trim().toLowerCase();
-  return getUnifiedMarketplaceApps().find((app) => app.id.toLowerCase() === key);
+  const { apps, toolsByAppId } = readGlobalPublishedDbRows();
+  return apps
+    .map((row) => dbRowToManifest(row, toolsByAppId.get(row.id) ?? []))
+    .sort((a, b) => Number(b.featured) - Number(a.featured) || a.name.localeCompare(b.name));
 }
 
 /**
- * Returns unified actions for an app (built-in actions + any published DB tool definitions).
+ * Resolves a published global app manifest OR (when viewerUid is supplied)
+ * an owner-scoped private custom app manifest.
  */
-export function getUnifiedAppActions(appId: string): AppActionDefinition[] {
-  const key = appId.trim().toLowerCase();
-  const builtIn = getAppActions(key);
-  const byActionId = new Map<string, AppActionDefinition>();
-  for (const action of builtIn) {
-    byActionId.set(action.id, action);
+export function getUnifiedAppManifest(
+  appIdOrSlug: string,
+  viewerUid?: string,
+): DynamicMarketplaceAppRecord | undefined {
+  const key = appIdOrSlug.trim().toLowerCase();
+  if (!key) return undefined;
+  const globalMatch = getUnifiedMarketplaceApps().find(
+    (app) => app.id.toLowerCase() === key || app.catalogId?.toLowerCase() === key,
+  );
+  if (globalMatch) return globalMatch;
+
+  if (viewerUid) {
+    const priv = readPrivateUserDbRow(viewerUid, appIdOrSlug);
+    if (priv.app) {
+      return dbRowToManifest(priv.app, priv.tools);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns database-defined actions for a published global app or an owner's private custom app.
+ */
+export function getUnifiedAppActions(appIdOrSlug: string, viewerUid?: string): AppActionDefinition[] {
+  const key = appIdOrSlug.trim().toLowerCase();
+  if (!key) return [];
+
+  const { apps, toolsByAppId } = readGlobalPublishedDbRows();
+  const matchedGlobal = apps.find(
+    (row) => normalizeSlug(row.slug) === key || row.id.toLowerCase() === key,
+  );
+  if (matchedGlobal) {
+    const slug = normalizeSlug(matchedGlobal.slug) || matchedGlobal.id;
+    const tools = toolsByAppId.get(matchedGlobal.id) ?? [];
+    return tools.map((tool) => dbToolToActionDefinition(slug, tool));
   }
 
-  const { apps, toolsByAppId } = readPublishedDbRows();
-  const matchedDbApp = apps.find(
-    (row) => normalizeSlug(row.slug) === key || row.id === appId,
-  );
-  if (matchedDbApp) {
-    const slug = normalizeSlug(matchedDbApp.slug) || matchedDbApp.id;
-    const tools = toolsByAppId.get(matchedDbApp.id) ?? [];
-    for (const tool of tools) {
-      const def = dbToolToActionDefinition(slug, tool);
-      if (!byActionId.has(def.id)) {
-        byActionId.set(def.id, def);
-      }
+  if (viewerUid) {
+    const priv = readPrivateUserDbRow(viewerUid, appIdOrSlug);
+    if (priv.app) {
+      const slug = normalizeSlug(priv.app.slug) || priv.app.id;
+      return priv.tools.map((tool) => dbToolToActionDefinition(slug, tool));
     }
   }
 
-  return [...byActionId.values()];
+  return [];
 }
 
 function validateSafePathValue(raw: string): string | null {
@@ -336,26 +458,39 @@ function validateSafePathValue(raw: string): string | null {
 }
 
 /**
- * Builds a validated HTTP request for either a built-in action or a dynamic
- * DB-defined marketplace tool.
+ * Builds a validated HTTP request strictly from DB-backed app actions.
+ * Preserves specialized vendor request shaping (e.g. Linear GraphQL, MCP JSON-RPC,
+ * GitHub/Notion headers) when a seeded tool keeps its original actionKey/method/path.
  */
 export function buildUnifiedActionRequest(
   appId: string,
   actionId: string,
   rawParams: Record<string, unknown> = {},
+  viewerUid?: string,
 ): BuiltProviderActionRequest {
-  const builtInResult = buildProviderActionRequest(appId, actionId, rawParams);
-  if (builtInResult.ok || builtInResult.error !== "app-action-not-found") {
-    return builtInResult;
+  const manifest = getUnifiedAppManifest(appId, viewerUid);
+  if (!manifest) {
+    return { ok: false, error: "app-not-found" };
   }
-
-  const actions = getUnifiedAppActions(appId);
+  const actions = getUnifiedAppActions(appId, viewerUid);
   const action = actions.find((item) => item.id === actionId);
   if (!action) {
     return { ok: false, error: "app-action-not-found" };
   }
 
-  // Validate required params
+  // If this DB action matches an unmodified built-in action template, use its
+  // specialized GraphQL / JSON-RPC / vendor header builder.
+  const builtInTemplate = APP_ACTIONS.find(
+    (tpl) => tpl.appId === manifest.id && tpl.id === action.id,
+  );
+  if (
+    builtInTemplate &&
+    builtInTemplate.method === action.method &&
+    builtInTemplate.defaultPath === action.defaultPath
+  ) {
+    return buildProviderActionRequest(manifest.id, action.id, rawParams);
+  }
+
   for (const param of action.params) {
     if (!param.required) continue;
     const val = rawParams[param.key];
@@ -364,7 +499,6 @@ export function buildUnifiedActionRequest(
     }
   }
 
-  // Substitute safe :param segments in the path
   const usedInPath = new Set<string>();
   let resolvedPath = action.defaultPath.startsWith("/")
     ? action.defaultPath
@@ -385,9 +519,28 @@ export function buildUnifiedActionRequest(
     const paramName = match[1];
     if (!paramName) continue;
     const rawVal = rawParams[paramName];
-    const encoded = typeof rawVal === "string" || typeof rawVal === "number"
-      ? validateSafePathValue(String(rawVal))
-      : null;
+    const encoded =
+      typeof rawVal === "string" || typeof rawVal === "number"
+        ? validateSafePathValue(String(rawVal))
+        : null;
+    if (!encoded) {
+      return { ok: false, error: `invalid-param:${paramName}` };
+    }
+    resolvedPath = resolvedPath.replace(match[0], encoded);
+    usedInPath.add(paramName);
+  }
+
+  // Also support OpenAPI-style {param} placeholders
+  const braceTokenRe = /\{([a-zA-Z0-9_]+)\}/g;
+  const braceMatches = [...resolvedPath.matchAll(braceTokenRe)];
+  for (const match of braceMatches) {
+    const paramName = match[1];
+    if (!paramName) continue;
+    const rawVal = rawParams[paramName];
+    const encoded =
+      typeof rawVal === "string" || typeof rawVal === "number"
+        ? validateSafePathValue(String(rawVal))
+        : null;
     if (!encoded) {
       return { ok: false, error: `invalid-param:${paramName}` };
     }
@@ -398,17 +551,27 @@ export function buildUnifiedActionRequest(
   const remaining: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(rawParams)) {
     if (usedInPath.has(key) || val === undefined) continue;
+    if (typeof val === "string" && (val.trim().startsWith("{") || val.trim().startsWith("["))) {
+      try {
+        remaining[key] = JSON.parse(val);
+        continue;
+      } catch {
+        // pass raw string if not JSON
+      }
+    }
     remaining[key] = val;
   }
 
   const headers: Record<string, string> = {
-    Accept: "application/json",
+    Accept: manifest.id === "github" ? "application/vnd.github+json" : "application/json",
+    ...(manifest.id === "github" ? { "X-GitHub-Api-Version": "2022-11-28" } : {}),
+    ...(manifest.id === "notion" ? { "Notion-Version": "2022-06-28" } : {}),
   };
 
   if (action.method === "GET" || action.method === "DELETE") {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(remaining)) {
-      if (v === null) continue;
+      if (v === null || v === "") continue;
       qs.set(k, typeof v === "string" ? v : JSON.stringify(v));
     }
     const qsStr = qs.toString();
@@ -430,7 +593,7 @@ export function buildUnifiedActionRequest(
     method: action.method,
     path: resolvedPath,
     headers,
-    body: remaining,
+    ...(Object.keys(remaining).length > 0 ? { body: remaining } : {}),
   };
 }
 
@@ -438,20 +601,35 @@ export function buildUnifiedActionRequest(
  * Performs a real server-side SSRF-safe reachability probe against a
  * Marketplace catalog app's configured baseUrl using DNS-pinned fetch.
  */
-export async function probeMarketplaceAppEndpoint(appId: string): Promise<EndpointProbeResult | null> {
-  const appRows = db
-    .select()
-    .from(marketplaceAppCatalog)
-    .where(eq(marketplaceAppCatalog.id, appId))
-    .limit(1)
-    .all();
-  const row = appRows[0];
+export async function probeMarketplaceAppEndpoint(
+  appId: string,
+  expectedOwnerUid?: string,
+): Promise<EndpointProbeResult | null> {
+  const row = expectedOwnerUid
+    ? db
+        .select()
+        .from(marketplaceAppCatalog)
+        .where(
+          and(
+            eq(marketplaceAppCatalog.id, appId),
+            eq(marketplaceAppCatalog.ownerUid, expectedOwnerUid),
+            eq(marketplaceAppCatalog.visibility, "private"),
+          ),
+        )
+        .limit(1)
+        .get()
+    : db
+        .select()
+        .from(marketplaceAppCatalog)
+        .where(and(eq(marketplaceAppCatalog.id, appId), eq(marketplaceAppCatalog.visibility, "global")))
+        .limit(1)
+        .get();
   if (!row) return null;
 
   const tools = db
     .select({ id: marketplaceAppToolDefinitions.id })
     .from(marketplaceAppToolDefinitions)
-    .where(eq(marketplaceAppToolDefinitions.appId, appId))
+    .where(eq(marketplaceAppToolDefinitions.appId, row.id))
     .all();
 
   const checkedAt = new Date().toISOString();
@@ -514,4 +692,392 @@ export async function probeMarketplaceAppEndpoint(appId: string): Promise<Endpoi
       checkedAt,
     };
   }
+}
+
+// --- Per-User Private Custom Apps (Strictly Owner-Isolated) ---
+
+export function listPrivateCustomApps(ownerUid: string): PrivateCustomAppRecord[] {
+  const apps = db
+    .select()
+    .from(marketplaceAppCatalog)
+    .where(and(eq(marketplaceAppCatalog.ownerUid, ownerUid), eq(marketplaceAppCatalog.visibility, "private")))
+    .orderBy(desc(marketplaceAppCatalog.updatedAt))
+    .all();
+
+  if (apps.length === 0) return [];
+  const toolsByApp = loadToolsMapForApps(apps.map((a) => a.id));
+  const accounts = db.select().from(appAccounts).where(eq(appAccounts.userUid, ownerUid)).all();
+  const accountByAppId = new Map<string, typeof appAccounts.$inferSelect>();
+  for (const acc of accounts) {
+    if (!accountByAppId.has(acc.appId)) {
+      accountByAppId.set(acc.appId, acc);
+    }
+  }
+
+  return apps.map((row) => {
+    const slug = normalizeSlug(row.slug) || row.id;
+    const acc = accountByAppId.get(slug) ?? accountByAppId.get(row.id) ?? null;
+    return {
+      id: row.id,
+      slug,
+      name: row.name,
+      category: row.category,
+      description: row.description,
+      docsUrl: row.docsUrl,
+      recommendedTransport: row.recommendedTransport === "device-tunnel" ? "device-tunnel" : "direct-http",
+      authType: row.authType,
+      authHeaderName: row.authHeaderName,
+      baseUrl: row.baseUrl,
+      iconUrl: row.iconUrl,
+      protocols: parseProtocols(row.protocolsJson),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      tools: toolsByApp.get(row.id) ?? [],
+      account: acc
+        ? {
+            id: acc.id,
+            accountLabel: acc.accountLabel,
+            endpointUrl: acc.endpointUrl,
+            hasToken: Boolean(acc.accessTokenCiphertext),
+            tokenMasked: acc.tokenMasked,
+            mcpEnabled: Boolean(acc.mcpEnabled),
+            allowedRisks: Array.isArray(acc.allowedRisksJson) ? (acc.allowedRisksJson as OperationRisk[]) : ["read"],
+            requireApprovalFor: Array.isArray(acc.requireApprovalForJson)
+              ? (acc.requireApprovalForJson as OperationRisk[])
+              : ["write", "destructive", "privileged"],
+            status: acc.status,
+          }
+        : null,
+    };
+  });
+}
+
+export function upsertPrivateCustomApp(input: {
+  ownerUid: string;
+  id?: string;
+  slug: string;
+  name: string;
+  category?: string;
+  description?: string;
+  docsUrl?: string;
+  recommendedTransport?: "direct-http" | "device-tunnel";
+  authType?: string;
+  authHeaderName?: string;
+  baseUrl: string;
+  iconUrl?: string;
+  protocols?: AppProtocol[];
+  accountLabel?: string;
+  token?: string;
+  mcpEnabled?: boolean;
+  allowedRisks?: OperationRisk[];
+  requireApprovalFor?: OperationRisk[];
+  tools?: PrivateCustomAppToolInput[];
+}): PrivateCustomAppRecord {
+  const cleanSlug = normalizeSlug(input.slug);
+  if (!cleanSlug) throw new Error("invalid-app-slug");
+  const cleanName = input.name.trim().slice(0, 120);
+  if (!cleanName) throw new Error("app-name-required");
+
+  const transport =
+    input.recommendedTransport === "device-tunnel" ? "device-tunnel" : "direct-http";
+  const urlCheck = validateServiceEndpointUrl(input.baseUrl.trim(), transport);
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error || "invalid-base-url");
+  }
+  const baseUrlNormalized = urlCheck.url.toString().replace(/\/+$/, "");
+
+  const cleanAuthType =
+    input.authType && VALID_AUTH_TYPES.has(input.authType) && input.authType !== "oauth2" && input.authType !== "github_app"
+      ? input.authType
+      : "bearer_token";
+
+  const cleanHeaderName =
+    cleanAuthType === "api_key"
+      ? (input.authHeaderName?.trim().replace(/[\r\n:]/g, "").slice(0, 64) || "X-API-Key")
+      : null;
+
+  const cleanDocsUrl =
+    input.docsUrl && /^https?:\/\//i.test(input.docsUrl.trim()) ? input.docsUrl.trim().slice(0, 300) : null;
+  const cleanIconUrl =
+    input.iconUrl && (input.iconUrl.trim().length <= 40 && /^[a-z0-9-]+$/i.test(input.iconUrl.trim()))
+      ? input.iconUrl.trim()
+      : input.iconUrl && /^https?:\/\//i.test(input.iconUrl.trim())
+        ? input.iconUrl.trim()
+        : "braces";
+
+  const protocols = parseProtocols(input.protocols);
+  const authMethods = mapDbAuthTypeToMethods(cleanAuthType);
+
+  // Guard against colliding with a global marketplace slug
+  ensureOfficialMarketplaceCatalogSeeded(false);
+  const globalCollision = db
+    .select({ id: marketplaceAppCatalog.id })
+    .from(marketplaceAppCatalog)
+    .where(and(eq(marketplaceAppCatalog.slug, cleanSlug), isNull(marketplaceAppCatalog.ownerUid)))
+    .limit(1)
+    .get();
+  if (globalCollision) {
+    throw new Error("app-slug-conflicts-with-marketplace");
+  }
+
+  const existing = input.id
+    ? db
+        .select()
+        .from(marketplaceAppCatalog)
+        .where(
+          and(
+            eq(marketplaceAppCatalog.id, input.id),
+            eq(marketplaceAppCatalog.ownerUid, input.ownerUid),
+            eq(marketplaceAppCatalog.visibility, "private"),
+          ),
+        )
+        .limit(1)
+        .get()
+    : undefined;
+  if (input.id && !existing) {
+    throw new Error("private-app-not-found");
+  }
+
+  const appId = existing?.id ?? `priv-${randomUUID().slice(0, 10)}`;
+  const ownerSlugCollision = db
+    .select({ id: marketplaceAppCatalog.id })
+    .from(marketplaceAppCatalog)
+    .where(
+      and(
+        eq(marketplaceAppCatalog.ownerUid, input.ownerUid),
+        eq(marketplaceAppCatalog.slug, cleanSlug),
+      ),
+    )
+    .limit(1)
+    .get();
+  if (ownerSlugCollision && ownerSlugCollision.id !== appId) {
+    throw new Error("app-slug-already-exists");
+  }
+
+  const now = new Date().toISOString();
+  const toolsList = Array.isArray(input.tools) ? input.tools.slice(0, 50) : [];
+  const capabilities =
+    toolsList.length > 0
+      ? toolsList.slice(0, 8).map((t) => t.name.trim()).filter(Boolean)
+      : ["http.request"];
+
+  if (existing) {
+    const previousSlug = normalizeSlug(existing.slug) || existing.id;
+    db.update(marketplaceAppCatalog)
+      .set({
+        slug: cleanSlug,
+        name: cleanName,
+        category: input.category?.trim().slice(0, 64) || "custom",
+        description: input.description?.trim().slice(0, 500) || "Private custom integration",
+        docsUrl: cleanDocsUrl,
+        protocolsJson: protocols,
+        authMethodsJson: authMethods,
+        capabilitiesJson: capabilities.length > 0 ? capabilities : ["http.request"],
+        recommendedTransport: transport,
+        authType: cleanAuthType,
+        authHeaderName: cleanHeaderName,
+        baseUrl: baseUrlNormalized,
+        iconUrl: cleanIconUrl,
+        updatedAt: now,
+      })
+      .where(eq(marketplaceAppCatalog.id, appId))
+      .run();
+
+    if (previousSlug !== cleanSlug) {
+      db.update(appInstallations)
+        .set({ appId: cleanSlug, updatedAt: now })
+        .where(and(eq(appInstallations.userUid, input.ownerUid), eq(appInstallations.appId, previousSlug)))
+        .run();
+      db.update(appAccounts)
+        .set({ appId: cleanSlug, updatedAt: now })
+        .where(and(eq(appAccounts.userUid, input.ownerUid), eq(appAccounts.appId, previousSlug)))
+        .run();
+    }
+
+    if (Array.isArray(input.tools)) {
+      db.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, appId)).run();
+    }
+  } else {
+    db.insert(marketplaceAppCatalog)
+      .values({
+        id: appId,
+        ownerUid: input.ownerUid,
+        visibility: "private",
+        slug: cleanSlug,
+        name: cleanName,
+        publisher: "Private Custom App",
+        category: input.category?.trim().slice(0, 64) || "custom",
+        description: input.description?.trim().slice(0, 500) || "Private custom integration",
+        docsUrl: cleanDocsUrl,
+        protocolsJson: protocols,
+        authMethodsJson: authMethods,
+        capabilitiesJson: capabilities.length > 0 ? capabilities : ["http.request"],
+        featured: false,
+        recommendedTransport: transport,
+        authType: cleanAuthType,
+        authHeaderName: cleanHeaderName,
+        authConfigJson: null,
+        baseUrl: baseUrlNormalized,
+        isPublished: true,
+        iconUrl: cleanIconUrl,
+        plannedTriggersJson: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  if (Array.isArray(input.tools)) {
+    for (const tool of toolsList) {
+      const toolName = typeof tool.name === "string" ? tool.name.trim().slice(0, 80) : "";
+      if (!toolName) continue;
+      const toolMethod = normalizeMethod(tool.method);
+      const toolRisk = normalizeRisk(tool.riskLevel);
+      const rawPath = typeof tool.path === "string" && tool.path.trim() ? tool.path.trim() : "/";
+      const cleanPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      if (cleanPath.includes("..") || cleanPath.includes("://") || /[\r\n\0\\]/.test(cleanPath)) {
+        throw new Error("invalid-tool-path");
+      }
+      const cleanToolSlug =
+        toolName
+          .toLowerCase()
+          .replace(/[^a-z0-9_.-]+/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 48) || "action";
+
+      db.insert(marketplaceAppToolDefinitions)
+        .values({
+          id: `tool-${randomUUID().slice(0, 10)}`,
+          appId,
+          actionKey: `${cleanSlug}.${cleanToolSlug}`,
+          name: toolName,
+          labelAr: typeof tool.labelAr === "string" && tool.labelAr.trim() ? tool.labelAr.trim().slice(0, 80) : toolName,
+          description: typeof tool.description === "string" && tool.description.trim() ? tool.description.trim().slice(0, 400) : toolName,
+          descriptionAr:
+            typeof tool.descriptionAr === "string" && tool.descriptionAr.trim()
+              ? tool.descriptionAr.trim().slice(0, 400)
+              : typeof tool.description === "string" && tool.description.trim()
+                ? tool.description.trim().slice(0, 400)
+                : toolName,
+          method: toolMethod,
+          path: cleanPath,
+          parametersSchemaJson:
+            tool.parametersSchemaJson && typeof tool.parametersSchemaJson === "object" && !Array.isArray(tool.parametersSchemaJson)
+              ? tool.parametersSchemaJson
+              : {},
+          riskLevel: toolRisk,
+        })
+        .run();
+    }
+  }
+
+  // Ensure owner installation + encrypted credential account are ready to run immediately
+  const existingInstall = db
+    .select()
+    .from(appInstallations)
+    .where(and(eq(appInstallations.userUid, input.ownerUid), eq(appInstallations.appId, cleanSlug)))
+    .limit(1)
+    .get();
+  if (!existingInstall) {
+    db.insert(appInstallations)
+      .values({
+        id: `inst-${randomUUID().slice(0, 10)}`,
+        userUid: input.ownerUid,
+        appId: cleanSlug,
+        enabled: true,
+        installedAt: now,
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  const existingAccount = db
+    .select()
+    .from(appAccounts)
+    .where(and(eq(appAccounts.userUid, input.ownerUid), eq(appAccounts.appId, cleanSlug)))
+    .limit(1)
+    .get();
+  const rawToken = typeof input.token === "string" ? input.token.trim() : "";
+  const enc = rawToken ? encryptSecretValue(rawToken) : null;
+  const accountLabel = input.accountLabel?.trim().slice(0, 120) || `${cleanName} (${urlCheck.url.hostname})`;
+  const validRisks = (list: unknown, fallback: OperationRisk[]): OperationRisk[] => {
+    if (!Array.isArray(list)) return fallback;
+    const filtered = list.filter((r): r is OperationRisk => typeof r === "string" && VALID_RISKS.has(r as OperationRisk));
+    return filtered;
+  };
+  const allowedRisks = validRisks(input.allowedRisks, existingAccount?.allowedRisksJson as OperationRisk[] | undefined ?? ["read"]);
+  const requireApprovalFor = validRisks(
+    input.requireApprovalFor,
+    existingAccount?.requireApprovalForJson as OperationRisk[] | undefined ?? ["write", "destructive", "privileged"],
+  );
+  const mcpEnabled = input.mcpEnabled ?? existingAccount?.mcpEnabled ?? true;
+
+  if (existingAccount) {
+    db.update(appAccounts)
+      .set({
+        accountLabel,
+        endpointUrl: baseUrlNormalized,
+        mcpEnabled,
+        allowedRisksJson: allowedRisks,
+        requireApprovalForJson: requireApprovalFor,
+        ...(enc
+          ? {
+              accessTokenCiphertext: enc.ciphertext,
+              accessTokenIv: enc.iv,
+              accessTokenAuthTag: enc.authTag,
+              tokenMasked: maskSecretValue(rawToken),
+            }
+          : cleanAuthType === "none"
+            ? {
+                accessTokenCiphertext: null,
+                accessTokenIv: null,
+                accessTokenAuthTag: null,
+                tokenMasked: null,
+              }
+            : {}),
+        updatedAt: now,
+      })
+      .where(eq(appAccounts.id, existingAccount.id))
+      .run();
+  } else {
+    db.insert(appAccounts)
+      .values({
+        id: `acc-${randomUUID().slice(0, 10)}`,
+        userUid: input.ownerUid,
+        appId: cleanSlug,
+        authMethod: "token",
+        accountLabel,
+        endpointUrl: baseUrlNormalized,
+        scopesJson: [],
+        accessTokenCiphertext: enc?.ciphertext ?? null,
+        accessTokenIv: enc?.iv ?? null,
+        accessTokenAuthTag: enc?.authTag ?? null,
+        tokenMasked: rawToken ? maskSecretValue(rawToken) : null,
+        mcpEnabled,
+        allowedRisksJson: allowedRisks,
+        requireApprovalForJson: requireApprovalFor,
+        status: "unknown",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+  }
+
+  return listPrivateCustomApps(input.ownerUid).find((app) => app.id === appId)!;
+}
+
+export function deletePrivateCustomApp(ownerUid: string, appIdOrSlug: string): boolean {
+  const { app } = readPrivateUserDbRow(ownerUid, appIdOrSlug);
+  if (!app) return false;
+  const slug = normalizeSlug(app.slug) || app.id;
+  db.delete(appAccounts)
+    .where(and(eq(appAccounts.userUid, ownerUid), or(eq(appAccounts.appId, slug), eq(appAccounts.appId, app.id))))
+    .run();
+  db.delete(appInstallations)
+    .where(and(eq(appInstallations.userUid, ownerUid), or(eq(appInstallations.appId, slug), eq(appInstallations.appId, app.id))))
+    .run();
+  db.delete(marketplaceAppCatalog)
+    .where(and(eq(marketplaceAppCatalog.id, app.id), eq(marketplaceAppCatalog.ownerUid, ownerUid)))
+    .run();
+  return true;
 }

@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Check,
   KeyRound,
+  Lock,
   Package,
   Plus,
   ScrollText,
@@ -34,7 +35,10 @@ import {
   AppExecutionLogsPanel,
   AppTriggersPanel,
 } from "@/components/dashboard/app-triggers-logs-panel";
-import { CustomAppsPanel } from "@/components/dashboard/custom-apps-panel";
+import {
+  CustomAppsPanel,
+  type PrivateCustomAppRecord,
+} from "@/components/dashboard/custom-apps-panel";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import {
@@ -76,6 +80,7 @@ export function AppsMarketplaceSection() {
   const isAr = locale === "ar";
 
   const [apps, setApps] = React.useState<MarketplaceApp[]>([]);
+  const [privateApps, setPrivateApps] = React.useState<PrivateCustomAppRecord[]>([]);
   const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
   const [accountsByApp, setAccountsByApp] = React.useState<Record<string, AppAccountRecord[]>>({});
   const [legacyConnectionsByApp, setLegacyConnectionsByApp] = React.useState<
@@ -132,13 +137,15 @@ export function AppsMarketplaceSection() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [marketplaceRes, installedRes, accountsRes, providersRes, subRes] = await Promise.all([
-        authFetch("/v1/apps/marketplace", { cache: "no-store" }),
-        authFetch("/v1/apps/installed", { cache: "no-store" }),
-        authFetch("/v1/apps/accounts", { cache: "no-store" }),
-        authFetch("/v1/apps/oauth/providers", { cache: "no-store" }),
-        authFetch("/v1/subscriptions/me", { cache: "no-store" }),
-      ]);
+      const [marketplaceRes, installedRes, accountsRes, providersRes, subRes, customRes] =
+        await Promise.all([
+          authFetch("/v1/apps/marketplace", { cache: "no-store" }),
+          authFetch("/v1/apps/installed", { cache: "no-store" }),
+          authFetch("/v1/apps/accounts", { cache: "no-store" }),
+          authFetch("/v1/apps/oauth/providers", { cache: "no-store" }),
+          authFetch("/v1/subscriptions/me", { cache: "no-store" }),
+          authFetch("/v1/apps/custom", { cache: "no-store" }),
+        ]);
       if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
 
       const marketplace = (await marketplaceRes.json()) as {
@@ -169,10 +176,14 @@ export function AppsMarketplaceSection() {
             };
           })
         : { subscription: undefined };
+      const customPayload = customRes.ok
+        ? ((await customRes.json()) as { apps?: PrivateCustomAppRecord[] })
+        : { apps: [] };
 
       const nextApps = Array.isArray(marketplace.apps) ? marketplace.apps : [];
       const nextInstallations = Array.isArray(installed.installations) ? installed.installations : [];
       setApps(nextApps);
+      setPrivateApps(Array.isArray(customPayload.apps) ? customPayload.apps : []);
       setInstallations(nextInstallations);
       setRedirectUri(providersPayload.redirectUri ?? marketplace.redirectUri ?? "");
       if (subPayload.subscription) setSubscription(subPayload.subscription);
@@ -320,11 +331,6 @@ export function AppsMarketplaceSection() {
   );
 
   const handleConnectClick = (app: MarketplaceApp) => {
-    const providerStatus = oauthProviders[app.id];
-    if (app.oauthSupported && providerStatus?.configured) {
-      void launchOAuthPopup(app);
-      return;
-    }
     setConnectDialogApp(app);
   };
 
@@ -409,9 +415,49 @@ export function AppsMarketplaceSection() {
     });
   }, [apps, categoryFilter, connectedAppIds, protocolFilter, query, sortMode, statusFilter]);
 
+  const privateAppManifests = React.useMemo<MarketplaceApp[]>(
+    () =>
+      privateApps.map((priv) => ({
+        id: priv.slug,
+        name: priv.name,
+        publisher: isAr ? "تطبيق خاص بحسابك" : "Private Custom App",
+        category: priv.category || "custom",
+        description: priv.description,
+        icon: priv.iconUrl || "braces",
+        protocols: priv.protocols,
+        authMethods: [
+          priv.authType === "api_key"
+            ? "api-key"
+            : priv.authType === "basic"
+              ? "basic"
+              : priv.authType === "none"
+                ? "none"
+                : "bearer-token",
+        ],
+        capabilities:
+          priv.tools.length > 0 ? priv.tools.slice(0, 8).map((t) => t.name) : ["http.request"],
+        featured: false,
+        defaultBaseUrl: priv.baseUrl,
+        ...(priv.docsUrl ? { docsUrl: priv.docsUrl } : {}),
+        recommendedTransport: priv.recommendedTransport,
+        visibility: "private",
+        isPrivate: true,
+        installed: true,
+        actionsCount: priv.tools.length,
+        authType: priv.authType,
+        ...(priv.authHeaderName ? { authHeaderName: priv.authHeaderName } : {}),
+      })),
+    [isAr, privateApps],
+  );
+
   const activeDetailApp = React.useMemo(
-    () => (detailAppId ? apps.find((item) => item.id === detailAppId) ?? null : null),
-    [apps, detailAppId],
+    () =>
+      detailAppId
+        ? apps.find((item) => item.id === detailAppId) ??
+          privateAppManifests.find((item) => item.id === detailAppId) ??
+          null
+        : null,
+    [apps, detailAppId, privateAppManifests],
   );
 
   const openToolkit = (app: MarketplaceApp, tab: ToolkitTab = "overview") => {
@@ -645,40 +691,65 @@ export function AppsMarketplaceSection() {
       })()}
 
       {/* Section View Switcher */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-border pb-px">
-        {([
-          { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر الرسمي", count: apps.length },
-          { id: "custom", icon: Wrench, en: "Custom Apps", ar: "تطبيقات مخصصة" },
-          { id: "accounts", icon: KeyRound, en: "Accounts & Permissions", ar: "الحسابات والصلاحيات", count: totalAccounts },
-          { id: "triggers", icon: Webhook, en: "Webhook Triggers", ar: "محفزات Webhook" },
-          { id: "logs", icon: ScrollText, en: "Execution Logs", ar: "سجل التنفيذ" },
-        ] as const).map((item) => {
-          const Icon = item.icon;
-          const active = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveView(item.id)}
-              className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                active
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Icon className="size-3.5" aria-hidden="true" />
-              <span>{isAr ? item.ar : item.en}</span>
-              {"count" in item && (
-                <span className="tabular-nums text-[11px] text-muted-foreground">
-                  {item.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-px">
+        <div className="flex flex-wrap items-center gap-1">
+          {([
+            { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر الرسمي", count: apps.length },
+            { id: "custom", icon: Lock, en: "Private Apps", ar: "تطبيقاتي الخاصة", count: privateApps.length },
+            { id: "accounts", icon: KeyRound, en: "Accounts & Permissions", ar: "الحسابات والصلاحيات", count: totalAccounts },
+            { id: "triggers", icon: Webhook, en: "Webhook Triggers", ar: "محفزات Webhook" },
+            { id: "logs", icon: ScrollText, en: "Execution Logs", ar: "سجل التنفيذ" },
+          ] as const).map((item) => {
+            const Icon = item.icon;
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveView(item.id)}
+                className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? "border-primary text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-3.5" aria-hidden="true" />
+                <span>{isAr ? item.ar : item.en}</span>
+                {"count" in item && (
+                  <span className="tabular-nums text-[11px] text-muted-foreground">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeView === "marketplace" && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setActiveView("custom")}
+            className="mb-1 h-8 gap-1.5 text-xs whitespace-nowrap shrink-0"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>{isAr ? "تطبيق خاص غير موجود؟" : "New Private App"}</span>
+          </Button>
+        )}
       </div>
 
-      {activeView === "custom" && <CustomAppsPanel />}
+      {activeView === "custom" && (
+        <CustomAppsPanel
+          onPrivateAppsChanged={(next) => setPrivateApps(next)}
+          onOpenPrivateApp={(priv) => {
+            const match = privateAppManifests.find((m) => m.id === priv.slug);
+            if (match) {
+              openToolkit(match, priv.tools.length > 0 ? "tools" : "overview");
+            }
+          }}
+        />
+      )}
 
       {activeView === "accounts" && (
         <AppAccountsManagerPanel
@@ -1063,9 +1134,34 @@ export function AppsMarketplaceSection() {
       <AppDetailSheet
         app={activeDetailApp}
         initialTab={detailInitialTab}
-        installed={activeDetailApp ? installedIds.has(activeDetailApp.id) : false}
+        installed={activeDetailApp ? installedIds.has(activeDetailApp.id) || Boolean(activeDetailApp.isPrivate) : false}
         busy={activeDetailApp ? busyAppId === activeDetailApp.id : false}
-        accounts={activeDetailApp ? accountsByApp[activeDetailApp.id] ?? [] : []}
+        accounts={(() => {
+          if (!activeDetailApp) return [];
+          const listed = accountsByApp[activeDetailApp.id] ?? [];
+          if (listed.length > 0 || !activeDetailApp.isPrivate) return listed;
+          const priv = privateApps.find((item) => item.slug === activeDetailApp.id);
+          if (!priv?.account) return listed;
+          return [
+            {
+              id: priv.account.id,
+              appId: priv.slug,
+              authMethod: "token",
+              accountLabel: priv.account.accountLabel,
+              endpointUrl: priv.account.endpointUrl,
+              scopes: [],
+              hasToken: priv.account.hasToken,
+              hasRefreshToken: false,
+              ...(priv.account.tokenMasked ? { tokenMasked: priv.account.tokenMasked } : {}),
+              mcpEnabled: priv.account.mcpEnabled,
+              allowedRisks: priv.account.allowedRisks,
+              requireApprovalFor: priv.account.requireApprovalFor,
+              status: priv.account.status as AppAccountRecord["status"],
+              createdAt: priv.createdAt,
+              updatedAt: priv.updatedAt,
+            },
+          ];
+        })()}
         legacyConnections={
           activeDetailApp ? legacyConnectionsByApp[activeDetailApp.id] ?? [] : []
         }

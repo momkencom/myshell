@@ -26,7 +26,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/components/providers";
 import { authFetch } from "@/components/providers";
-import { DeviceConsole } from "./device-console";
 import { SemanticStatus } from "./status-label";
 import { DeviceManagementActions } from "./device-management-actions";
 
@@ -332,38 +331,6 @@ export function DeviceInspectorSheet({
         </section>
 
 
-        <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-          <button
-            type="button"
-            onClick={() => setActiveSheetTab("console")}
-            className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeSheetTab === "console"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.console.tabConsole}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSheetTab("policy")}
-            className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeSheetTab === "policy"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.console.tabPolicy}
-          </button>
-        </div>
-
-        {activeSheetTab === "console" ? (
-          <DeviceConsole
-            device={device}
-            onUpdated={onUpdated}
-            onSwitchToPolicy={() => setActiveSheetTab("policy")}
-          />
-        ) : (
         <div className="min-w-0 space-y-5">
           {/* Authoritative Policy Form */}
           <div className="space-y-4">
@@ -651,7 +618,6 @@ export function DeviceInspectorSheet({
             )
           )}
         </div>
-        )}
       </SheetContent>
     </Sheet>
   );

@@ -2,62 +2,36 @@
 
 import Link from "next/link";
 import {
-  Boxes,
-  FolderOpen,
   History,
   LayoutDashboard,
   Settings,
   ShieldCheck,
-  Terminal,
 } from "lucide-react";
 import { useLocale } from "@/components/providers";
 
 export type DeviceSubPage =
   | "overview"
-  | "console"
-  | "files"
-  | "runtimes"
   | "policy"
   | "activity"
   | "settings";
 
-export type RuntimeSubSection = "docker" | "processes" | "nginx" | "systemctl";
-
 export const DEVICE_SUBPAGES: DeviceSubPage[] = [
   "overview",
-  "console",
-  "files",
-  "runtimes",
   "policy",
   "activity",
   "settings",
-];
-
-export const RUNTIME_SUBSECTIONS: RuntimeSubSection[] = [
-  "docker",
-  "processes",
-  "nginx",
-  "systemctl",
 ];
 
 export function isDeviceSubPage(value: string | undefined): value is DeviceSubPage {
   return Boolean(value && DEVICE_SUBPAGES.includes(value as DeviceSubPage));
 }
 
-export function isRuntimeSubSection(value: string | null | undefined): value is RuntimeSubSection {
-  return Boolean(value && RUNTIME_SUBSECTIONS.includes(value as RuntimeSubSection));
-}
-
 export function buildDeviceSubPageHref(
   deviceId: string,
   subPage: DeviceSubPage,
-  runtimeSection?: RuntimeSubSection,
 ): string {
   const base = `/devices/${encodeURIComponent(deviceId)}`;
   if (subPage === "overview") return base;
-  if (subPage === "runtimes" && runtimeSection) {
-    return `${base}/runtimes?section=${encodeURIComponent(runtimeSection)}`;
-  }
   return `${base}/${subPage}`;
 }
 
@@ -73,27 +47,6 @@ export function getDeviceSubPageMeta(
         desc: ar
           ? "حالة الجهاز الحية وموارد النظام وتشخيص الاتصال وأحدث النشاط."
           : "Live health, system resources, connection diagnostics, and recent activity.",
-      };
-    case "console":
-      return {
-        label: ar ? "الطرفية" : "Console",
-        desc: ar
-          ? "تنفيذ الأوامر والأدوات المسموحة على هذا الجهاز وفق السياسة الأمنية."
-          : "Execute allowed commands and presets on this device under active policy.",
-      };
-    case "files":
-      return {
-        label: ar ? "الملفات" : "Files",
-        desc: ar
-          ? "تصفح المجلدات ومعاينة الملفات ضمن المسارات المسموحة للجهاز."
-          : "Browse directories and inspect files inside allowed paths on this device.",
-      };
-    case "runtimes":
-      return {
-        label: ar ? "بيئات التشغيل" : "Runtimes",
-        desc: ar
-          ? "إدارة حاويات Docker والعمليات وخدمات Nginx و Systemctl لهذا الجهاز."
-          : "Inspect and manage Docker containers, processes, Nginx, and Systemctl units on this host.",
       };
     case "policy":
       return {
@@ -121,9 +74,6 @@ export function getDeviceSubPageMeta(
 
 const SUBPAGE_ICONS: Record<DeviceSubPage, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
-  console: Terminal,
-  files: FolderOpen,
-  runtimes: Boxes,
   policy: ShieldCheck,
   activity: History,
   settings: Settings,

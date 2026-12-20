@@ -327,12 +327,14 @@ describe("MCP Gateway HTTP runtime handler", () => {
       (t) => t.name,
     );
 
-    // Built-in scoped to "devices" group (files excluded)
+    // Built-in scoped to "devices" group (files & processes excluded)
     expect(tools).toContain("devices_list");
     expect(tools).not.toContain("files_read");
+    expect(tools).not.toContain("process_start");
     const advertised = (res.jsonBody as { result: { tools: Array<{ name: string; inputSchema?: { properties?: Record<string, unknown> } }> } }).result.tools;
-    const processStart = advertised.find((tool) => tool.name === "process_start");
-    expect(processStart?.inputSchema?.properties).not.toHaveProperty("approvalGranted");
+    for (const tool of advertised) {
+      expect(tool.inputSchema?.properties ?? {}).not.toHaveProperty("approvalGranted");
+    }
 
     // Federated upstream tools allowed: list_issues & create_issue; blocked/exceeds-risk excluded
     expect(tools).toContain("github__list_issues");

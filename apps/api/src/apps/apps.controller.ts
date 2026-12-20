@@ -11,11 +11,12 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Res,
   UseGuards,
 } from "@nestjs/common";
-import type { OperationRisk } from "@myshell/contracts";
+import type { AppProtocol, OperationRisk } from "@myshell/contracts";
 import type { Response } from "express";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import {
@@ -29,6 +30,7 @@ import {
   OAUTH_STATE_COOKIE_NAME,
 } from "../services/app-oauth.js";
 import { buildGitHubAppInstallUrl } from "../services/github-app.js";
+import { importOpenApiSpec } from "../services/openapi-importer.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 @Controller("v1/apps")
@@ -117,7 +119,7 @@ export class AppsController {
     return {
       redirectUri: getOAuthRedirectUri(),
       apps: apps.map((app) => {
-        const actions = this.store.listAppActions(app.id);
+        const actions = this.store.listAppActions(app.id, uid);
         const oauth = oauthStatuses.get(app.id);
         const dynamicApp = app as typeof app & {
           authStrategy?: string;
@@ -151,6 +153,180 @@ export class AppsController {
   async allAccounts(@CurrentUid() uid: string) {
     const accounts = await this.store.listAppAccounts(uid);
     return { accounts };
+  }
+
+  // --- Per-User Private Custom Apps (strictly visible & runnable only by creator) ---
+
+  @Get("custom")
+  listCustomApps(@CurrentUid() uid: string) {
+    return { apps: this.store.listPrivateApps(uid) };
+  }
+
+  @Post("custom/import-openapi")
+  async importCustomOpenApi(
+    @Body() body: { url?: string; spec?: string | Record<string, unknown> },
+  ) {
+    try {
+      const result = await importOpenApiSpec({
+        ...(typeof body?.url === "string" ? { url: body.url } : {}),
+        ...(body?.spec !== undefined ? { spec: body.spec } : {}),
+      });
+      return { ok: true, spec: result };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "openapi-import-failed";
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Post("custom")
+  createCustomApp(
+    @CurrentUid() uid: string,
+    @Body()
+    body: {
+      slug?: string;
+      name?: string;
+      category?: string;
+      description?: string;
+      docsUrl?: string;
+      recommendedTransport?: "direct-http" | "device-tunnel";
+      authType?: string;
+      authHeaderName?: string;
+      baseUrl?: string;
+      iconUrl?: string;
+      protocols?: AppProtocol[];
+      accountLabel?: string;
+      token?: string;
+      mcpEnabled?: boolean;
+      allowedRisks?: OperationRisk[];
+      requireApprovalFor?: OperationRisk[];
+      tools?: Array<{
+        name: string;
+        labelAr?: string;
+        description: string;
+        descriptionAr?: string;
+        method: string;
+        path: string;
+        riskLevel: string;
+        parametersSchemaJson?: Record<string, unknown>;
+      }>;
+    },
+  ) {
+    if (!body?.slug?.trim() || !body?.name?.trim() || !body?.baseUrl?.trim()) {
+      throw new BadRequestException({ error: "slug-name-baseurl-required" });
+    }
+    try {
+      const app = this.store.upsertPrivateApp(uid, {
+        slug: body.slug,
+        name: body.name,
+        baseUrl: body.baseUrl,
+        ...(body.category !== undefined ? { category: body.category } : {}),
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.docsUrl !== undefined ? { docsUrl: body.docsUrl } : {}),
+        ...(body.recommendedTransport ? { recommendedTransport: body.recommendedTransport } : {}),
+        ...(body.authType !== undefined ? { authType: body.authType } : {}),
+        ...(body.authHeaderName !== undefined ? { authHeaderName: body.authHeaderName } : {}),
+        ...(body.iconUrl !== undefined ? { iconUrl: body.iconUrl } : {}),
+        ...(body.protocols ? { protocols: body.protocols } : {}),
+        ...(body.accountLabel !== undefined ? { accountLabel: body.accountLabel } : {}),
+        ...(body.token !== undefined ? { token: body.token } : {}),
+        ...(typeof body.mcpEnabled === "boolean" ? { mcpEnabled: body.mcpEnabled } : {}),
+        ...(Array.isArray(body.allowedRisks) ? { allowedRisks: body.allowedRisks } : {}),
+        ...(Array.isArray(body.requireApprovalFor) ? { requireApprovalFor: body.requireApprovalFor } : {}),
+        ...(Array.isArray(body.tools) ? { tools: body.tools } : {}),
+      });
+      return { ok: true, app };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "custom-app-save-failed";
+      if (code === "app-slug-already-exists" || code === "app-slug-conflicts-with-marketplace") {
+        throw new HttpException({ error: code }, HttpStatus.CONFLICT);
+      }
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Put("custom/:appId")
+  updateCustomApp(
+    @CurrentUid() uid: string,
+    @Param("appId") appId: string,
+    @Body()
+    body: {
+      slug?: string;
+      name?: string;
+      category?: string;
+      description?: string;
+      docsUrl?: string;
+      recommendedTransport?: "direct-http" | "device-tunnel";
+      authType?: string;
+      authHeaderName?: string;
+      baseUrl?: string;
+      iconUrl?: string;
+      protocols?: AppProtocol[];
+      accountLabel?: string;
+      token?: string;
+      mcpEnabled?: boolean;
+      allowedRisks?: OperationRisk[];
+      requireApprovalFor?: OperationRisk[];
+      tools?: Array<{
+        name: string;
+        labelAr?: string;
+        description: string;
+        descriptionAr?: string;
+        method: string;
+        path: string;
+        riskLevel: string;
+        parametersSchemaJson?: Record<string, unknown>;
+      }>;
+    },
+  ) {
+    if (!body?.slug?.trim() || !body?.name?.trim() || !body?.baseUrl?.trim()) {
+      throw new BadRequestException({ error: "slug-name-baseurl-required" });
+    }
+    try {
+      const app = this.store.upsertPrivateApp(uid, {
+        id: appId,
+        slug: body.slug,
+        name: body.name,
+        baseUrl: body.baseUrl,
+        ...(body.category !== undefined ? { category: body.category } : {}),
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.docsUrl !== undefined ? { docsUrl: body.docsUrl } : {}),
+        ...(body.recommendedTransport ? { recommendedTransport: body.recommendedTransport } : {}),
+        ...(body.authType !== undefined ? { authType: body.authType } : {}),
+        ...(body.authHeaderName !== undefined ? { authHeaderName: body.authHeaderName } : {}),
+        ...(body.iconUrl !== undefined ? { iconUrl: body.iconUrl } : {}),
+        ...(body.protocols ? { protocols: body.protocols } : {}),
+        ...(body.accountLabel !== undefined ? { accountLabel: body.accountLabel } : {}),
+        ...(body.token !== undefined ? { token: body.token } : {}),
+        ...(typeof body.mcpEnabled === "boolean" ? { mcpEnabled: body.mcpEnabled } : {}),
+        ...(Array.isArray(body.allowedRisks) ? { allowedRisks: body.allowedRisks } : {}),
+        ...(Array.isArray(body.requireApprovalFor) ? { requireApprovalFor: body.requireApprovalFor } : {}),
+        ...(Array.isArray(body.tools) ? { tools: body.tools } : {}),
+      });
+      return { ok: true, app };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "custom-app-save-failed";
+      if (code === "private-app-not-found") {
+        throw new NotFoundException({ error: code });
+      }
+      if (code === "app-slug-already-exists" || code === "app-slug-conflicts-with-marketplace") {
+        throw new HttpException({ error: code }, HttpStatus.CONFLICT);
+      }
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Post("custom/:appId/probe")
+  async probeCustomApp(@CurrentUid() uid: string, @Param("appId") appId: string) {
+    const result = await this.store.probePrivateApp(uid, appId);
+    if (!result) throw new NotFoundException({ error: "private-app-not-found" });
+    return result;
+  }
+
+  @Delete("custom/:appId")
+  deleteCustomApp(@CurrentUid() uid: string, @Param("appId") appId: string) {
+    const deleted = this.store.deletePrivateApp(uid, appId);
+    if (!deleted) throw new NotFoundException({ error: "private-app-not-found" });
+    return { ok: true, deleted: true, appId };
   }
 
   @Get(":appId/accounts")
@@ -328,8 +504,8 @@ export class AppsController {
   }
 
   @Get(":appId/actions")
-  async appActions(@Param("appId") appId: string) {
-    return { appId, actions: this.store.listAppActions(appId) };
+  async appActions(@CurrentUid() uid: string, @Param("appId") appId: string) {
+    return { appId, actions: this.store.listAppActions(appId, uid) };
   }
 
   @Post(":appId/actions/:actionId")

@@ -478,24 +478,41 @@ export const subscriptions = sqliteTable("subscriptions", {
 
 export const marketplaceAppCatalog = sqliteTable("marketplace_app_catalog", {
   id: text("id").primaryKey(),
-  slug: text("slug").notNull().unique(),
+  ownerUid: text("owner_uid").references(() => users.uid, { onDelete: "cascade" }),
+  visibility: text("visibility").notNull().default("global"),
+  slug: text("slug").notNull(),
   name: text("name").notNull(),
+  publisher: text("publisher").notNull().default("MyShell"),
   category: text("category").notNull(),
   description: text("description").notNull(),
+  docsUrl: text("docs_url"),
+  protocolsJson: text("protocols_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => ["rest", "mcp"]),
+  authMethodsJson: text("auth_methods_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => ["bearer-token"]),
+  capabilitiesJson: text("capabilities_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => ["http.request"]),
+  featured: integer("featured", { mode: "boolean" }).notNull().default(false),
+  recommendedTransport: text("recommended_transport").notNull().default("direct-http"),
   authType: text("auth_type").notNull().default("bearer_token"),
+  authHeaderName: text("auth_header_name"),
   authConfigJson: text("auth_config_json", { mode: "json" }).$type<Record<string, unknown>>(),
   baseUrl: text("base_url").notNull(),
   isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
   iconUrl: text("icon_url"),
+  plannedTriggersJson: text("planned_triggers_json", { mode: "json" }).$type<string[]>(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
-});
+}, (table) => [
+  index("idx_marketplace_catalog_owner_uid").on(table.ownerUid),
+  index("idx_marketplace_catalog_visibility").on(table.visibility, table.isPublished),
+]);
 
 export const marketplaceAppToolDefinitions = sqliteTable("marketplace_app_tool_definitions", {
   id: text("id").primaryKey(),
   appId: text("app_id").notNull().references(() => marketplaceAppCatalog.id, { onDelete: "cascade" }),
+  actionKey: text("action_key"),
   name: text("name").notNull(),
+  labelAr: text("label_ar"),
   description: text("description").notNull(),
+  descriptionAr: text("description_ar"),
   method: text("method").notNull().default("POST"),
   path: text("path").notNull(),
   parametersSchemaJson: text("parameters_schema_json", { mode: "json" }).$type<Record<string, unknown>>(),

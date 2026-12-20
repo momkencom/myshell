@@ -208,7 +208,9 @@ export async function executeLocalOsOperation(
     approvalGranted?: boolean;
   } = { risk: input.risk };
   if (input.command !== undefined) policyReq.command = input.command;
-  if (input.path !== undefined) policyReq.path = input.path;
+  if (input.path !== undefined && !(input.source === "mcp" && input.risk === "read")) {
+    policyReq.path = input.path;
+  }
   if (input.approvalGranted !== undefined) policyReq.approvalGranted = input.approvalGranted;
 
   const decision = evaluateDevicePolicy(input.policy, policyReq);

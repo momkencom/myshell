@@ -63,6 +63,7 @@ import {
   updateAdminService,
   listAdminMarketplaceCatalog,
   publishAdminMarketplaceApp,
+  syncOfficialAdminMarketplaceCatalog,
   upsertAdminMarketplaceApp,
   deleteAdminMarketplaceApp,
 } from "./admin-platform.service.js";
@@ -518,6 +519,12 @@ export class AdminPlatformController {
     throw error;
   }
 
+  @Post("marketplace-catalog/sync-official")
+  async syncOfficialCatalog(@CurrentUid() actorUid: string) {
+    const res = await syncOfficialAdminMarketplaceCatalog(actorUid);
+    return { ok: true, ...res };
+  }
+
   @Post("marketplace-catalog")
   async createMarketplaceApp(
     @CurrentUid() actorUid: string,
@@ -525,15 +532,26 @@ export class AdminPlatformController {
     body: {
       slug: string;
       name: string;
+      publisher?: string;
       category: string;
       description: string;
+      docsUrl?: string | null;
+      protocols?: string[];
+      authMethods?: string[];
+      capabilities?: string[];
+      featured?: boolean;
+      recommendedTransport?: string;
       authType: string;
+      authHeaderName?: string | null;
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
       tools?: Array<{
+        actionKey?: string;
         name: string;
+        labelAr?: string;
         description: string;
+        descriptionAr?: string;
         method: string;
         path: string;
         riskLevel: string;
@@ -562,15 +580,26 @@ export class AdminPlatformController {
     body: {
       slug: string;
       name: string;
+      publisher?: string;
       category: string;
       description: string;
+      docsUrl?: string | null;
+      protocols?: string[];
+      authMethods?: string[];
+      capabilities?: string[];
+      featured?: boolean;
+      recommendedTransport?: string;
       authType: string;
+      authHeaderName?: string | null;
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
       tools?: Array<{
+        actionKey?: string;
         name: string;
+        labelAr?: string;
         description: string;
+        descriptionAr?: string;
         method: string;
         path: string;
         riskLevel: string;

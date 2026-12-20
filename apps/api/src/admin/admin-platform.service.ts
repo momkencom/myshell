@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, isNull } from "drizzle-orm";
 import type { DeviceMode, OperationRisk } from "@myshell/contracts";
 import {
   adminAuditEvents,
@@ -34,6 +34,8 @@ import {
   subscriptions,
 } from "@myshell/database";
 import { isAppOAuthReady, listOAuthProviderStatuses } from "../services/app-oauth.js";
+import { ensureOfficialMarketplaceCatalogSeeded } from "../services/marketplace-seed.js";
+import { mapDbAuthTypeToMethods } from "../services/dynamic-marketplace.js";
 
 function resolveSqliteFileSizeBytes(): { dbPath: string; dbSizeBytes: number } {
   const candidates = [
@@ -1219,9 +1221,25 @@ export async function toggleAdminMcpGateway(input: {
   return { id: row.id, enabled: input.enabled, updatedAt: now };
 }
 
+function requiresOAuthBeforePublish(authType: string, authMethods: unknown): boolean {
+  if (authType !== "oauth2" && authType !== "github_app") return false;
+  if (Array.isArray(authMethods)) {
+    const hasFallback = authMethods.some(
+      (m) => typeof m === "string" && m !== "oauth2",
+    );
+    if (hasFallback) return false;
+  }
+  return true;
+}
+
 export async function listAdminMarketplaceCatalog() {
+  ensureOfficialMarketplaceCatalogSeeded(false);
   const [apps, tools] = await Promise.all([
-    db.select().from(marketplaceAppCatalog).orderBy(desc(marketplaceAppCatalog.updatedAt)),
+    db
+      .select()
+      .from(marketplaceAppCatalog)
+      .where(and(eq(marketplaceAppCatalog.visibility, "global"), isNull(marketplaceAppCatalog.ownerUid)))
+      .orderBy(desc(marketplaceAppCatalog.featured), desc(marketplaceAppCatalog.updatedAt)),
     db.select().from(marketplaceAppToolDefinitions),
   ]);
 
@@ -1239,9 +1257,29 @@ export async function listAdminMarketplaceCatalog() {
         app.authType === "oauth2" || app.authType === "github_app"
           ? isAppOAuthReady(app.slug)
           : true,
+      requiresOAuthReady: requiresOAuthBeforePublish(app.authType, app.authMethodsJson),
       tools: toolsByApp.get(app.id) ?? [],
     })),
   };
+}
+
+export async function syncOfficialAdminMarketplaceCatalog(actorUid: string) {
+  const result = ensureOfficialMarketplaceCatalogSeeded(true);
+  await db.insert(auditEvents).values({
+    id: `aud-${randomUUID().slice(0, 12)}`,
+    userUid: actorUid,
+    timestamp: new Date().toISOString(),
+    deviceId: "apps-marketplace",
+    deviceName: "Official Marketplace Catalog",
+    toolGroup: "admin",
+    action: "marketplace_app.sync_official",
+    risk: "privileged",
+    decision: "permitted",
+    reason: `appsAdded=${result.appsAdded};toolsAdded=${result.toolsAdded}`,
+    actor: `admin:${actorUid}`,
+    lifecycleState: "completed",
+  });
+  return result;
 }
 
 export async function publishAdminMarketplaceApp(input: {
@@ -1252,14 +1290,20 @@ export async function publishAdminMarketplaceApp(input: {
   const existing = await db
     .select()
     .from(marketplaceAppCatalog)
-    .where(eq(marketplaceAppCatalog.id, input.appId))
+    .where(
+      and(
+        eq(marketplaceAppCatalog.id, input.appId),
+        eq(marketplaceAppCatalog.visibility, "global"),
+        isNull(marketplaceAppCatalog.ownerUid),
+      ),
+    )
     .limit(1);
   const row = existing[0];
   if (!row) return null;
 
   if (
     input.isPublished &&
-    (row.authType === "oauth2" || row.authType === "github_app") &&
+    requiresOAuthBeforePublish(row.authType, row.authMethodsJson) &&
     !isAppOAuthReady(row.slug)
   ) {
     throw new Error("oauth-not-configured-before-publish");
@@ -1294,15 +1338,26 @@ export async function upsertAdminMarketplaceApp(input: {
   id?: string;
   slug: string;
   name: string;
+  publisher?: string;
   category: string;
   description: string;
+  docsUrl?: string | null;
+  protocols?: string[];
+  authMethods?: string[];
+  capabilities?: string[];
+  featured?: boolean;
+  recommendedTransport?: string;
   authType: string;
+  authHeaderName?: string | null;
   baseUrl: string;
   isPublished?: boolean;
   iconUrl?: string;
   tools?: Array<{
+    actionKey?: string;
     name: string;
+    labelAr?: string;
     description: string;
+    descriptionAr?: string;
     method: string;
     path: string;
     riskLevel: string;
@@ -1344,34 +1399,87 @@ export async function upsertAdminMarketplaceApp(input: {
   const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
   const allowedRisks = new Set(["read", "write", "destructive", "privileged"]);
   const cleanIconUrl =
-    input.iconUrl && /^https?:\/\//i.test(input.iconUrl.trim()) ? input.iconUrl.trim() : null;
+    input.iconUrl && (/^https?:\/\//i.test(input.iconUrl.trim()) || /^[a-z0-9-]+$/i.test(input.iconUrl.trim()))
+      ? input.iconUrl.trim()
+      : null;
 
   const now = new Date().toISOString();
   const appId = input.id ?? `app-${randomUUID().slice(0, 10)}`;
   const isPublished = input.isPublished ?? false;
 
+  const existing = input.id
+    ? await db
+        .select()
+        .from(marketplaceAppCatalog)
+        .where(
+          and(
+            eq(marketplaceAppCatalog.id, input.id),
+            eq(marketplaceAppCatalog.visibility, "global"),
+            isNull(marketplaceAppCatalog.ownerUid),
+          ),
+        )
+        .limit(1)
+    : [];
+
+  const cleanAuthMethods =
+    Array.isArray(input.authMethods) && input.authMethods.length > 0
+      ? input.authMethods.filter((m): m is string => typeof m === "string" && Boolean(m.trim()))
+      : existing[0]?.authMethodsJson && Array.isArray(existing[0].authMethodsJson) && existing[0].authMethodsJson.length > 0
+        ? existing[0].authMethodsJson
+        : mapDbAuthTypeToMethods(cleanAuthType);
+
   if (
     isPublished &&
-    (cleanAuthType === "oauth2" || cleanAuthType === "github_app") &&
+    requiresOAuthBeforePublish(cleanAuthType, cleanAuthMethods) &&
     !isAppOAuthReady(cleanSlug)
   ) {
     throw new Error("oauth-not-configured-before-publish");
   }
 
-  const existing = input.id
-    ? await db.select().from(marketplaceAppCatalog).where(eq(marketplaceAppCatalog.id, input.id)).limit(1)
-    : [];
-
   const slugOwner = await db
     .select({ id: marketplaceAppCatalog.id })
     .from(marketplaceAppCatalog)
-    .where(eq(marketplaceAppCatalog.slug, cleanSlug))
+    .where(
+      and(
+        eq(marketplaceAppCatalog.slug, cleanSlug),
+        eq(marketplaceAppCatalog.visibility, "global"),
+        isNull(marketplaceAppCatalog.ownerUid),
+      ),
+    )
     .limit(1);
   if (slugOwner[0] && slugOwner[0].id !== appId) {
     throw new Error("app-slug-already-exists");
   }
 
   const baseUrlNormalized = parsedBase.toString().replace(/\/+$/, "");
+  const cleanPublisher = input.publisher?.trim().slice(0, 80) || existing[0]?.publisher || "MyShell";
+  const cleanDocsUrl =
+    input.docsUrl === null
+      ? null
+      : input.docsUrl && /^https?:\/\//i.test(input.docsUrl.trim())
+        ? input.docsUrl.trim().slice(0, 300)
+        : existing[0]?.docsUrl ?? null;
+  const cleanProtocols =
+    Array.isArray(input.protocols) && input.protocols.length > 0
+      ? input.protocols.filter((p) => p === "rest" || p === "mcp")
+      : existing[0]?.protocolsJson ?? ["rest", "mcp"];
+  const cleanCapabilities =
+    Array.isArray(input.capabilities) && input.capabilities.length > 0
+      ? input.capabilities.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).slice(0, 20)
+      : Array.isArray(input.tools) && input.tools.length > 0
+        ? input.tools.slice(0, 8).map((t) => t.name.trim()).filter(Boolean)
+        : existing[0]?.capabilitiesJson ?? ["http.request"];
+  const cleanTransport =
+    input.recommendedTransport === "device-tunnel"
+      ? "device-tunnel"
+      : input.recommendedTransport === "direct-http"
+        ? "direct-http"
+        : existing[0]?.recommendedTransport ?? "direct-http";
+  const cleanFeatured = input.featured ?? existing[0]?.featured ?? true;
+  const cleanHeaderName =
+    cleanAuthType === "api_key"
+      ? (input.authHeaderName?.trim().replace(/[\r\n:]/g, "").slice(0, 64) || existing[0]?.authHeaderName || "X-API-Key")
+      : null;
 
   if (existing.length > 0) {
     await db
@@ -1379,9 +1487,17 @@ export async function upsertAdminMarketplaceApp(input: {
       .set({
         slug: cleanSlug,
         name: cleanName,
+        publisher: cleanPublisher,
         category: input.category.trim().slice(0, 64) || "developer-tools",
         description: input.description.trim().slice(0, 500),
+        docsUrl: cleanDocsUrl,
+        protocolsJson: cleanProtocols.length > 0 ? cleanProtocols : ["rest", "mcp"],
+        authMethodsJson: cleanAuthMethods,
+        capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["http.request"],
+        featured: cleanFeatured,
+        recommendedTransport: cleanTransport,
         authType: cleanAuthType,
+        authHeaderName: cleanHeaderName,
         baseUrl: baseUrlNormalized,
         isPublished,
         iconUrl: cleanIconUrl,
@@ -1393,11 +1509,21 @@ export async function upsertAdminMarketplaceApp(input: {
   } else {
     await db.insert(marketplaceAppCatalog).values({
       id: appId,
+      ownerUid: null,
+      visibility: "global",
       slug: cleanSlug,
       name: cleanName,
+      publisher: cleanPublisher,
       category: input.category.trim().slice(0, 64) || "developer-tools",
       description: input.description.trim().slice(0, 500),
+      docsUrl: cleanDocsUrl,
+      protocolsJson: cleanProtocols.length > 0 ? cleanProtocols : ["rest", "mcp"],
+      authMethodsJson: cleanAuthMethods,
+      capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["http.request"],
+      featured: cleanFeatured,
+      recommendedTransport: cleanTransport,
       authType: cleanAuthType,
+      authHeaderName: cleanHeaderName,
       baseUrl: baseUrlNormalized,
       isPublished,
       iconUrl: cleanIconUrl,
@@ -1424,8 +1550,16 @@ export async function upsertAdminMarketplaceApp(input: {
       await db.insert(marketplaceAppToolDefinitions).values({
         id: `tool-${randomUUID().slice(0, 10)}`,
         appId,
+        actionKey: typeof tool.actionKey === "string" && tool.actionKey.trim() ? tool.actionKey.trim().slice(0, 96) : null,
         name: toolName,
+        labelAr: typeof tool.labelAr === "string" && tool.labelAr.trim() ? tool.labelAr.trim().slice(0, 80) : toolName,
         description: typeof tool.description === "string" ? tool.description.trim().slice(0, 400) : toolName,
+        descriptionAr:
+          typeof tool.descriptionAr === "string" && tool.descriptionAr.trim()
+            ? tool.descriptionAr.trim().slice(0, 400)
+            : typeof tool.description === "string"
+              ? tool.description.trim().slice(0, 400)
+              : toolName,
         method: toolMethod,
         path: cleanPath,
         parametersSchemaJson:
@@ -1462,7 +1596,13 @@ export async function deleteAdminMarketplaceApp(input: {
   const existing = await db
     .select()
     .from(marketplaceAppCatalog)
-    .where(eq(marketplaceAppCatalog.id, input.appId))
+    .where(
+      and(
+        eq(marketplaceAppCatalog.id, input.appId),
+        eq(marketplaceAppCatalog.visibility, "global"),
+        isNull(marketplaceAppCatalog.ownerUid),
+      ),
+    )
     .limit(1);
   const row = existing[0];
   if (!row) return false;

@@ -349,10 +349,10 @@ export function DevicesSection({
                           aria-label={locale === "ar" ? `طرفية ${device.name}` : `Console for ${device.name}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            router.push(`/devices/${encodeURIComponent(device.id)}/console`);
+                            router.push(`/devices/${encodeURIComponent(device.id)}`);
                           }}
                         >
-                          <Terminal className="size-4" aria-hidden="true" />
+                          <Laptop className="size-4" aria-hidden="true" />
                         </Button>
                         <Button
                           type="button"

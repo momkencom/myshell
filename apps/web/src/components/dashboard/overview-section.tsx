@@ -19,22 +19,13 @@ import { useLocale } from "@/components/providers";
 import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
 
+import type { NavTab } from "./myshell-dashboard";
+import { Store, Blocks, FileCheck2 } from "lucide-react";
+
 interface OverviewSectionProps {
   overview: PlatformOverviewResponse;
   onSelectDevice: (device: DeviceRecord) => void;
-  onNavigate: (
-    tab:
-      | "devices"
-      | "audit"
-      | "mcp"
-      | "services"
-      | "vault"
-      | "env"
-      | "docker"
-      | "processes"
-      | "nginx"
-      | "systemctl",
-  ) => void;
+  onNavigate: (tab: Exclude<NavTab, "deviceDetail">) => void;
   onOpenPairing: () => void;
 }
 
@@ -74,13 +65,11 @@ export function OverviewSection({
   ];
 
   const platformShortcuts = [
-    { id: "services" as const, label: t.nav.services, icon: Network },
+    { id: "apps" as const, label: t.nav.apps, icon: Store },
     { id: "vault" as const, label: t.nav.vault, icon: Lock },
     { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
-    { id: "docker" as const, label: t.nav.docker, icon: Boxes },
-    { id: "processes" as const, label: t.nav.processes, icon: Activity },
-    { id: "nginx" as const, label: t.nav.nginx, icon: Globe },
-    { id: "systemctl" as const, label: t.nav.systemctl, icon: Cpu },
+    { id: "mcp" as const, label: t.nav.mcp, icon: Blocks },
+    { id: "audit" as const, label: t.nav.audit, icon: FileCheck2 },
   ];
 
   const reasonText = (reason: string) => {

@@ -66,11 +66,12 @@ export type MarketplaceApp = AppManifestRecord & {
   oauthConfigured?: boolean;
   isOfficialOAuth?: boolean;
   oauthReady?: boolean;
-  authStrategy?: "oauth2" | "github-app";
+  authStrategy?: "oauth2" | "github-app" | "token" | "api-key" | "basic" | "none";
   githubAppSlug?: string;
   isDynamic?: boolean;
   isPublished?: boolean;
   authType?: string;
+  isPrivate?: boolean;
 };
 
 export interface LinkedConnection {
@@ -465,48 +466,52 @@ export function AppDetailSheet({
               </div>
 
               <div className="mt-4 flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  className="min-h-10"
-                  disabled={connectingOAuth}
-                  onClick={() => onConnectClick(app)}
-                >
-                  {app.oauthSupported ? (
-                    <ShieldCheck className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Plus className="size-4" aria-hidden="true" />
-                  )}
-                  <span>
-                    {connectingOAuth
-                      ? isAr ? "بانتظار الموافقة..." : "Authorizing..."
-                      : accounts.length > 0
-                        ? isAr ? "إضافة حساب آخر" : "Add Account"
-                        : isAr ? `ربط ${app.name}` : `Connect ${app.name}`}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="min-h-10"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void onToggleInstall(app, installed)}
-                >
-                  {busy ? (
-                    isAr ? "جارٍ..." : "Working..."
-                  ) : installed ? (
-                    <>
-                      <Unplug className="size-4" aria-hidden="true" />
-                      <span>{isAr ? "إزالة التثبيت" : "Uninstall"}</span>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowUpRight className="size-4" aria-hidden="true" />
-                      <span>{isAr ? "تثبيت فقط" : "Install Only"}</span>
-                    </>
-                  )}
-                </Button>
+                {!app.isPrivate && (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-10"
+                      disabled={connectingOAuth}
+                      onClick={() => onConnectClick(app)}
+                    >
+                      {app.oauthSupported ? (
+                        <ShieldCheck className="size-4" aria-hidden="true" />
+                      ) : (
+                        <Plus className="size-4" aria-hidden="true" />
+                      )}
+                      <span>
+                        {connectingOAuth
+                          ? isAr ? "بانتظار الموافقة..." : "Authorizing..."
+                          : accounts.length > 0
+                            ? isAr ? "إضافة حساب آخر" : "Add Account"
+                            : isAr ? `ربط ${app.name}` : `Connect ${app.name}`}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="min-h-10"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void onToggleInstall(app, installed)}
+                    >
+                      {busy ? (
+                        isAr ? "جارٍ..." : "Working..."
+                      ) : installed ? (
+                        <>
+                          <Unplug className="size-4" aria-hidden="true" />
+                          <span>{isAr ? "إزالة التثبيت" : "Uninstall"}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowUpRight className="size-4" aria-hidden="true" />
+                          <span>{isAr ? "تثبيت فقط" : "Install Only"}</span>
+                        </>
+                      )}
+                    </Button>
+                  </>
+                )}
                 {app.docsUrl && (
                   <Button asChild type="button" size="sm" variant="ghost" className="min-h-10">
                     <a href={app.docsUrl} target="_blank" rel="noopener noreferrer">

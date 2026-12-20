@@ -1,0 +1,202 @@
+import { randomUUID } from "node:crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import type { AppActionDefinition, AppAuthMethod, AppManifestRecord } from "@myshell/contracts";
+import {
+  db,
+  marketplaceAppCatalog,
+  marketplaceAppToolDefinitions,
+  sqliteDatabase,
+} from "@myshell/database";
+import { APP_MARKETPLACE } from "./apps-marketplace.catalog.js";
+import { APP_ACTIONS } from "./app-actions.js";
+
+const OFFICIAL_SEED_KEY = "official_marketplace_v1";
+
+function authMethodsToDbAuthType(methods: AppAuthMethod[]): string {
+  if (methods.includes("oauth2")) return "oauth2";
+  if (methods.includes("api-key")) return "api_key";
+  if (methods.includes("basic")) return "basic";
+  if (methods.includes("none")) return "none";
+  return "bearer_token";
+}
+
+function actionParamsToSchema(params: AppActionDefinition["params"]): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const param of params) {
+    properties[param.key] = {
+      type: "string",
+      description: param.labelEn,
+      labelAr: param.labelAr,
+      ...(param.placeholder ? { example: param.placeholder } : {}),
+      ...(param.multiline ? { multiline: true } : {}),
+    };
+    if (param.required) {
+      required.push(param.key);
+    }
+  }
+  return {
+    type: "object",
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+  };
+}
+
+function hasOfficialSeedMarker(): boolean {
+  try {
+    const row = sqliteDatabase
+      .prepare("SELECT seed_key FROM _myshell_seed_state WHERE seed_key = ? LIMIT 1")
+      .get(OFFICIAL_SEED_KEY) as { seed_key?: string } | undefined;
+    return Boolean(row?.seed_key);
+  } catch {
+    return false;
+  }
+}
+
+function writeOfficialSeedMarker(now: string): void {
+  sqliteDatabase
+    .prepare(
+      "INSERT INTO _myshell_seed_state (seed_key, seeded_at) VALUES (?, ?) ON CONFLICT(seed_key) DO UPDATE SET seeded_at = excluded.seeded_at",
+    )
+    .run(OFFICIAL_SEED_KEY, now);
+}
+
+function seedSingleManifestAndTools(
+  manifest: AppManifestRecord,
+  actions: AppActionDefinition[],
+  now: string,
+): { insertedApp: boolean; insertedTools: number } {
+  const existing = db
+    .select()
+    .from(marketplaceAppCatalog)
+    .where(and(eq(marketplaceAppCatalog.slug, manifest.id), isNull(marketplaceAppCatalog.ownerUid)))
+    .limit(1)
+    .get();
+
+  const authType = authMethodsToDbAuthType(manifest.authMethods);
+  const baseUrl = manifest.defaultBaseUrl?.trim() || "https://api.example.com";
+  const appId = existing?.id ?? `official-${manifest.id}`;
+  let insertedApp = false;
+
+  if (!existing) {
+    db.insert(marketplaceAppCatalog)
+      .values({
+        id: appId,
+        ownerUid: null,
+        visibility: "global",
+        slug: manifest.id,
+        name: manifest.name,
+        publisher: manifest.publisher || "MyShell",
+        category: manifest.category,
+        description: manifest.description,
+        docsUrl: manifest.docsUrl ?? null,
+        protocolsJson: manifest.protocols,
+        authMethodsJson: manifest.authMethods,
+        capabilitiesJson: manifest.capabilities,
+        featured: Boolean(manifest.featured),
+        recommendedTransport: manifest.recommendedTransport ?? "direct-http",
+        authType,
+        authHeaderName: null,
+        authConfigJson: null,
+        baseUrl,
+        isPublished: true,
+        iconUrl: manifest.icon,
+        plannedTriggersJson: manifest.plannedTriggers ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    insertedApp = true;
+  } else {
+    // Enrich existing seeded/legacy global rows with official metadata without clobbering Admin edits
+    const needsMetadataBackfill =
+      !existing.iconUrl ||
+      existing.publisher === "Marketplace Admin" ||
+      !existing.docsUrl;
+    if (needsMetadataBackfill) {
+      db.update(marketplaceAppCatalog)
+        .set({
+          publisher: existing.publisher === "Marketplace Admin" ? manifest.publisher : existing.publisher,
+          docsUrl: existing.docsUrl ?? manifest.docsUrl ?? null,
+          protocolsJson:
+            Array.isArray(existing.protocolsJson) && existing.protocolsJson.length > 0
+              ? existing.protocolsJson
+              : manifest.protocols,
+          authMethodsJson: manifest.authMethods,
+          capabilitiesJson:
+            Array.isArray(existing.capabilitiesJson) && existing.capabilitiesJson.length > 1
+              ? existing.capabilitiesJson
+              : manifest.capabilities,
+          featured: existing.featured || Boolean(manifest.featured),
+          recommendedTransport: existing.recommendedTransport || manifest.recommendedTransport || "direct-http",
+          iconUrl: existing.iconUrl || manifest.icon,
+          plannedTriggersJson: existing.plannedTriggersJson ?? manifest.plannedTriggers ?? null,
+        })
+        .where(eq(marketplaceAppCatalog.id, appId))
+        .run();
+    }
+  }
+
+  const existingTools = db
+    .select({ id: marketplaceAppToolDefinitions.id, actionKey: marketplaceAppToolDefinitions.actionKey })
+    .from(marketplaceAppToolDefinitions)
+    .where(eq(marketplaceAppToolDefinitions.appId, appId))
+    .all();
+  const existingKeys = new Set(existingTools.map((t) => t.actionKey).filter(Boolean));
+  let insertedTools = 0;
+
+  if (existingTools.length === 0 || insertedApp) {
+    for (const action of actions) {
+      if (existingKeys.has(action.id)) continue;
+      db.insert(marketplaceAppToolDefinitions)
+        .values({
+          id: `tool-${randomUUID().slice(0, 10)}`,
+          appId,
+          actionKey: action.id,
+          name: action.labelEn,
+          labelAr: action.labelAr,
+          description: action.descriptionEn,
+          descriptionAr: action.descriptionAr,
+          method: action.method,
+          path: action.defaultPath,
+          parametersSchemaJson: actionParamsToSchema(action.params),
+          riskLevel: action.risk,
+        })
+        .run();
+      insertedTools += 1;
+    }
+  }
+
+  return { insertedApp, insertedTools };
+}
+
+/**
+ * Idempotently seeds all official marketplace apps and their actions into SQLite.
+ * Runs once automatically unless forceMissing=true is triggered explicitly by an Admin sync action.
+ */
+export function ensureOfficialMarketplaceCatalogSeeded(forceMissing = false): {
+  seeded: boolean;
+  appsAdded: number;
+  toolsAdded: number;
+} {
+  if (!forceMissing && hasOfficialSeedMarker()) {
+    return { seeded: false, appsAdded: 0, toolsAdded: 0 };
+  }
+
+  const now = new Date().toISOString();
+  let appsAdded = 0;
+  let toolsAdded = 0;
+
+  const tx = sqliteDatabase.transaction(() => {
+    for (const manifest of APP_MARKETPLACE) {
+      const actions = APP_ACTIONS.filter((a) => a.appId === manifest.id);
+      const res = seedSingleManifestAndTools(manifest, actions, now);
+      if (res.insertedApp) appsAdded += 1;
+      toolsAdded += res.insertedTools;
+    }
+    writeOfficialSeedMarker(now);
+  });
+  tx.immediate();
+
+  return { seeded: true, appsAdded, toolsAdded };
+}

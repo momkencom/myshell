@@ -60,34 +60,23 @@ import {
   isDeviceSubPage,
 } from "./device-subpage-nav";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
-import { DockerSection } from "./docker-section";
 import { EnvSection } from "./env-section";
-import { FilesSection } from "./files-section";
 import { McpSection } from "./mcp-section";
-import { NginxSection } from "./nginx-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
-import { ProcessesSection } from "./processes-section";
-import { ServicesHubSection } from "./services-hub-section";
 import { AppsMarketplaceSection } from "./apps-marketplace-section";
-import { SystemctlSection } from "./systemctl-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
 import { CommandPalette } from "./command-palette";
+
 export type NavTab =
   | "overview"
   | "devices"
-  | "files"
   | "telemetry"
   | "deviceDetail"
-  | "services"
   | "apps"
-  | "docker"
-  | "processes"
-  | "nginx"
-  | "systemctl"
   | "vault"
   | "env"
   | "audit"
@@ -97,14 +86,8 @@ export type NavTab =
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
-  files: "/files",
   telemetry: "/telemetry",
-  services: "/services",
   apps: "/apps",
-  docker: "/docker",
-  processes: "/processes",
-  nginx: "/nginx",
-  systemctl: "/systemctl",
   vault: "/vault",
   env: "/env",
   audit: "/audit",
@@ -130,14 +113,8 @@ function resolveTabFromPath(pathname: string): {
     }
   }
   if (pathname === "/devices") return { tab: "devices" };
-  if (pathname === "/files") return { tab: "files" };
   if (pathname === "/telemetry") return { tab: "telemetry" };
-  if (pathname === "/services") return { tab: "services" };
   if (pathname === "/apps") return { tab: "apps" };
-  if (pathname === "/docker") return { tab: "docker" };
-  if (pathname === "/processes") return { tab: "processes" };
-  if (pathname === "/nginx") return { tab: "nginx" };
-  if (pathname === "/systemctl") return { tab: "systemctl" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
@@ -600,18 +577,12 @@ export function MyShellDashboard() {
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
-        { id: "files", label: t.nav.files, icon: FileText },
       ],
     },
     {
-      groupLabel: t.navGroups.servicesAndRuntimes,
+      groupLabel: locale === "ar" ? "التطبيقات والخدمات" : "Apps & Integrations",
       items: [
         { id: "apps", label: t.nav.apps, icon: Store },
-        { id: "services", label: t.nav.services, icon: Network },
-        { id: "docker", label: t.nav.docker, icon: Boxes },
-        { id: "processes", label: t.nav.processes, icon: Activity },
-        { id: "nginx", label: t.nav.nginx, icon: Globe },
-        { id: "systemctl", label: t.nav.systemctl, icon: Cpu },
       ],
     },
     {
@@ -641,10 +612,10 @@ export function MyShellDashboard() {
     icon: typeof LayoutDashboard;
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
-    { id: "services", label: t.navMobile.services, icon: Network },
+    { id: "apps", label: t.nav.apps, icon: Store },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
-    { id: "files", label: locale === "ar" ? "الملفات" : "Files", icon: FileText },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
+    { id: "mcp", label: t.nav.mcp, icon: Blocks },
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -653,17 +624,11 @@ export function MyShellDashboard() {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
     telemetry: { title: t.sections.telemetryTitle, desc: t.sections.telemetryDesc },
-    files: { title: t.sections.filesTitle, desc: t.sections.filesDesc },
     deviceDetail: {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
       desc: getDeviceSubPageMeta(deviceSubPage, locale).desc,
     },
-    services: { title: t.sections.servicesTitle, desc: t.sections.servicesDesc },
     apps: { title: t.sections.appsTitle, desc: t.sections.appsDesc },
-    docker: { title: t.sections.dockerTitle, desc: t.sections.dockerDesc },
-    processes: { title: t.sections.processesTitle, desc: t.sections.processesDesc },
-    nginx: { title: t.sections.nginxTitle, desc: t.sections.nginxDesc },
-    systemctl: { title: t.sections.systemctlTitle, desc: t.sections.systemctlDesc },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
@@ -1328,9 +1293,6 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
-                {activeTab === "files" && (
-                  <FilesSection devices={overview.devices} initialDeviceId={queryDeviceId} onOpenPairing={() => setPairingOpen(true)} />
-                )}
                 {activeTab === "devices" && (
                   <DevicesOverviewSection
                     devices={overview.devices}
@@ -1356,42 +1318,8 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
-                {activeTab === "services" && (
-                  <ServicesHubSection devices={overview.devices} onUpdated={fetchOverview} />
-                )}
                 {activeTab === "apps" && <AppsMarketplaceSection />}
-                {activeTab === "docker" && (
-                  <DockerSection
-                    devices={overview.devices}
-                    initialDeviceId={queryDeviceId}
-                    onOpenPairing={() => setPairingOpen(true)}
-                    onUpdated={fetchOverview}
-                  />
-                )}
-                {activeTab === "processes" && (
-                  <ProcessesSection
-                    devices={overview.devices}
-                    initialDeviceId={queryDeviceId}
-                    onOpenPairing={() => setPairingOpen(true)}
-                    onUpdated={fetchOverview}
-                  />
-                )}
-                {activeTab === "nginx" && (
-                  <NginxSection
-                    devices={overview.devices}
-                    initialDeviceId={queryDeviceId}
-                    onOpenPairing={() => setPairingOpen(true)}
-                    onUpdated={fetchOverview}
-                  />
-                )}
-                {activeTab === "systemctl" && (
-                  <SystemctlSection
-                    devices={overview.devices}
-                    initialDeviceId={queryDeviceId}
-                    onOpenPairing={() => setPairingOpen(true)}
-                    onUpdated={fetchOverview}
-                  />
-                )}
+
                 {activeTab === "vault" && (
                   <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}

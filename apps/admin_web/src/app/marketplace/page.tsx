@@ -1,24 +1,44 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Check, Edit, Globe, Plus, Sparkles, Trash2, Wrench, X } from "lucide-react";
+import {
+  Activity,
+  Edit,
+  Globe,
+  Layers,
+  Plus,
+  RefreshCw,
+  Search,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useAdmin } from "@/components/admin-providers";
 import {
   EmptyState,
   InlineConfirmButton,
+  KpiTile,
   LoadingBlock,
   PageHeader,
   StatusDot,
   SurfaceCard,
 } from "@/components/admin-ui";
+import {
+  MarketplaceToolBuilder,
+  serializeVisualTools,
+  toVisualToolDraft,
+  type VisualToolDraft,
+} from "@/components/marketplace-tool-builder";
 import { adminFetch } from "@/lib/admin-types";
 import { formatDateTime } from "@/lib/utils";
 
 interface MarketplaceToolRecord {
   id: string;
+  actionKey?: string | null;
   name: string;
+  labelAr?: string | null;
   description: string;
+  descriptionAr?: string | null;
   method: string;
   path: string;
   riskLevel: string;
@@ -29,42 +49,85 @@ interface MarketplaceAppRecord {
   id: string;
   slug: string;
   name: string;
+  publisher?: string;
   category: string;
   description: string;
+  docsUrl?: string | null;
+  protocolsJson?: string[];
+  authMethodsJson?: string[];
+  capabilitiesJson?: string[];
+  featured?: boolean;
+  recommendedTransport?: string;
   authType: string;
+  authHeaderName?: string | null;
   baseUrl: string;
   isPublished: boolean;
   oauthReady?: boolean;
+  requiresOAuthReady?: boolean;
   iconUrl?: string;
   createdAt: string;
   updatedAt: string;
   tools: MarketplaceToolRecord[];
 }
 
+interface ProbeResponsePayload {
+  appId: string;
+  targetBaseUrl: string;
+  reachable: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  contentType?: string;
+  error?: string;
+  toolsCount: number;
+  authType: string;
+  checkedAt: string;
+}
+
+const AUTH_METHOD_OPTIONS = [
+  { id: "oauth2", en: "OAuth 2.0", ar: "OAuth 2.0" },
+  { id: "token", en: "Bearer / Token", ar: "رمز الوصول" },
+  { id: "api_key", en: "API Key Header", ar: "مفتاح API" },
+  { id: "basic", en: "HTTP Basic", ar: "مصادقة Basic" },
+  { id: "none", en: "Public / None", ar: "عام بدون مفتاح" },
+];
+
 export default function AdminMarketplacePage() {
   const { ar, refreshNonce } = useAdmin();
   const [apps, setApps] = useState<MarketplaceAppRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingOfficial, setSyncingOfficial] = useState(false);
 
-  // Editor modal state
+  // Filters
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft">("all");
+
+  // Editor state
   const [editingApp, setEditingApp] = useState<MarketplaceAppRecord | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  const [publisher, setPublisher] = useState("MyShell");
   const [category, setCategory] = useState("AI & Developer Tools");
   const [description, setDescription] = useState("");
+  const [docsUrl, setDocsUrl] = useState("");
   const [authType, setAuthType] = useState("bearer_token");
+  const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
+  const [authMethods, setAuthMethods] = useState<string[]>(["token"]);
+  const [protocols, setProtocols] = useState<string[]>(["rest", "mcp"]);
+  const [recommendedTransport, setRecommendedTransport] = useState("direct-http");
+  const [featured, setFeatured] = useState(true);
   const [baseUrl, setBaseUrl] = useState("");
   const [isPublished, setIsPublished] = useState(false);
   const [iconUrl, setIconUrl] = useState("");
-  const [toolsJson, setToolsJson] = useState("[]");
+  const [visualTools, setVisualTools] = useState<VisualToolDraft[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // Sandbox testing modal state
-  const [testingApp, setTestingApp] = useState<MarketplaceAppRecord | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
+  // Live probe state
+  const [probingApp, setProbingApp] = useState<MarketplaceAppRecord | null>(null);
+  const [probeData, setProbeData] = useState<ProbeResponsePayload | null>(null);
+  const [probing, setProbing] = useState(false);
 
   // OpenAPI import state
   const [showOpenApiImport, setShowOpenApiImport] = useState(false);
@@ -85,33 +148,98 @@ export default function AdminMarketplacePage() {
     void loadApps();
   }, [refreshNonce]);
 
+  const categories = useMemo(() => {
+    const set = new Set(apps.map((a) => a.category).filter(Boolean));
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [apps]);
+
+  const filteredApps = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return apps.filter((app) => {
+      if (categoryFilter !== "all" && app.category !== categoryFilter) return false;
+      if (statusFilter === "published" && !app.isPublished) return false;
+      if (statusFilter === "draft" && app.isPublished) return false;
+      if (!q) return true;
+      const haystack = [
+        app.name,
+        app.slug,
+        app.category,
+        app.publisher ?? "",
+        app.baseUrl,
+        ...app.tools.map((t) => t.name),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [apps, search, categoryFilter, statusFilter]);
+
+  const totalToolsCount = useMemo(
+    () => apps.reduce((sum, app) => sum + app.tools.length, 0),
+    [apps],
+  );
+  const publishedCount = useMemo(
+    () => apps.filter((app) => app.isPublished).length,
+    [apps],
+  );
+
+  const handleSyncOfficialCatalog = async () => {
+    setSyncingOfficial(true);
+    const res = await adminFetch<{ ok: boolean; appsAdded: number; toolsAdded: number }>(
+      "/v1/admin/marketplace-catalog/sync-official",
+      { method: "POST" },
+    );
+    setSyncingOfficial(false);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    toast.success(
+      ar
+        ? `تمت مزامنة الكتالوج الرسمي (+${res.data.appsAdded} تطبيق، +${res.data.toolsAdded} أداة)`
+        : `Official catalog synced (+${res.data.appsAdded} apps, +${res.data.toolsAdded} tools)`,
+    );
+    void loadApps();
+  };
+
   const openCreateModal = () => {
     setIsCreating(true);
     setEditingApp(null);
     setSlug("");
     setName("");
-    setCategory("AI & Developer Tools");
+    setPublisher("MyShell");
+    setCategory("developer-tools");
     setDescription("");
+    setDocsUrl("");
     setAuthType("bearer_token");
+    setAuthHeaderName("X-API-Key");
+    setAuthMethods(["token"]);
+    setProtocols(["rest", "mcp"]);
+    setRecommendedTransport("direct-http");
+    setFeatured(true);
     setBaseUrl("https://api.example.com");
     setIsPublished(false);
     setIconUrl("");
-    setToolsJson(
-      JSON.stringify(
-        [
+    setShowOpenApiImport(false);
+    setVisualTools([
+      {
+        name: "execute_action",
+        labelAr: "تنفيذ إجراء",
+        description: "Execute action on upstream service",
+        descriptionAr: "تنفيذ إجراء على الخدمة المرتبطة",
+        method: "POST",
+        path: "/v1/execute",
+        riskLevel: "write",
+        parameters: [
           {
-            name: "execute_action",
-            description: "Execute action on upstream service",
-            method: "POST",
-            path: "/v1/execute",
-            riskLevel: "write",
-            parametersSchemaJson: { type: "object", properties: { prompt: { type: "string" } } },
+            key: "prompt",
+            type: "string",
+            required: true,
+            description: "Input payload or command parameter",
           },
         ],
-        null,
-        2,
-      ),
-    );
+      },
+    ]);
   };
 
   const openEditModal = (app: MarketplaceAppRecord) => {
@@ -119,13 +247,28 @@ export default function AdminMarketplacePage() {
     setEditingApp(app);
     setSlug(app.slug);
     setName(app.name);
+    setPublisher(app.publisher || "MyShell");
     setCategory(app.category);
     setDescription(app.description);
+    setDocsUrl(app.docsUrl ?? "");
     setAuthType(app.authType);
+    setAuthHeaderName(app.authHeaderName || "X-API-Key");
+    setAuthMethods(
+      Array.isArray(app.authMethodsJson) && app.authMethodsJson.length > 0
+        ? app.authMethodsJson
+        : [app.authType === "oauth2" || app.authType === "github_app" ? "oauth2" : "token"],
+    );
+    setProtocols(
+      Array.isArray(app.protocolsJson) && app.protocolsJson.length > 0
+        ? app.protocolsJson
+        : ["rest", "mcp"],
+    );
+    setRecommendedTransport(app.recommendedTransport || "direct-http");
+    setFeatured(Boolean(app.featured));
     setBaseUrl(app.baseUrl);
     setIsPublished(app.isPublished);
     setIconUrl(app.iconUrl ?? "");
-    setToolsJson(JSON.stringify(app.tools, null, 2));
+    setVisualTools(app.tools.map((t) => toVisualToolDraft(t)));
     setShowOpenApiImport(false);
   };
 
@@ -179,7 +322,7 @@ export default function AdminMarketplacePage() {
     }
     if (spec.baseUrl) setBaseUrl(spec.baseUrl);
     if (spec.description && !description.trim()) setDescription(spec.description);
-    setToolsJson(JSON.stringify(spec.tools, null, 2));
+    setVisualTools(spec.tools.map((t) => toVisualToolDraft(t)));
     setShowOpenApiImport(false);
     toast.success(
       ar
@@ -188,27 +331,52 @@ export default function AdminMarketplacePage() {
     );
   };
 
+  const toggleAuthMethod = (methodId: string) => {
+    setAuthMethods((prev) =>
+      prev.includes(methodId)
+        ? prev.length > 1
+          ? prev.filter((item) => item !== methodId)
+          : prev
+        : [...prev, methodId],
+    );
+  };
+
+  const toggleProtocol = (proto: string) => {
+    setProtocols((prev) =>
+      prev.includes(proto)
+        ? prev.length > 1
+          ? prev.filter((item) => item !== proto)
+          : prev
+        : [...prev, proto],
+    );
+  };
+
   const handleSaveApp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
-    let parsedTools = [];
-    try {
-      parsedTools = JSON.parse(toolsJson);
-    } catch {
-      setSaving(false);
-      return void toast.error(ar ? "صيغة JSON للأدوات غير صحيحة" : "Invalid JSON format for tools");
+    if (!slug.trim() || !name.trim() || !baseUrl.trim()) {
+      toast.error(ar ? "المعرف والاسم والرابط الأساسي حقول مطلوبة" : "Slug, name, and base URL are required");
+      return;
     }
 
+    setSaving(true);
+    const serializedTools = serializeVisualTools(visualTools);
     const payload = {
       slug: slug.trim(),
       name: name.trim(),
+      publisher: publisher.trim() || "MyShell",
       category: category.trim(),
       description: description.trim(),
+      docsUrl: docsUrl.trim() || null,
+      protocols,
+      authMethods,
+      featured,
+      recommendedTransport,
       authType,
+      authHeaderName: authType === "api_key" ? authHeaderName.trim() || "X-API-Key" : null,
       baseUrl: baseUrl.trim(),
       isPublished,
       iconUrl: iconUrl.trim() || undefined,
-      tools: parsedTools,
+      tools: serializedTools,
     };
 
     const endpoint = isCreating
@@ -293,26 +461,16 @@ export default function AdminMarketplacePage() {
     void loadApps();
   };
 
-  const handleRunHealthSandbox = async (app: MarketplaceAppRecord) => {
-    setTestingApp(app);
-    setTesting(true);
-    setTestResult(null);
-    const res = await adminFetch<{
-      appId: string;
-      targetBaseUrl: string;
-      reachable: boolean;
-      httpStatus: number | null;
-      latencyMs: number;
-      contentType?: string;
-      error?: string;
-      toolsCount: number;
-      authType: string;
-      checkedAt: string;
-    }>(`/v1/admin/marketplace-catalog/${encodeURIComponent(app.id)}/probe`, {
-      method: "POST",
-    });
+  const handleProbeEndpoint = async (app: MarketplaceAppRecord) => {
+    setProbingApp(app);
+    setProbing(true);
+    setProbeData(null);
+    const res = await adminFetch<ProbeResponsePayload>(
+      `/v1/admin/marketplace-catalog/${encodeURIComponent(app.id)}/probe`,
+      { method: "POST" },
+    );
     if (res.ok) {
-      setTestResult(JSON.stringify(res.data, null, 2));
+      setProbeData(res.data);
       if (res.data.reachable) {
         toast.success(
           ar
@@ -327,10 +485,20 @@ export default function AdminMarketplacePage() {
         );
       }
     } else {
-      setTestResult(JSON.stringify({ reachable: false, error: res.error }, null, 2));
+      setProbeData({
+        appId: app.id,
+        targetBaseUrl: app.baseUrl,
+        reachable: false,
+        httpStatus: null,
+        latencyMs: 0,
+        error: res.error,
+        toolsCount: app.tools.length,
+        authType: app.authType,
+        checkedAt: new Date().toISOString(),
+      });
       toast.error(res.error);
     }
-    setTesting(false);
+    setProbing(false);
   };
 
   return (
@@ -340,20 +508,54 @@ export default function AdminMarketplacePage() {
         title={ar ? "إدارة كتالوج تطبيقات المتجر والنشر" : "Marketplace Catalog & Publishing Control"}
         description={
           ar
-            ? "إنشاء وتعديل ونشر التطبيقات الديناميكية ومجموعات أدوات MCP لتتصل الحسابات الفردية بالمنصة بسهولة."
-            : "Author, test sandbox endpoints, and publish dynamic apps to the platform marketplace with universal authentication."
+            ? "إدارة التطبيقات الرسمية والمخصصة، وبناء أدوات MCP مرئياً، واستيراد OpenAPI وفحص نقاط النهاية مباشرة من قاعدة البيانات."
+            : "Author marketplace integrations visually, import OpenAPI schemas, probe live endpoints, and govern publication from SQLite."
         }
         actions={
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{ar ? "إضافة تطبيق جديد" : "Create Marketplace App"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingOfficial}
+              onClick={() => void handleSyncOfficialCatalog()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingOfficial ? "animate-spin" : ""}`} />
+              <span>{ar ? "مزامنة الكتالوج الرسمي" : "Sync Official Catalog"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:opacity-90 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4" />
+              <span>{ar ? "إضافة تطبيق جديد" : "Create Marketplace App"}</span>
+            </button>
+          </div>
         }
       />
+
+      {/* KPI Strip */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <KpiTile
+          label={ar ? "تطبيقات الكتالوج" : "Catalog Applications"}
+          value={apps.length}
+          meta={ar ? "مخزنة بالكامل في SQLite" : "Database-backed catalog"}
+          icon={<Layers className="h-4 w-4" />}
+        />
+        <KpiTile
+          label={ar ? "التطبيقات المنشورة" : "Published"}
+          value={publishedCount}
+          meta={ar ? `${apps.length - publishedCount} مسودة` : `${apps.length - publishedCount} drafts`}
+          tone="positive"
+          icon={<Globe className="h-4 w-4" />}
+        />
+        <KpiTile
+          label={ar ? "إجمالي الأدوات" : "Registered Tools"}
+          value={totalToolsCount}
+          meta={ar ? "مكتشفة عبر بوابات MCP" : "Exposed to MCP gateways"}
+          icon={<Wrench className="h-4 w-4" />}
+        />
+      </div>
 
       {(isCreating || editingApp) && (
         <SurfaceCard
@@ -368,8 +570,8 @@ export default function AdminMarketplacePage() {
           }
           description={
             ar
-              ? "عرّف مسارات التطبيق والأدوات ومصادقة الاستدعاء."
-              : "Define app metadata, base endpoint URL, risk levels, and discovered tool definitions."
+              ? "اضبط بيانات التطبيق والمصادقة ثم أنشئ الأدوات مرئياً أو عبر OpenAPI."
+              : "Configure app metadata, authentication methods, and visual MCP tool definitions."
           }
           actions={
             <button
@@ -384,8 +586,8 @@ export default function AdminMarketplacePage() {
             </button>
           }
         >
-          <form onSubmit={handleSaveApp} className="space-y-4 p-4">
-            <div className="grid gap-4 sm:grid-cols-3">
+          <form onSubmit={handleSaveApp} className="space-y-5 p-4">
+            <div className="grid gap-4 sm:grid-cols-4">
               <div>
                 <label className="block text-xs font-medium text-foreground">
                   {ar ? "معرف الرابط (Slug)" : "Slug (URL identifier)"}
@@ -416,6 +618,19 @@ export default function AdminMarketplacePage() {
 
               <div>
                 <label className="block text-xs font-medium text-foreground">
+                  {ar ? "الناشر" : "Publisher"}
+                </label>
+                <input
+                  type="text"
+                  value={publisher}
+                  onChange={(e) => setPublisher(e.target.value)}
+                  placeholder="MyShell"
+                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-foreground">
                   {ar ? "التصنيف" : "Category"}
                 </label>
                 <input
@@ -423,24 +638,26 @@ export default function AdminMarketplacePage() {
                   required
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
-                  placeholder="Developer Tools"
+                  placeholder="developer-tools"
                   className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
                 />
               </div>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-4">
               <div>
                 <label className="block text-xs font-medium text-foreground">
-                  {ar ? "طريقة المصادقة" : "Auth Type"}
+                  {ar ? "المصادقة الأساسية" : "Primary Auth Type"}
                 </label>
                 <select
                   value={authType}
                   onChange={(e) => {
                     const nextType = e.target.value;
                     setAuthType(nextType);
-                    if (isCreating && (nextType === "oauth2" || nextType === "github_app")) {
-                      setIsPublished(false);
+                    if (nextType === "oauth2" || nextType === "github_app") {
+                      if (!authMethods.includes("oauth2")) {
+                        setAuthMethods((prev) => ["oauth2", ...prev]);
+                      }
                     }
                   }}
                   className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
@@ -454,6 +671,20 @@ export default function AdminMarketplacePage() {
                 </select>
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "النقل الموصى به" : "Recommended Transport"}
+                </label>
+                <select
+                  value={recommendedTransport}
+                  onChange={(e) => setRecommendedTransport(e.target.value)}
+                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="direct-http">{ar ? "اتصال HTTP مباشر" : "Direct HTTP"}</option>
+                  <option value="device-tunnel">{ar ? "عبر نفق الجهاز" : "Device Agent Tunnel"}</option>
+                </select>
+              </div>
+
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-foreground">
                   {ar ? "رابط نقطة النهاية الأساسي (Base URL)" : "Base Endpoint URL"}
@@ -461,6 +692,7 @@ export default function AdminMarketplacePage() {
                 <input
                   type="url"
                   required
+                  dir="ltr"
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="https://api.github.com"
@@ -469,35 +701,122 @@ export default function AdminMarketplacePage() {
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-foreground">
-                {ar ? "الوصف" : "Description"}
-              </label>
-              <textarea
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Connect repositories, issues, and pull requests..."
-                className="mt-1 w-full rounded-md border border-input bg-background p-2.5 text-xs text-foreground"
-              />
+            <div className="grid gap-4 sm:grid-cols-3">
+              {authType === "api_key" && (
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "اسم ترويسة المفتاح" : "API Key Header Name"}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={authHeaderName}
+                    onChange={(e) => setAuthHeaderName(e.target.value)}
+                    placeholder="X-API-Key"
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                  />
+                </div>
+              )}
+
+              <div className={authType === "api_key" ? "" : "sm:col-span-2"}>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "رابط التوثيق (اختياري)" : "Documentation URL (optional)"}
+                </label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={docsUrl}
+                  onChange={(e) => setDocsUrl(e.target.value)}
+                  placeholder="https://docs.example.com"
+                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "البروتوكولات المدعومة" : "Supported Protocols"}
+                </label>
+                <div className="mt-1.5 flex items-center gap-2">
+                  {["rest", "mcp"].map((proto) => {
+                    const active = protocols.includes(proto);
+                    return (
+                      <button
+                        key={proto}
+                        type="button"
+                        onClick={() => toggleProtocol(proto)}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium uppercase whitespace-nowrap shrink-0 ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {proto}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
                 <label className="block text-xs font-medium text-foreground">
-                  {ar ? "تعريفات أدوات MCP (JSON)" : "MCP Tool Definitions (JSON Array)"}
+                  {ar ? "الوصف" : "Description"}
                 </label>
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Connect repositories, issues, and pull requests..."
+                  className="mt-1 w-full rounded-md border border-input bg-background p-2.5 text-xs text-foreground"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "طرق الربط المتاحة للمستخدمين" : "Allowed User Connect Methods"}
+                </label>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {AUTH_METHOD_OPTIONS.map((opt) => {
+                    const active = authMethods.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => toggleAuthMethod(opt.id)}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {ar ? opt.ar : opt.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* OpenAPI Import + Visual Tool Builder */}
+            <div className="space-y-3 border-t border-border/70 pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {ar
+                    ? "استورد أدوات تلقائياً من OpenAPI أو صمّم كل أداة ومعاملاتها مباشرة أدناه."
+                    : "Auto-import endpoints from an OpenAPI spec or construct tools and input parameters visually below."}
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowOpenApiImport((v) => !v)}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0"
+                  className="inline-flex h-7.5 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0"
                 >
                   <Wrench className="h-3 w-3 text-primary" />
                   <span>
                     {showOpenApiImport
                       ? ar
-                        ? "إخفاء الاستيراد"
-                        : "Hide Importer"
+                        ? "إخفاء مستورد OpenAPI"
+                        : "Hide OpenAPI Importer"
                       : ar
                         ? "استيراد OpenAPI"
                         : "Import OpenAPI"}
@@ -572,25 +891,36 @@ export default function AdminMarketplacePage() {
                 </div>
               )}
 
-              <textarea
-                rows={6}
-                dir="ltr"
-                value={toolsJson}
-                onChange={(e) => setToolsJson(e.target.value)}
-                className="mt-1 w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground"
+              <MarketplaceToolBuilder
+                ar={ar}
+                tools={visualTools}
+                onChange={setVisualTools}
+                onInvalidJsonError={(msg) => toast.error(msg)}
               />
             </div>
 
-            <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isPublished}
-                  onChange={(e) => setIsPublished(e.target.checked)}
-                  className="h-4 w-4 rounded border-input accent-primary"
-                />
-                <span>{ar ? "نشر فوري في المتجر العام" : "Publish immediately to marketplace"}</span>
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isPublished}
+                    onChange={(e) => setIsPublished(e.target.checked)}
+                    className="h-4 w-4 rounded border-input accent-primary"
+                  />
+                  <span>{ar ? "نشر في المتجر العام" : "Publish to marketplace"}</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={featured}
+                    onChange={(e) => setFeatured(e.target.checked)}
+                    className="h-4 w-4 rounded border-input accent-primary"
+                  />
+                  <span>{ar ? "تطبيق مميز" : "Featured app"}</span>
+                </label>
+              </div>
 
               <div className="flex items-center gap-2">
                 <button
@@ -624,14 +954,14 @@ export default function AdminMarketplacePage() {
         </SurfaceCard>
       )}
 
-      {testingApp && (
+      {probingApp && (
         <SurfaceCard
-          title={ar ? `اختبار الاتصال — ${testingApp.name}` : `Health Sandbox Test — ${testingApp.name}`}
-          description={ar ? "فحص نقطة النهاية والتحقق من الاستجابة واكتشاف الأدوات." : "Live endpoint reachability test and schema discovery verification."}
+          title={ar ? `فحص نقطة النهاية الحية — ${probingApp.name}` : `Live Endpoint Probe — ${probingApp.name}`}
+          description={ar ? "تحقق مباشر من استجابة الخادم وزمن الوصول." : "Direct HTTP reachability verification and response latency."}
           actions={
             <button
               type="button"
-              onClick={() => setTestingApp(null)}
+              onClick={() => setProbingApp(null)}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-muted-foreground hover:text-foreground"
             >
               <X className="h-3.5 w-3.5" />
@@ -639,17 +969,48 @@ export default function AdminMarketplacePage() {
           }
         >
           <div className="space-y-4 p-4">
-            {testing ? (
+            {probing ? (
               <LoadingBlock rows={3} />
-            ) : (
-              <pre dir="ltr" className="max-h-64 overflow-auto rounded border bg-background p-3 font-mono text-xs text-foreground whitespace-pre-wrap break-all">
-                {testResult}
-              </pre>
-            )}
+            ) : probeData ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-4 text-xs">
+                  <div className="rounded-md border border-border/80 bg-background p-3">
+                    <p className="text-muted-foreground">{ar ? "الحالة" : "Reachability"}</p>
+                    <div className="mt-1">
+                      <StatusDot
+                        tone={probeData.reachable ? "positive" : "danger"}
+                        label={probeData.reachable ? (ar ? "متاح" : "Reachable") : (ar ? "غير متاح" : "Unreachable")}
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-border/80 bg-background p-3">
+                    <p className="text-muted-foreground">HTTP Status</p>
+                    <p className="mt-1 font-mono font-semibold tabular-nums text-foreground">
+                      {probeData.httpStatus ?? "—"}
+                    </p>
+                  </div>
+                  <div className="rounded-md border border-border/80 bg-background p-3">
+                    <p className="text-muted-foreground">{ar ? "زمن الاستجابة" : "Latency"}</p>
+                    <p className="mt-1 font-mono font-semibold tabular-nums text-foreground">
+                      {probeData.latencyMs} ms
+                    </p>
+                  </div>
+                  <div className="rounded-md border border-border/80 bg-background p-3">
+                    <p className="text-muted-foreground">{ar ? "الأدوات" : "Tools"}</p>
+                    <p className="mt-1 font-mono font-semibold tabular-nums text-foreground">
+                      {probeData.toolsCount}
+                    </p>
+                  </div>
+                </div>
+                <pre dir="ltr" className="max-h-56 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs text-foreground whitespace-pre-wrap break-all">
+                  {JSON.stringify(probeData, null, 2)}
+                </pre>
+              </>
+            ) : null}
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => setTestingApp(null)}
+                onClick={() => setProbingApp(null)}
                 className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
               >
                 {ar ? "إغلاق" : "Close"}
@@ -659,17 +1020,77 @@ export default function AdminMarketplacePage() {
         </SurfaceCard>
       )}
 
+      {/* Search & Filters */}
+      <div className="flex flex-col gap-3 rounded-lg border border-border/80 bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="pointer-events-none absolute top-1/2 start-3 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={ar ? "ابحث بالاسم، المعرف، الرابط، أو اسم الأداة..." : "Filter by name, slug, URL, or tool..."}
+            className="h-8.5 w-full rounded-md border border-input bg-background ps-8 pe-3 text-xs text-foreground"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="h-8.5 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+          >
+            <option value="all">{ar ? "جميع التصنيفات" : "All categories"}</option>
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+            {(
+              [
+                { id: "all", en: "All", ar: "الكل" },
+                { id: "published", en: "Published", ar: "منشور" },
+                { id: "draft", en: "Draft", ar: "مسودة" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  statusFilter === tab.id
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {ar ? tab.ar : tab.en}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       <SurfaceCard>
         {loading ? (
           <LoadingBlock rows={6} />
-        ) : apps.length === 0 ? (
+        ) : filteredApps.length === 0 ? (
           <EmptyState
             icon={<Globe className="h-6 w-6" />}
-            title={ar ? "لا توجد تطبيقات في الكتالوج حالياً" : "No marketplace apps in catalog yet"}
+            title={
+              apps.length === 0
+                ? ar
+                  ? "لا توجد تطبيقات في الكتالوج حالياً"
+                  : "No marketplace apps in catalog yet"
+                : ar
+                  ? "لا توجد تطبيقات مطابقة للتصفية الحالية"
+                  : "No marketplace apps match current filters"
+            }
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-start text-xs">
+            <table className="w-full min-w-[940px] text-start text-xs">
               <thead className="border-b border-border/80 bg-muted/40 text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "التطبيق" : "App"}</th>
@@ -682,27 +1103,35 @@ export default function AdminMarketplacePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
-                {apps.map((app) => {
+                {filteredApps.map((app) => {
                   const isBusy = busyId === app.id;
-                  const requiresOAuth = app.authType === "oauth2" || app.authType === "github_app";
+                  const isOAuth = app.authType === "oauth2" || app.authType === "github_app";
                   const oauthReady = Boolean(app.oauthReady);
+                  const blocksPublish = Boolean(app.requiresOAuthReady) && !oauthReady;
                   return (
                     <tr key={app.id} className="hover:bg-accent/40">
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-foreground">{app.name}</p>
+                        <div className="flex items-center gap-2 text-foreground">
+                          <p className="font-semibold">{app.name}</p>
+                          <span className="text-[11px] text-muted-foreground">
+                            · {app.publisher || "MyShell"}
+                          </span>
+                        </div>
                         <p dir="ltr" className="font-mono text-[11px] text-muted-foreground rtl:text-right">
                           /{app.slug} · {app.baseUrl}
                         </p>
                       </td>
                       <td className="px-4 py-3">
                         <p className="text-foreground">{app.category}</p>
-                        <p className="font-mono text-[11px] text-muted-foreground">{app.authType}</p>
+                        <p className="font-mono text-[11px] text-muted-foreground">
+                          {app.authType} · {app.recommendedTransport || "direct-http"}
+                        </p>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-foreground">
                         {app.tools.length} {ar ? "أداة" : "tools"}
                       </td>
                       <td className="px-4 py-3">
-                        {requiresOAuth ? (
+                        {isOAuth ? (
                           oauthReady ? (
                             <StatusDot tone="positive" label={ar ? "OAuth جاهز" : "OAuth Ready"} />
                           ) : (
@@ -712,7 +1141,15 @@ export default function AdminMarketplacePage() {
                             >
                               <StatusDot
                                 tone="warning"
-                                label={ar ? "إعداد OAuth مطلوب" : "Needs OAuth Setup"}
+                                label={
+                                  blocksPublish
+                                    ? ar
+                                      ? "إعداد OAuth مطلوب"
+                                      : "Needs OAuth Setup"
+                                    : ar
+                                      ? "OAuth اختياري (Token متاح)"
+                                      : "Token ready · OAuth optional"
+                                }
                               />
                             </a>
                           )
@@ -736,11 +1173,11 @@ export default function AdminMarketplacePage() {
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void handleRunHealthSandbox(app)}
-                            title={ar ? "اختبار الصحة" : "Test endpoint health"}
+                            onClick={() => void handleProbeEndpoint(app)}
+                            title={ar ? "فحص نقطة النهاية" : "Probe live endpoint"}
                             className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground"
                           >
-                            <Sparkles className="h-3.5 w-3.5 text-primary" />
+                            <Activity className="h-3.5 w-3.5 text-primary" />
                           </button>
                           <button
                             type="button"
@@ -755,7 +1192,7 @@ export default function AdminMarketplacePage() {
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleTogglePublish(app)}
-                            className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            className={`rounded border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                               app.isPublished
                                 ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
                                 : "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"

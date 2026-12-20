@@ -44,22 +44,14 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { authFetch, useLocale } from "@/components/providers";
-import { DeviceConsole } from "./device-console";
 import { DeviceManagementActions } from "./device-management-actions";
 import {
   buildDeviceSubPageHref,
   type DeviceSubPage,
   DeviceSubPageNav,
   getDeviceSubPageMeta,
-  isRuntimeSubSection,
-  type RuntimeSubSection,
 } from "./device-subpage-nav";
-import { DockerSection } from "./docker-section";
-import { FilesSection } from "./files-section";
-import { NginxSection } from "./nginx-section";
-import { ProcessesSection } from "./processes-section";
 import { SemanticStatus } from "./status-label";
-import { SystemctlSection } from "./systemctl-section";
 
 interface DeviceDetailSectionProps {
   device: DeviceRecord | null;
@@ -100,17 +92,6 @@ export function DeviceDetailSection({
   const { t, dir, locale } = useLocale();
   const ar = locale === "ar";
   const router = useRouter();
-
-  const [runtimeSection, setRuntimeSection] = React.useState<RuntimeSubSection>("docker");
-
-  // Sync runtime sub-section from URL query param on mount/route change
-  React.useEffect(() => {
-    if (subPage !== "runtimes" || typeof window === "undefined") return;
-    const requested = new URLSearchParams(window.location.search).get("section");
-    if (isRuntimeSubSection(requested)) {
-      setRuntimeSection(requested);
-    }
-  }, [subPage, device?.id]);
 
   // Audit activity state
   const [auditEvents, setAuditEvents] = React.useState<AuditEventRecord[]>([]);
@@ -469,57 +450,6 @@ export function DeviceDetailSection({
     }
   };
 
-  const switchRuntimeSection = (section: RuntimeSubSection) => {
-    setRuntimeSection(section);
-    router.replace(buildDeviceSubPageHref(device.id, "runtimes", section), { scroll: false });
-  };
-
-  const quickWorkspaces = [
-    {
-      href: buildDeviceSubPageHref(device.id, "console"),
-      label: ar ? "الطرفية" : "Console",
-      desc: ar ? "تنفيذ الأوامر والأدوات" : "Run commands and presets",
-      icon: Terminal,
-    },
-    {
-      href: buildDeviceSubPageHref(device.id, "files"),
-      label: ar ? "الملفات" : "Files",
-      desc: ar ? "تصفح المسارات المسموحة" : "Browse allowed paths",
-      icon: FolderOpen,
-    },
-    {
-      href: buildDeviceSubPageHref(device.id, "runtimes", "docker"),
-      label: t.nav.docker,
-      desc: ar ? "الحاويات والسجلات" : "Containers and logs",
-      icon: Boxes,
-    },
-    {
-      href: buildDeviceSubPageHref(device.id, "runtimes", "processes"),
-      label: t.nav.processes,
-      desc: ar ? "العمليات قيد التشغيل" : "Running processes",
-      icon: Activity,
-    },
-    {
-      href: buildDeviceSubPageHref(device.id, "runtimes", "nginx"),
-      label: t.nav.nginx,
-      desc: ar ? "مواقع الويب والإعدادات" : "Web sites and configs",
-      icon: Globe,
-    },
-    {
-      href: buildDeviceSubPageHref(device.id, "runtimes", "systemctl"),
-      label: t.nav.systemctl,
-      desc: ar ? "وحدات النظام والخدمات" : "System units and services",
-      icon: Cpu,
-    },
-  ];
-
-  const runtimeTabs: Array<{ id: RuntimeSubSection; label: string; icon: typeof Boxes }> = [
-    { id: "docker", label: t.nav.docker, icon: Boxes },
-    { id: "processes", label: t.nav.processes, icon: Activity },
-    { id: "nginx", label: t.nav.nginx, icon: Globe },
-    { id: "systemctl", label: t.nav.systemctl, icon: Cpu },
-  ];
-
   return (
     <section className="space-y-6">
       {/* Full-Page Device Header */}
@@ -541,13 +471,7 @@ export function DeviceDetailSection({
               <Select
                 value={device.id}
                 onValueChange={(nextId) => {
-                  router.push(
-                    buildDeviceSubPageHref(
-                      nextId,
-                      subPage,
-                      subPage === "runtimes" ? runtimeSection : undefined,
-                    ),
-                  );
+                  router.push(buildDeviceSubPageHref(nextId, subPage));
                 }}
               >
                 <SelectTrigger
@@ -938,34 +862,7 @@ export function DeviceDetailSection({
             </Card>
           </div>
 
-          {/* Workspaces Quick Jump */}
-          <Card className="gap-3 py-4 shadow-none">
-            <CardHeader className="px-5 pb-0">
-              <CardTitle className="text-sm font-semibold">
-                {ar ? "صفحات إدارة الجهاز" : "Device workspaces"}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-5">
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {quickWorkspaces.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      className="flex items-center gap-3 rounded-lg border p-3.5 transition-colors hover:bg-muted/40"
-                    >
-                      <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{item.label}</div>
-                        <div className="text-xs text-muted-foreground truncate">{item.desc}</div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
+
 
           {/* Recent Activity Preview */}
           <Card className="gap-3 py-4 shadow-none">
@@ -1029,92 +926,7 @@ export function DeviceDetailSection({
         </div>
       )}
 
-      {/* SUB-PAGE: CONSOLE */}
-      {subPage === "console" && (
-        <Card className="py-5 shadow-none">
-          <CardContent className="px-5">
-            <DeviceConsole
-              device={device}
-              onUpdated={onUpdated}
-              onSwitchToPolicy={() => router.push(buildDeviceSubPageHref(device.id, "policy"))}
-            />
-          </CardContent>
-        </Card>
-      )}
 
-      {/* SUB-PAGE: FILES */}
-      {subPage === "files" && (
-        <FilesSection
-          devices={[device]}
-          initialDeviceId={device.id}
-          onOpenPairing={onOpenPairing}
-        />
-      )}
-
-      {/* SUB-PAGE: RUNTIMES */}
-      {subPage === "runtimes" && (
-        <div className="space-y-4">
-          <div
-            role="group"
-            aria-label={ar ? "أقسام بيئات التشغيل" : "Runtime sections"}
-            className="inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg bg-muted p-1"
-          >
-            {runtimeTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = runtimeSection === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => switchRuntimeSection(tab.id)}
-                  aria-pressed={active}
-                  className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {runtimeSection === "docker" && (
-            <DockerSection
-              devices={[device]}
-              initialDeviceId={device.id}
-              onOpenPairing={onOpenPairing}
-              onUpdated={onUpdated}
-            />
-          )}
-          {runtimeSection === "processes" && (
-            <ProcessesSection
-              devices={[device]}
-              initialDeviceId={device.id}
-              onOpenPairing={onOpenPairing}
-              onUpdated={onUpdated}
-            />
-          )}
-          {runtimeSection === "nginx" && (
-            <NginxSection
-              devices={[device]}
-              initialDeviceId={device.id}
-              onOpenPairing={onOpenPairing}
-              onUpdated={onUpdated}
-            />
-          )}
-          {runtimeSection === "systemctl" && (
-            <SystemctlSection
-              devices={[device]}
-              initialDeviceId={device.id}
-              onOpenPairing={onOpenPairing}
-              onUpdated={onUpdated}
-            />
-          )}
-        </div>
-      )}
 
       {/* SUB-PAGE: POLICY */}
       {subPage === "policy" && (

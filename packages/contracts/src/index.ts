@@ -208,6 +208,17 @@ export interface AppManifestRecord {
   docsUrl?: string;
   recommendedTransport?: "device-tunnel" | "direct-http";
   plannedTriggers?: string[];
+  visibility?: "global" | "private";
+  isPrivate?: boolean;
+  ownerUid?: string | null;
+  authHeaderName?: string;
+  authType?: string;
+  authStrategy?: "oauth2" | "github-app" | "token" | "api-key" | "basic" | "none";
+  isOfficialOAuth?: boolean;
+  oauthReady?: boolean;
+  isDynamic?: boolean;
+  isPublished?: boolean;
+  toolsCount?: number;
 }
 
 export interface AppInstallationRecord {
