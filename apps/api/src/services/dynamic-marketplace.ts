@@ -286,12 +286,9 @@ function readPrivateUserDbRow(
   }
 }
 
-function parseProtocols(raw: unknown): AppProtocol[] {
-  if (Array.isArray(raw)) {
-    const list = raw.filter((v): v is AppProtocol => v === "rest" || v === "mcp");
-    if (list.length > 0) return list;
-  }
-  return ["rest", "mcp"];
+function parseProtocols(_raw: unknown): AppProtocol[] {
+  // Dynamic marketplace entries represent MCP servers exclusively.
+  return ["mcp"];
 }
 
 function parseAuthMethods(raw: unknown, authType: string): AppAuthMethod[] {
