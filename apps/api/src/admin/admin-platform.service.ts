@@ -1471,7 +1471,7 @@ export async function upsertAdminMarketplaceApp(input: {
       ? input.capabilities.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).slice(0, 20)
       : Array.isArray(input.tools) && input.tools.length > 0
         ? input.tools.slice(0, 8).map((t) => t.name.trim()).filter(Boolean)
-        : existing[0]?.capabilitiesJson ?? ["http.request"];
+        : existing[0]?.capabilitiesJson?.filter((c) => c !== "http.request") ?? ["tools.list", "tools.call"];
   const cleanTransport =
     input.recommendedTransport === "device-tunnel"
       ? "device-tunnel"
