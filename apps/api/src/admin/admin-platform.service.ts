@@ -1258,6 +1258,11 @@ export async function listAdminMarketplaceCatalog() {
           ? isAppOAuthReady(app.slug)
           : true,
       requiresOAuthReady: requiresOAuthBeforePublish(app.authType, app.authMethodsJson),
+      // Keep the discovery fields in the admin API response so the UI can
+      // render the persisted status, timestamp, and failure reason.
+      mcpDiscoveryStatus: app.mcpDiscoveryStatus ?? "pending",
+      mcpDiscoveredAt: app.mcpDiscoveredAt ?? null,
+      mcpDiscoveryError: app.mcpDiscoveryError ?? null,
       tools: toolsByApp.get(app.id) ?? [],
     })),
   };
