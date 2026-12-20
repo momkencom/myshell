@@ -59,6 +59,9 @@ interface MarketplaceAppRecord {
   oauthReady?: boolean;
   requiresOAuthReady?: boolean;
   iconUrl?: string;
+  mcpDiscoveryStatus?: "pending" | "discovering" | "ready" | "error";
+  mcpDiscoveredAt?: string | null;
+  mcpDiscoveryError?: string | null;
   createdAt: string;
   updatedAt: string;
   tools: MarketplaceToolRecord[];
@@ -883,6 +886,7 @@ export default function AdminMarketplacePage() {
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "التطبيق" : "App"}</th>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "التصنيف والربط" : "Category & Auth"}</th>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "الأدوات" : "Tools"}</th>
+                  <th className="px-4 py-2.5 text-start font-medium">{ar ? "اكتشاف MCP" : "MCP Discovery"}</th>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "جاهزية المصادقة" : "Auth Readiness"}</th>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "حالة النشر" : "Publication"}</th>
                   <th className="px-4 py-2.5 text-start font-medium">{ar ? "التحديث" : "Updated"}</th>
@@ -924,6 +928,36 @@ export default function AdminMarketplacePage() {
                       </td>
                       <td className="px-4 py-3 tabular-nums text-foreground">
                         {app.tools.length} {ar ? "أداة" : "tools"}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusDot
+                          tone={
+                            app.mcpDiscoveryStatus === "ready"
+                              ? "positive"
+                              : app.mcpDiscoveryStatus === "error"
+                                ? "danger"
+                                : "warning"
+                          }
+                          label={
+                            app.mcpDiscoveryStatus === "ready"
+                              ? (ar ? "مكتشف" : "Discovered")
+                              : app.mcpDiscoveryStatus === "error"
+                                ? (ar ? "فشل" : "Failed")
+                                : app.mcpDiscoveryStatus === "discovering"
+                                  ? (ar ? "جارٍ الاكتشاف" : "Discovering")
+                                  : (ar ? "بانتظار الاكتشاف" : "Pending")
+                          }
+                        />
+                        {app.mcpDiscoveredAt && (
+                          <p className="mt-1 text-[10px] text-muted-foreground">
+                            {formatDateTime(app.mcpDiscoveredAt, ar)}
+                          </p>
+                        )}
+                        {app.mcpDiscoveryError && (
+                          <p className="mt-1 max-w-40 truncate text-[10px] text-destructive" title={app.mcpDiscoveryError}>
+                            {app.mcpDiscoveryError}
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         {isOAuth ? (
