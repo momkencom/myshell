@@ -115,7 +115,7 @@ export default function AdminMarketplacePage() {
   const [authType, setAuthType] = useState("bearer_token");
   const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
   const [authMethods, setAuthMethods] = useState<string[]>(["token"]);
-  const [protocols, setProtocols] = useState<string[]>(["rest", "mcp"]);
+  const protocols = ["mcp"];
   const [recommendedTransport, setRecommendedTransport] = useState("direct-http");
   const [featured, setFeatured] = useState(true);
   const [baseUrl, setBaseUrl] = useState("");
@@ -214,7 +214,7 @@ export default function AdminMarketplacePage() {
     setAuthType("bearer_token");
     setAuthHeaderName("X-API-Key");
     setAuthMethods(["token"]);
-    setProtocols(["rest", "mcp"]);
+    // Marketplace entries are MCP servers only.
     setRecommendedTransport("direct-http");
     setFeatured(true);
     setBaseUrl("https://api.example.com");
@@ -258,11 +258,7 @@ export default function AdminMarketplacePage() {
         ? app.authMethodsJson
         : [app.authType === "oauth2" || app.authType === "github_app" ? "oauth2" : "token"],
     );
-    setProtocols(
-      Array.isArray(app.protocolsJson) && app.protocolsJson.length > 0
-        ? app.protocolsJson
-        : ["rest", "mcp"],
-    );
+    // Existing REST entries are normalized to MCP-only in the editor.
     setRecommendedTransport(app.recommendedTransport || "direct-http");
     setFeatured(Boolean(app.featured));
     setBaseUrl(app.baseUrl);
@@ -338,16 +334,6 @@ export default function AdminMarketplacePage() {
           ? prev.filter((item) => item !== methodId)
           : prev
         : [...prev, methodId],
-    );
-  };
-
-  const toggleProtocol = (proto: string) => {
-    setProtocols((prev) =>
-      prev.includes(proto)
-        ? prev.length > 1
-          ? prev.filter((item) => item !== proto)
-          : prev
-        : [...prev, proto],
     );
   };
 
@@ -687,7 +673,7 @@ export default function AdminMarketplacePage() {
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-foreground">
-                  {ar ? "رابط نقطة النهاية الأساسي (Base URL)" : "Base Endpoint URL"}
+                  {ar ? "رابط خادم MCP (Streamable HTTP)" : "MCP Server URL (Streamable HTTP)"}
                 </label>
                 <input
                   type="url"
@@ -695,7 +681,7 @@ export default function AdminMarketplacePage() {
                   dir="ltr"
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="https://api.github.com"
+                  placeholder="https://mcp.example.com/mcp"
                   className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
                 />
               </div>
@@ -734,26 +720,10 @@ export default function AdminMarketplacePage() {
 
               <div>
                 <label className="block text-xs font-medium text-foreground">
-                  {ar ? "البروتوكولات المدعومة" : "Supported Protocols"}
+                  {ar ? "نوع التكامل" : "Integration Type"}
                 </label>
-                <div className="mt-1.5 flex items-center gap-2">
-                  {["rest", "mcp"].map((proto) => {
-                    const active = protocols.includes(proto);
-                    return (
-                      <button
-                        key={proto}
-                        type="button"
-                        onClick={() => toggleProtocol(proto)}
-                        className={`rounded-md border px-2.5 py-1 text-xs font-medium uppercase whitespace-nowrap shrink-0 ${
-                          active
-                            ? "border-primary bg-primary/10 text-primary"
-                            : "border-border bg-background text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {proto}
-                      </button>
-                    );
-                  })}
+                <div className="mt-1.5 inline-flex h-8.5 items-center rounded-md border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary">
+                  MCP Server
                 </div>
               </div>
             </div>
@@ -798,105 +768,10 @@ export default function AdminMarketplacePage() {
               </div>
             </div>
 
-            {/* OpenAPI Import + Visual Tool Builder */}
-            <div className="space-y-3 border-t border-border/70 pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">
-                  {ar
-                    ? "استورد أدوات تلقائياً من OpenAPI أو صمّم كل أداة ومعاملاتها مباشرة أدناه."
-                    : "Auto-import endpoints from an OpenAPI spec or construct tools and input parameters visually below."}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowOpenApiImport((v) => !v)}
-                  className="inline-flex h-7.5 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0"
-                >
-                  <Wrench className="h-3 w-3 text-primary" />
-                  <span>
-                    {showOpenApiImport
-                      ? ar
-                        ? "إخفاء مستورد OpenAPI"
-                        : "Hide OpenAPI Importer"
-                      : ar
-                        ? "استيراد OpenAPI"
-                        : "Import OpenAPI"}
-                  </span>
-                </button>
-              </div>
-
-              {showOpenApiImport && (
-                <div className="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setOpenApiMode("url")}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-                        openApiMode === "url"
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground"
-                      }`}
-                    >
-                      {ar ? "رابط HTTPS" : "HTTPS URL"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOpenApiMode("json")}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${
-                        openApiMode === "json"
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground"
-                      }`}
-                    >
-                      {ar ? "لصق JSON" : "Paste JSON"}
-                    </button>
-                    <span className="text-[11px] text-muted-foreground">
-                      {ar ? "يدعم OpenAPI 3.x و Swagger 2.0" : "Supports OpenAPI 3.x & Swagger 2.0 JSON"}
-                    </span>
-                  </div>
-                  {openApiMode === "url" ? (
-                    <input
-                      type="url"
-                      dir="ltr"
-                      value={openApiUrl}
-                      onChange={(e) => setOpenApiUrl(e.target.value)}
-                      placeholder="https://api.example.com/openapi.json"
-                      className="h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
-                    />
-                  ) : (
-                    <textarea
-                      rows={4}
-                      dir="ltr"
-                      value={openApiJson}
-                      onChange={(e) => setOpenApiJson(e.target.value)}
-                      placeholder='{"openapi":"3.0.3","info":{"title":"My API"},"servers":[{"url":"https://api.example.com"}],"paths":{...}}'
-                      className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
-                    />
-                  )}
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={importingOpenApi}
-                      onClick={() => void handleImportOpenApi()}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                    >
-                      {importingOpenApi
-                        ? ar
-                          ? "جارٍ الاستيراد..."
-                          : "Importing..."
-                        : ar
-                          ? "تحليل واستيراد الأدوات"
-                          : "Parse & Import Tools"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <MarketplaceToolBuilder
-                ar={ar}
-                tools={visualTools}
-                onChange={setVisualTools}
-                onInvalidJsonError={(msg) => toast.error(msg)}
-              />
+            <div className="rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs leading-6 text-muted-foreground">
+              {ar
+                ? "سيتم جلب الأدوات مباشرة من خادم MCP عبر Discover Tools بدلاً من تعريف REST أو OpenAPI يدوياً."
+                : "Tools will be discovered directly from the MCP server using Discover Tools. REST and OpenAPI definitions are not supported in this marketplace."}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
