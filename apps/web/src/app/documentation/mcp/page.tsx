@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useLocale } from "@/components/providers";
-import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, ExternalLink, KeyRound, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, ExternalLink, KeyRound, Play, RefreshCw, ShieldCheck, TerminalSquare } from "lucide-react";
 
 const toolGroups = [
   { title: "Devices", tools: ["devices_list"] },

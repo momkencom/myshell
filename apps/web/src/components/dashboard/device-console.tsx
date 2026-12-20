@@ -343,7 +343,7 @@ export function DeviceConsole({ device, onUpdated, onSwitchToPolicy }: DeviceCon
           <span className="truncate font-medium">
             {device.liveTunnelConnected
               ? t.console.liveTunnelMode
-              : t.console.sandboxPreviewMode}
+              : t.console.tunnelStandbyMode}
           </span>
         </div>
         <button
