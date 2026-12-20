@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { validateMcpArguments } from "./tool-schema.js";
 import type {
   AppAccountRecord,
   AppActionDefinition,
@@ -1018,18 +1019,53 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
       if (body.method === "tools/call") {
         const callStartedAt = Date.now();
         const toolName = body.params?.name;
-        const args = { ...((body.params?.arguments ?? {}) as Record<string, unknown>) };
-        // MCP clients are untrusted callers. Strip any attempt to self-approve
-        // before policy evaluation or forwarding arguments to devices/providers.
-        delete args.approvalGranted;
-
-        if (typeof toolName !== "string") {
+        if (typeof toolName !== "string" || !toolName.trim()) {
           res.status(400).json({
             jsonrpc: "2.0",
             id,
             error: { code: -32602, message: "Tool name is required" },
           });
           return;
+        }
+
+        const rawArguments = body.params?.arguments ?? {};
+        if (!isPlainRecord(rawArguments)) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: "Tool arguments must be a JSON object" },
+          });
+          return;
+        }
+        const args = { ...rawArguments };
+        // MCP clients are untrusted callers. Never accept client-side approval.
+        delete args.approvalGranted;
+
+        const builtInDefinition = TOOL_DEFINITIONS.find((tool) => tool.name === toolName);
+        const upstreamBinding = gateway?.servers.find((server) =>
+          toolName.startsWith(`${server.toolPrefix}__`),
+        );
+        const upstreamToolName = upstreamBinding
+          ? toolName.slice(`${upstreamBinding.toolPrefix}__`.length)
+          : "";
+        const upstreamDefinition = upstreamBinding?.discoveredTools.find(
+          (tool) => tool.name === upstreamToolName,
+        );
+        const argumentSchema = builtInDefinition?.inputSchema ?? upstreamDefinition?.inputSchema;
+        if (argumentSchema) {
+          const validation = validateMcpArguments(argumentSchema, args);
+          if (!validation.valid) {
+            res.status(400).json({
+              jsonrpc: "2.0",
+              id,
+              error: {
+                code: -32602,
+                message: "Invalid tool arguments",
+                data: { issues: validation.issues.slice(0, 12) },
+              },
+            });
+            return;
+          }
         }
 
         const argsPreview = redactSensitiveOutput(JSON.stringify(args)).text.slice(0, 600);
