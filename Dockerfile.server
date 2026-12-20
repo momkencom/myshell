@@ -29,7 +29,7 @@ RUN node -e "const Database = require('better-sqlite3'); const db = new Database
 RUN pnpm exec playwright install --with-deps chromium
 
 # Build the web and admin workspaces only after runtime dependencies are verified.
-RUN pnpm --filter @myshell/web build && pnpm --filter @myshell/admin-web build
+RUN pnpm --filter @myshell/web build && pnpm --filter @myshell/admin build
 
 RUN mkdir -p /app/data \
     && chown -R node:node /app /ms-playwright

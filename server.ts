@@ -37,7 +37,7 @@ const dev = process.env.NODE_ENV !== "production";
 
 function startAdminChildServer(): Promise<{ port: number; child: ChildProcess }> {
   return new Promise((resolve, reject) => {
-    const childPath = path.resolve(process.cwd(), "apps/admin_web/server-child.mjs");
+    const childPath = path.resolve(process.cwd(), "apps/admin/server-child.mjs");
     const child = fork(childPath, [], {
       execArgv: [],
       env: { ...process.env },

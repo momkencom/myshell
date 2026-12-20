@@ -40,12 +40,10 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/", labelEn: "Overview", labelAr: "نظرة عامة", icon: LayoutDashboard },
   { href: "/users", labelEn: "Users & Sessions", labelAr: "المستخدمون والجلسات", icon: Users },
   { href: "/devices", labelEn: "Devices Fleet", labelAr: "أسطول الأجهزة", icon: Server },
-  { href: "/integrations", labelEn: "Apps & Proxy Hub", labelAr: "التطبيقات والربط", icon: Activity },
   { href: "/marketplace", labelEn: "App Marketplace", labelAr: "متجر التطبيقات", icon: Globe },
   { href: "/subscriptions", labelEn: "Plans & Quotas", labelAr: "الاشتراكات والحدود", icon: CreditCard },
   { href: "/logs", labelEn: "Logs & Audit", labelAr: "السجلات والتدقيق", icon: ScrollText },
   { href: "/security", labelEn: "Security & Approvals", labelAr: "الأمان والموافقات", icon: ShieldCheck },
-  { href: "/system", labelEn: "Database & System", labelAr: "القاعدة والنظام", icon: Database },
 ];
 
 function AdminLoginGate() {

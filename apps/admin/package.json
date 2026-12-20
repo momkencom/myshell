@@ -1,5 +1,5 @@
 {
-  "name": "@myshell/admin-web",
+  "name": "@myshell/admin",
   "version": "0.1.0",
   "private": true,
   "type": "module",

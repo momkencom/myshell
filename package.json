@@ -10,11 +10,11 @@
   "trustedDependencies": ["better-sqlite3", "esbuild"],
   "scripts": {
     "dev": "tsx server.ts",
-    "dev:admin": "npm run dev --workspace=@myshell/admin-web",
+    "dev:admin": "npm run dev --workspace=@myshell/admin",
     "start": "NODE_ENV=production tsx server.ts",
     "agent": "tsx apps/agent/src/cli.ts",
     "mcp:toolkit": "tsx apps/mcp-toolkit/src/server.ts",
-    "build": "npm run build --workspace=@myshell/web && npm run build --workspace=@myshell/admin-web && npm run typecheck",
+    "build": "npm run build --workspace=@myshell/web && npm run build --workspace=@myshell/admin && npm run typecheck",
     "lint": "npm run typecheck",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
