@@ -23,6 +23,8 @@ const ALL_SCOPES = [
   "jobs:read",
   "jobs:write",
   "security:read",
+  "services:read",
+  "services:invoke",
 ];
 
 function resolveOrigin(req: Request): string {
