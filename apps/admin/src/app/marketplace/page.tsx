@@ -54,6 +54,8 @@ interface MarketplaceAppRecord {
   recommendedTransport?: string;
   authType: string;
   authHeaderName?: string | null;
+  hasMcpAuthToken?: boolean;
+  mcpAuthTokenMasked?: string | null;
   baseUrl: string;
   isPublished: boolean;
   oauthReady?: boolean;
@@ -111,6 +113,7 @@ export default function AdminMarketplacePage() {
   const [docsUrl, setDocsUrl] = useState("");
   const [authType, setAuthType] = useState("bearer_token");
   const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
+  const [mcpAuthToken, setMcpAuthToken] = useState("");
   const [authMethods, setAuthMethods] = useState<string[]>(["token"]);
   const protocols = ["mcp"];
   const [recommendedTransport, setRecommendedTransport] = useState("direct-http");
@@ -202,6 +205,7 @@ export default function AdminMarketplacePage() {
     setDocsUrl("");
     setAuthType("bearer_token");
     setAuthHeaderName("X-API-Key");
+    setMcpAuthToken("");
     setAuthMethods(["token"]);
     // Marketplace entries are MCP servers only.
     setRecommendedTransport("direct-http");
@@ -222,6 +226,7 @@ export default function AdminMarketplacePage() {
     setDocsUrl(app.docsUrl ?? "");
     setAuthType(app.authType);
     setAuthHeaderName(app.authHeaderName || "X-API-Key");
+    setMcpAuthToken("");
     setAuthMethods(
       Array.isArray(app.authMethodsJson) && app.authMethodsJson.length > 0
         ? app.authMethodsJson
@@ -266,6 +271,7 @@ export default function AdminMarketplacePage() {
       recommendedTransport,
       authType,
       authHeaderName: authType === "api_key" ? authHeaderName.trim() || "X-API-Key" : null,
+      ...(mcpAuthToken.trim() ? { mcpAuthToken: mcpAuthToken.trim() } : {}),
       baseUrl: baseUrl.trim(),
       isPublished,
       iconUrl: iconUrl.trim() || undefined,
@@ -607,6 +613,28 @@ export default function AdminMarketplacePage() {
                     placeholder="X-API-Key"
                     className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
                   />
+                </div>
+              )}
+
+              {(authType === "bearer_token" || authType === "api_key" || authType === "basic") && (
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "رمز مصادقة خادم MCP" : "MCP server credential"}
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    dir="ltr"
+                    value={mcpAuthToken}
+                    onChange={(e) => setMcpAuthToken(e.target.value)}
+                    placeholder={editingApp?.hasMcpAuthToken
+                      ? (editingApp.mcpAuthTokenMasked || (ar ? "مخزن — اتركه فارغاً للإبقاء عليه" : "Saved — leave blank to keep current credential"))
+                      : (ar ? "أدخل الرمز؛ سيُخزّن مشفراً" : "Enter token; it will be encrypted at rest")}
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground"
+                  />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {ar ? "لا يُعاد الرمز المخزن إلى المتصفح. اترك الحقل فارغاً للإبقاء على الرمز الحالي." : "Stored credentials are never returned to the browser. Leave blank to keep the current credential."}
+                  </p>
                 </div>
               )}
 
