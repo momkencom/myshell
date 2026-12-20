@@ -213,131 +213,6 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
-    name: "files_list",
-    description: "List directory contents inside an allowlisted device folder.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "path"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        path: { type: "string", minLength: 1 },
-      },
-    },
-  },
-  {
-    name: "files_read",
-    description: "Read a file inside a device allowlisted path. Output is size-bounded and secret-redacted.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "path"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        path: { type: "string", minLength: 1 },
-      },
-    },
-  },
-  {
-    name: "files_search",
-    description: "Search files by filename pattern or text query inside an allowlisted directory.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "path"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        path: { type: "string", minLength: 1 },
-        pattern: { type: "string", maxLength: 120 },
-        query: { type: "string", maxLength: 240 },
-      },
-    },
-  },
-  {
-    name: "files_write_patch",
-    description: "Write a file inside a device allowlist with automatic pre-change backup. Requires non-read-only mode and explicit approval.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "path", "content"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        path: { type: "string", minLength: 1 },
-        content: { type: "string", maxLength: 8192 },
-        approvalGranted: { type: "boolean" },
-      },
-    },
-  },
-  {
-    name: "files_edit_block",
-    description: "Surgically replace an exact text block in a file with automatic pre-change backup. Requires non-read-only mode and explicit approval.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "path", "oldText", "newText"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        path: { type: "string", minLength: 1 },
-        oldText: { type: "string", minLength: 1, maxLength: 4096 },
-        newText: { type: "string", maxLength: 4096 },
-        approvalGranted: { type: "boolean" },
-      },
-    },
-  },
-  {
-    name: "processes_list",
-    description: "Inspect active processes on an enrolled device (read-only).",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-      },
-    },
-  },
-  {
-    name: "process_start",
-    description: "Start a tracked background process on a device if shellEnabled is true and approval is granted.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "command"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        command: { type: "string", minLength: 1, maxLength: 512 },
-        approvalGranted: { type: "boolean" },
-      },
-    },
-  },
-  {
-    name: "process_output",
-    description: "Read buffered stdout/stderr and status of a tracked background process.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "processId"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        processId: { type: "string", minLength: 1 },
-      },
-    },
-  },
-  {
-    name: "process_terminate",
-    description: "Send SIGTERM to terminate a tracked background process (approval gated).",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "processId"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        processId: { type: "string", minLength: 1 },
-        approvalGranted: { type: "boolean" },
-      },
-    },
-  },
-  {
     name: "jobs_list",
     description: "List tracked background jobs across devices.",
     inputSchema: {
@@ -371,20 +246,6 @@ const TOOL_DEFINITIONS = [
       required: ["jobId"],
       properties: {
         jobId: { type: "string", minLength: 1 },
-      },
-    },
-  },
-  {
-    name: "terminal_exec",
-    description: "Execute a command on a device if shellEnabled is true, command is not blocked, and approval is granted.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "command"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        command: { type: "string", minLength: 1, maxLength: 512 },
-        approvalGranted: { type: "boolean" },
       },
     },
   },
@@ -480,35 +341,6 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
-    name: "services_list",
-    description: "List AI-enabled API, MCP, Coolify, Docker, and database proxy connections registered in MyShell.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        deviceId: { type: "string" },
-        kind: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "services_invoke",
-    description: "Invoke an API endpoint or MCP tool through a registered MyShell proxy connection with server-side Vault auth injection.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["serviceId"],
-      properties: {
-        serviceId: { type: "string", minLength: 1 },
-        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
-        path: { type: "string", maxLength: 1024 },
-        mcpToolName: { type: "string", maxLength: 128 },
-        mcpArguments: { type: "object" },
-        body: {},
-      },
-    },
-  },
-  {
     name: "app_actions_list",
     description: "List registered provider tool actions available for a marketplace toolkit app.",
     inputSchema: {
@@ -535,119 +367,38 @@ const TOOL_DEFINITIONS = [
       },
     },
   },
-  {
-    name: "env_list_scoped",
-    description: "Read workspace/device environment variables authorized for AI agent scope (secrets are strictly redacted).",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {},
-    },
-  },
-  {
-    name: "docker_inspect",
-    description: "Inspect Docker containers, images, or container logs on an enrolled device.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "action"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        action: { type: "string", enum: ["ps", "images", "logs"] },
-        containerId: { type: "string", maxLength: 128 },
-      },
-    },
-  },
-  {
-    name: "nginx_status",
-    description: "Inspect Nginx service status, enabled vhosts, or configuration syntax test (`nginx -t`) on a device.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId", "action"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        action: { type: "string", enum: ["status", "sites", "test"] },
-      },
-    },
-  },
-  {
-    name: "systemctl_status",
-    description: "List systemd service units or check a specific unit status on a device.",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["deviceId"],
-      properties: {
-        deviceId: { type: "string", minLength: 1 },
-        unit: { type: "string", maxLength: 128 },
-      },
-    },
-  },
   ...TOOLKIT_TOOL_DEFINITIONS,
 ] as const;
 
 const TOOL_REQUIRED_SCOPES: Record<string, string[]> = {
   devices_list: ["devices:read"],
-  files_list: ["files:read"],
-  files_read: ["files:read"],
-  files_search: ["files:read"],
-  files_write_patch: ["files:write"],
-  files_edit_block: ["files:write"],
-  processes_list: ["processes:read", "devices:read"],
-  process_start: ["terminal:exec"],
-  process_output: ["processes:read", "devices:read"],
-  process_terminate: ["terminal:exec"],
   jobs_list: ["jobs:read", "devices:read"],
   jobs_start: ["jobs:write"],
   jobs_status: ["jobs:read", "devices:read"],
-  terminal_exec: ["terminal:exec"],
   browser_navigate: ["browser:read", "browser:write"],
   browser_extract: ["browser:read", "browser:write"],
   browser_screenshot: ["browser:read", "browser:write"],
   browser_click: ["browser:write"],
   browser_type: ["browser:write"],
   security_evaluate: ["security:read"],
-  services_list: ["services:read", "devices:read"],
-  services_invoke: ["services:invoke"],
   app_actions_list: ["services:read", "devices:read"],
   app_action_invoke: ["services:invoke"],
-  env_list_scoped: ["env:read", "devices:read"],
-  docker_inspect: ["docker:read", "devices:read"],
-  nginx_status: ["nginx:read", "devices:read"],
-  systemctl_status: ["systemctl:read", "devices:read"],
   ...TOOLKIT_REQUIRED_SCOPES,
 };
 
 const TOOL_GATEWAY_META: Record<string, { toolGroup: string; risk: OperationRisk }> = {
   devices_list: { toolGroup: "devices", risk: "read" },
-  files_list: { toolGroup: "files", risk: "read" },
-  files_read: { toolGroup: "files", risk: "read" },
-  files_search: { toolGroup: "files", risk: "read" },
-  files_write_patch: { toolGroup: "files", risk: "write" },
-  files_edit_block: { toolGroup: "files", risk: "write" },
-  processes_list: { toolGroup: "processes", risk: "read" },
-  process_start: { toolGroup: "processes", risk: "privileged" },
-  process_output: { toolGroup: "processes", risk: "read" },
-  process_terminate: { toolGroup: "processes", risk: "destructive" },
   jobs_list: { toolGroup: "jobs", risk: "read" },
   jobs_start: { toolGroup: "jobs", risk: "write" },
   jobs_status: { toolGroup: "jobs", risk: "read" },
-  terminal_exec: { toolGroup: "terminal", risk: "privileged" },
   browser_navigate: { toolGroup: "browser", risk: "read" },
   browser_extract: { toolGroup: "browser", risk: "read" },
   browser_screenshot: { toolGroup: "browser", risk: "read" },
   browser_click: { toolGroup: "browser", risk: "write" },
   browser_type: { toolGroup: "browser", risk: "write" },
   security_evaluate: { toolGroup: "security", risk: "read" },
-  services_list: { toolGroup: "proxy", risk: "read" },
-  services_invoke: { toolGroup: "proxy", risk: "write" },
   app_actions_list: { toolGroup: "apps", risk: "read" },
   app_action_invoke: { toolGroup: "apps", risk: "write" },
-  env_list_scoped: { toolGroup: "env", risk: "read" },
-  docker_inspect: { toolGroup: "docker", risk: "read" },
-  nginx_status: { toolGroup: "nginx", risk: "read" },
-  systemctl_status: { toolGroup: "systemctl", risk: "read" },
   ...TOOLKIT_GATEWAY_META,
 };
 

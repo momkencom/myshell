@@ -3,14 +3,11 @@
 import * as React from "react";
 import Link from "next/link";
 import { useLocale } from "@/components/providers";
-import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, ExternalLink, KeyRound, Play, RefreshCw, ShieldCheck, TerminalSquare } from "lucide-react";
+import { ArrowLeft, BookOpen, CheckCircle2, Code2, Copy, ExternalLink, KeyRound, Play, RefreshCw, ShieldCheck } from "lucide-react";
 
 const toolGroups = [
   { title: "Devices", tools: ["devices_list"] },
-  { title: "Files", tools: ["files_list", "files_read", "files_search", "files_write_patch", "files_edit_block"] },
-  { title: "Processes", tools: ["processes_list", "process_start", "process_output", "process_terminate"] },
   { title: "Jobs", tools: ["jobs_list", "jobs_start", "jobs_status"] },
-  { title: "Terminal", tools: ["terminal_exec"] },
   { title: "Browser", tools: ["browser_navigate", "browser_extract", "browser_screenshot", "browser_click", "browser_type"] },
   { title: "Security", tools: ["security_evaluate"] },
 ];
