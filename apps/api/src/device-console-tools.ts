@@ -2,7 +2,7 @@ import type { OperationRisk, Platform } from "@myshell/contracts";
 
 export interface ConsoleToolSpec {
   toolName: string;
-  toolGroup: "browser";
+  toolGroup: "browser" | "metrics";
   risk: OperationRisk;
   createJob: boolean;
 }
@@ -24,6 +24,7 @@ const CONSOLE_TOOL_SPECS: Record<string, ConsoleToolSpec> = {
   "browser.screenshot": { toolName: "browser.screenshot", toolGroup: "browser", risk: "read", createJob: false },
   "browser.click": { toolName: "browser.click", toolGroup: "browser", risk: "write", createJob: true },
   "browser.type": { toolName: "browser.type", toolGroup: "browser", risk: "write", createJob: true },
+  "metrics.snapshot": { toolName: "metrics.snapshot", toolGroup: "metrics", risk: "read", createJob: false },
 };
 
 export function resolveConsoleToolSpec(toolName: string): ConsoleToolSpec | null {
