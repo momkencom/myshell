@@ -24,7 +24,7 @@ import {
   listAdminOAuthProviderConfigs,
   upsertAdminOAuthProviderConfig,
 } from "../services/app-oauth.js";
-import { probeMarketplaceAppEndpoint } from "../services/dynamic-marketplace.js";
+import { discoverAdminMarketplaceMcpTools, probeMarketplaceAppEndpoint } from "../services/dynamic-marketplace.js";
 import { importOpenApiSpec } from "../services/openapi-importer.js";
 import {
   listAllAdminSubscriptions,
@@ -517,6 +517,16 @@ export class AdminPlatformController {
       throw new BadRequestException({ error: code });
     }
     throw error;
+  }
+
+  @Post("marketplace-catalog/:id/discover-tools")
+  async discoverMarketplaceTools(
+    @CurrentUid() actorUid: string,
+    @Param("id") appId: string,
+  ) {
+    const result = await discoverAdminMarketplaceMcpTools(appId);
+    if (result.message === "app-not-found") throw new NotFoundException({ error: result.message });
+    return { ...result, actorUid: undefined };
   }
 
   @Post("marketplace-catalog/sync-official")
