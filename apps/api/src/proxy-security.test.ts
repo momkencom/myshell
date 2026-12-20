@@ -10,7 +10,7 @@ import {
 } from "./proxy-security.js";
 import { resolveConsoleToolSpec } from "./device-console-tools.js";
 
-describe("proxy-security and runtime console specs", () => {
+describe("proxy-security and browser-only console specs", () => {
   it("enforces SSRF guards per transport while blocking cloud metadata endpoints", () => {
     expect(validateServiceEndpointUrl("http://169.254.169.254/latest/meta-data", "device-tunnel")).toEqual({
       ok: false,
@@ -196,15 +196,15 @@ describe("proxy-security and runtime console specs", () => {
     ]);
   });
 
-  it("resolves new runtime console specs for docker, nginx, systemctl, env, and proxy", () => {
-    expect(resolveConsoleToolSpec("docker.ps")?.risk).toBe("read");
-    expect(resolveConsoleToolSpec("docker.action")?.risk).toBe("write");
-    expect(resolveConsoleToolSpec("nginx.test")?.risk).toBe("read");
-    expect(resolveConsoleToolSpec("nginx.reload")?.risk).toBe("write");
-    expect(resolveConsoleToolSpec("systemctl.status")?.risk).toBe("read");
-    expect(resolveConsoleToolSpec("systemctl.action")?.risk).toBe("privileged");
-    expect(resolveConsoleToolSpec("env.sync_pull")?.risk).toBe("read");
-    expect(resolveConsoleToolSpec("env.sync_push")?.risk).toBe("write");
-    expect(resolveConsoleToolSpec("proxy.http_request")?.risk).toBe("read");
+  it("rejects legacy host administration tools from the device console", () => {
+    expect(resolveConsoleToolSpec("browser.navigate")?.toolGroup).toBe("browser");
+    for (const tool of [
+      "files.list", "files.read", "files.write_patch", "processes.list",
+      "process.terminate", "terminal.exec", "docker.ps", "docker.action",
+      "nginx.status", "nginx.reload", "systemctl.status", "systemctl.action",
+      "env.sync_pull", "env.sync_push", "proxy.http_request",
+    ]) {
+      expect(resolveConsoleToolSpec(tool), tool).toBeNull();
+    }
   });
 });
