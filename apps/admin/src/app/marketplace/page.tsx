@@ -10,7 +10,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Wrench,
   X,
 } from "lucide-react";
 import { useAdmin } from "@/components/admin-providers";
@@ -23,12 +22,6 @@ import {
   StatusDot,
   SurfaceCard,
 } from "@/components/admin-ui";
-import {
-  MarketplaceToolBuilder,
-  serializeVisualTools,
-  toVisualToolDraft,
-  type VisualToolDraft,
-} from "@/components/marketplace-tool-builder";
 import { adminFetch } from "@/lib/admin-types";
 import { formatDateTime } from "@/lib/utils";
 
@@ -121,20 +114,12 @@ export default function AdminMarketplacePage() {
   const [baseUrl, setBaseUrl] = useState("");
   const [isPublished, setIsPublished] = useState(false);
   const [iconUrl, setIconUrl] = useState("");
-  const [visualTools, setVisualTools] = useState<VisualToolDraft[]>([]);
   const [saving, setSaving] = useState(false);
 
   // Live probe state
   const [probingApp, setProbingApp] = useState<MarketplaceAppRecord | null>(null);
   const [probeData, setProbeData] = useState<ProbeResponsePayload | null>(null);
   const [probing, setProbing] = useState(false);
-
-  // OpenAPI import state
-  const [showOpenApiImport, setShowOpenApiImport] = useState(false);
-  const [openApiMode, setOpenApiMode] = useState<"url" | "json">("url");
-  const [openApiUrl, setOpenApiUrl] = useState("");
-  const [openApiJson, setOpenApiJson] = useState("");
-  const [importingOpenApi, setImportingOpenApi] = useState(false);
 
   const loadApps = async () => {
     setLoading(true);
@@ -220,26 +205,6 @@ export default function AdminMarketplacePage() {
     setBaseUrl("https://api.example.com");
     setIsPublished(false);
     setIconUrl("");
-    setShowOpenApiImport(false);
-    setVisualTools([
-      {
-        name: "execute_action",
-        labelAr: "تنفيذ إجراء",
-        description: "Execute action on upstream service",
-        descriptionAr: "تنفيذ إجراء على الخدمة المرتبطة",
-        method: "POST",
-        path: "/v1/execute",
-        riskLevel: "write",
-        parameters: [
-          {
-            key: "prompt",
-            type: "string",
-            required: true,
-            description: "Input payload or command parameter",
-          },
-        ],
-      },
-    ]);
   };
 
   const openEditModal = (app: MarketplaceAppRecord) => {
@@ -264,67 +229,6 @@ export default function AdminMarketplacePage() {
     setBaseUrl(app.baseUrl);
     setIsPublished(app.isPublished);
     setIconUrl(app.iconUrl ?? "");
-    setVisualTools(app.tools.map((t) => toVisualToolDraft(t)));
-    setShowOpenApiImport(false);
-  };
-
-  const handleImportOpenApi = async () => {
-    const payload =
-      openApiMode === "url" ? { url: openApiUrl.trim() } : { spec: openApiJson.trim() };
-    if (openApiMode === "url" && !openApiUrl.trim()) {
-      toast.error(ar ? "أدخل رابط OpenAPI بصيغة HTTPS" : "Enter an HTTPS OpenAPI URL");
-      return;
-    }
-    if (openApiMode === "json" && !openApiJson.trim()) {
-      toast.error(ar ? "الصق مواصفة OpenAPI بصيغة JSON" : "Paste an OpenAPI JSON specification");
-      return;
-    }
-    setImportingOpenApi(true);
-    const res = await adminFetch<{
-      ok: boolean;
-      spec?: {
-        name: string;
-        description: string;
-        baseUrl: string;
-        sourceSpecVersion: string;
-        truncatedTools: boolean;
-        tools: Array<{
-          name: string;
-          description: string;
-          method: string;
-          path: string;
-          riskLevel: string;
-          parametersSchemaJson: Record<string, unknown>;
-        }>;
-      };
-    }>("/v1/admin/marketplace-catalog/import-openapi", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    setImportingOpenApi(false);
-    if (!res.ok || !res.data.spec) {
-      toast.error(res.ok ? "OpenAPI import failed" : res.error);
-      return;
-    }
-    const spec = res.data.spec;
-    if (spec.name && (!name.trim() || isCreating)) setName(spec.name);
-    if (spec.name && isCreating && !slug.trim()) {
-      const derivedSlug = spec.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "")
-        .slice(0, 48);
-      if (derivedSlug) setSlug(derivedSlug);
-    }
-    if (spec.baseUrl) setBaseUrl(spec.baseUrl);
-    if (spec.description && !description.trim()) setDescription(spec.description);
-    setVisualTools(spec.tools.map((t) => toVisualToolDraft(t)));
-    setShowOpenApiImport(false);
-    toast.success(
-      ar
-        ? `تم استيراد ${spec.tools.length} أداة من OpenAPI ${spec.sourceSpecVersion}${spec.truncatedTools ? " (الحد الأقصى 50)" : ""}`
-        : `Imported ${spec.tools.length} tools from OpenAPI ${spec.sourceSpecVersion}${spec.truncatedTools ? " (capped at 50)" : ""}`,
-    );
   };
 
   const toggleAuthMethod = (methodId: string) => {
@@ -345,7 +249,6 @@ export default function AdminMarketplacePage() {
     }
 
     setSaving(true);
-    const serializedTools = serializeVisualTools(visualTools);
     const payload = {
       slug: slug.trim(),
       name: name.trim(),
@@ -362,7 +265,7 @@ export default function AdminMarketplacePage() {
       baseUrl: baseUrl.trim(),
       isPublished,
       iconUrl: iconUrl.trim() || undefined,
-      tools: serializedTools,
+      tools: [],
     };
 
     const endpoint = isCreating
