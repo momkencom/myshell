@@ -397,8 +397,8 @@ export default function AdminMarketplacePage() {
         title={ar ? "إدارة كتالوج تطبيقات المتجر والنشر" : "Marketplace Catalog & Publishing Control"}
         description={
           ar
-            ? "إدارة التطبيقات الرسمية والمخصصة، وبناء أدوات MCP مرئياً، واستيراد OpenAPI وفحص نقاط النهاية مباشرة من قاعدة البيانات."
-            : "Author marketplace integrations visually, import OpenAPI schemas, probe live endpoints, and govern publication from SQLite."
+            ? "إدارة خوادم MCP فقط، واكتشاف الأدوات منها، والتحكم في نشرها من قاعدة البيانات."
+            : "Manage MCP server listings, discover their tools, and govern publication from SQLite."
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -606,6 +606,15 @@ export default function AdminMarketplacePage() {
                   />
                 </div>
               )}
+
+              <div>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "رابط أيقونة التطبيق (SVG/PNG)" : "App icon URL (SVG/PNG)"}
+                </label>
+                <input type="url" dir="ltr" value={iconUrl} onChange={(e) => setIconUrl(e.target.value)}
+                  placeholder="https://cdn.simpleicons.org/yourbrand"
+                  className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 font-mono text-xs text-foreground" />
+              </div>
 
               <div className={authType === "api_key" ? "" : "sm:col-span-2"}>
                 <label className="block text-xs font-medium text-foreground">
@@ -890,6 +899,14 @@ export default function AdminMarketplacePage() {
                     <tr key={app.id} className="hover:bg-accent/40">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2 text-foreground">
+                          <img
+                            src={app.iconUrl?.startsWith("http") ? app.iconUrl : `https://cdn.simpleicons.org/${app.slug}`}
+                            alt=""
+                            width={28}
+                            height={28}
+                            loading="lazy"
+                            className="size-7 shrink-0 rounded-md border border-border bg-background object-contain p-1"
+                          />
                           <p className="font-semibold">{app.name}</p>
                           <span className="text-[11px] text-muted-foreground">
                             · {app.publisher || "MyShell"}
