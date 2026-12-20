@@ -314,7 +314,7 @@ function dbRowToManifest(
       ? row.capabilitiesJson.filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
       : tools.length > 0
         ? tools.slice(0, 8).map((t) => t.name)
-        : ["http.request"];
+        : ["tools.list", "tools.call"];
 
   const provider = isPrivate ? undefined : getOAuthProviderConfig(slug);
   const creds = provider ? getOAuthProviderCredentials(provider) : null;
