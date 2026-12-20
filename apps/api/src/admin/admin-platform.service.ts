@@ -1505,7 +1505,10 @@ export async function upsertAdminMarketplaceApp(input: {
       })
       .where(eq(marketplaceAppCatalog.id, appId));
 
-    await db.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, appId));
+    // Preserve discovered MCP tools when editing app metadata. Tool replacement is explicit.
+    if (Array.isArray(input.tools)) {
+      await db.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, appId));
+    }
   } else {
     await db.insert(marketplaceAppCatalog).values({
       id: appId,
