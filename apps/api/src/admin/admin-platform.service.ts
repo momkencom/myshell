@@ -18,6 +18,7 @@ import {
   envVariables,
   getSqliteFilePath,
   getVaultKeySource,
+  encryptSecretValue,
   jobs,
   mcpGatewayLogs,
   mcpGateways,
@@ -1354,6 +1355,7 @@ export async function upsertAdminMarketplaceApp(input: {
   recommendedTransport?: string;
   authType: string;
   authHeaderName?: string | null;
+  mcpAuthToken?: string | null;
   baseUrl: string;
   isPublished?: boolean;
   iconUrl?: string;
@@ -1484,6 +1486,36 @@ export async function upsertAdminMarketplaceApp(input: {
     cleanAuthType === "api_key"
       ? (input.authHeaderName?.trim().replace(/[\r\n:]/g, "").slice(0, 64) || existing[0]?.authHeaderName || "X-API-Key")
       : null;
+  const previousCredential = existing[0];
+  const nextCredential =
+    input.mcpAuthToken === undefined
+      ? {
+          mcpAuthTokenCiphertext: previousCredential?.mcpAuthTokenCiphertext ?? null,
+          mcpAuthTokenIv: previousCredential?.mcpAuthTokenIv ?? null,
+          mcpAuthTokenAuthTag: previousCredential?.mcpAuthTokenAuthTag ?? null,
+          mcpAuthTokenMasked: previousCredential?.mcpAuthTokenMasked ?? null,
+        }
+      : input.mcpAuthToken === null || !input.mcpAuthToken.trim()
+        ? {
+            mcpAuthTokenCiphertext: null,
+            mcpAuthTokenIv: null,
+            mcpAuthTokenAuthTag: null,
+            mcpAuthTokenMasked: null,
+          }
+        : (() => {
+            if (cleanAuthType === "none" || cleanAuthType === "oauth2" || cleanAuthType === "github_app") {
+              throw new Error("mcp-static-token-not-supported-for-auth-type");
+            }
+            const secret = input.mcpAuthToken.trim();
+            if (secret.length > 4096) throw new Error("mcp-auth-token-too-long");
+            const encrypted = encryptSecretValue(secret);
+            return {
+              mcpAuthTokenCiphertext: encrypted.ciphertext,
+              mcpAuthTokenIv: encrypted.iv,
+              mcpAuthTokenAuthTag: encrypted.authTag,
+              mcpAuthTokenMasked: encrypted.maskedHint,
+            };
+          })();
 
   if (existing.length > 0) {
     await db
@@ -1502,6 +1534,7 @@ export async function upsertAdminMarketplaceApp(input: {
         recommendedTransport: cleanTransport,
         authType: cleanAuthType,
         authHeaderName: cleanHeaderName,
+        ...nextCredential,
         baseUrl: baseUrlNormalized,
         isPublished,
         iconUrl: cleanIconUrl,
@@ -1531,6 +1564,7 @@ export async function upsertAdminMarketplaceApp(input: {
       recommendedTransport: cleanTransport,
       authType: cleanAuthType,
       authHeaderName: cleanHeaderName,
+      ...nextCredential,
       baseUrl: baseUrlNormalized,
       isPublished,
       iconUrl: cleanIconUrl,
