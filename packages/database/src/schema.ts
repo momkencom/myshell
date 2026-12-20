@@ -509,6 +509,7 @@ export const marketplaceAppToolDefinitions = sqliteTable("marketplace_app_tool_d
   id: text("id").primaryKey(),
   appId: text("app_id").notNull().references(() => marketplaceAppCatalog.id, { onDelete: "cascade" }),
   actionKey: text("action_key"),
+  mcpToolName: text("mcp_tool_name"),
   name: text("name").notNull(),
   labelAr: text("label_ar"),
   description: text("description").notNull(),
