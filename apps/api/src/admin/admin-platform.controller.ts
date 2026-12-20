@@ -548,6 +548,7 @@ export class AdminPlatformController {
       iconUrl?: string;
       tools?: Array<{
         actionKey?: string;
+        mcpToolName?: string;
         name: string;
         labelAr?: string;
         description: string;
@@ -596,6 +597,7 @@ export class AdminPlatformController {
       iconUrl?: string;
       tools?: Array<{
         actionKey?: string;
+        mcpToolName?: string;
         name: string;
         labelAr?: string;
         description: string;
