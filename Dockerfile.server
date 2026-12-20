@@ -31,8 +31,10 @@ RUN pnpm exec playwright install --with-deps chromium
 # Build the web and admin workspaces only after runtime dependencies are verified.
 RUN pnpm --filter @myshell/web build && pnpm --filter @myshell/admin build
 
-RUN mkdir -p /app/data \
-    && chown -R node:node /app /ms-playwright
+# Keep the application and browser cache read-only for the unprivileged runtime user.
+# Only the persistent data directory needs write ownership; recursively changing
+# ownership of all workspace dependencies and Playwright browsers is prohibitively slow.
+RUN mkdir -p /app/data && chown node:node /app/data
 
 USER node
 
