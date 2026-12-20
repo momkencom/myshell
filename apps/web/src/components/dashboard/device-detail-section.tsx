@@ -129,6 +129,9 @@ export function DeviceDetailSection({
   const [confirmingRevoke, setConfirmingRevoke] = React.useState(false);
   const [revoking, setRevoking] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [rotatingAgent, setRotatingAgent] = React.useState(false);
+  const [rotatedAgentToken, setRotatedAgentToken] = React.useState<string | null>(null);
+  const [copiedAgentToken, setCopiedAgentToken] = React.useState(false);
 
   const lastDeviceIdRef = React.useRef<string | null>(null);
   const lastPolicySigRef = React.useRef<string>("");
@@ -410,6 +413,38 @@ export function DeviceDetailSection({
     }
   };
 
+  const handleRepairAgent = async () => {
+    if (isRevoked) return;
+    setRotatingAgent(true);
+    setRotatedAgentToken(null);
+    setCopiedAgentToken(false);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/rotate-token`, {
+        method: "POST",
+      });
+      const payload = (await res.json()) as { agentToken?: string; error?: string };
+      if (!res.ok || !payload.agentToken) throw new Error(payload.error || "agent-credential-rotation-failed");
+      setRotatedAgentToken(payload.agentToken);
+      toast.success(ar ? "تم إصدار اعتماد جديد. حدّث الوكيل على الجهاز لإعادة الاتصال." : "New credential issued. Update the agent on the device to reconnect.");
+      await onUpdated();
+    } catch {
+      toast.error(ar ? "تعذرت إعادة إقران الوكيل." : "Could not re-pair the agent.");
+    } finally {
+      setRotatingAgent(false);
+    }
+  };
+
+  const handleCopyAgentToken = async () => {
+    if (!rotatedAgentToken) return;
+    try {
+      await navigator.clipboard.writeText(rotatedAgentToken);
+      setCopiedAgentToken(true);
+      toast.success(t.actions.copied);
+    } catch {
+      toast.error(ar ? "تعذر نسخ الاعتماد." : "Could not copy credential.");
+    }
+  };
+
   const handleRevoke = async () => {
     setActionError("");
     setRetryAction(null);
@@ -525,6 +560,17 @@ export function DeviceDetailSection({
               type="button"
               variant="outline"
               size="sm"
+              disabled={isRevoked || rotatingAgent}
+              onClick={() => void handleRepairAgent()}
+              className="min-h-[38px] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`size-3.5 ${rotatingAgent ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>{ar ? "إعادة إقران Agent" : "Re-pair Agent"}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => void handleCopyId()}
               className="min-h-[38px] whitespace-nowrap shrink-0"
             >
@@ -533,6 +579,33 @@ export function DeviceDetailSection({
             </Button>
           </div>
         </div>
+
+        {rotatedAgentToken && (
+          <Card className="border-primary/40">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">{ar ? "اعتماد Agent الجديد" : "New Agent credential"}</CardTitle>
+              <p className="text-sm text-muted-foreground">
+                {ar
+                  ? "تم إبطال الاعتماد السابق. انسخ الاعتماد الجديد إلى الجهاز المستهدف باستخدام خيار --replace-token، ثم أعد تشغيل خدمة myshell-agent."
+                  : "The previous credential has been revoked. Apply this new credential on the target device with --replace-token, then restart the myshell-agent service."}
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input readOnly value={rotatedAgentToken} type="password" className="font-mono" aria-label={ar ? "اعتماد Agent الجديد" : "New Agent credential"} />
+                <Button type="button" variant="outline" onClick={() => void handleCopyAgentToken()} className="shrink-0">
+                  <Copy className="size-4" aria-hidden="true" />
+                  {copiedAgentToken ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الاعتماد" : "Copy credential")}
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {ar
+                  ? "مهم: لا تغلق هذه النافذة قبل نقل الاعتماد. لا تشارك الاعتماد أو تضعه في سجل الأوامر."
+                  : "Important: keep this panel open until the credential is transferred. Do not share it or put it in shell command history."}
+              </p>
+            </CardContent>
+          </Card>
+        )}
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div className="min-w-0 space-y-1">
