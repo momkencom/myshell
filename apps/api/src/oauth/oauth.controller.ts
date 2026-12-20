@@ -18,21 +18,11 @@ import { MyShellStore } from "../store/myshell.store.js";
 
 const ALL_SCOPES = [
   "devices:read",
-  "files:read",
-  "files:write",
-  "processes:read",
   "browser:read",
   "browser:write",
   "jobs:read",
   "jobs:write",
-  "terminal:exec",
   "security:read",
-  "services:read",
-  "services:invoke",
-  "env:read",
-  "docker:read",
-  "nginx:read",
-  "systemctl:read",
 ];
 
 function resolveOrigin(req: Request): string {
@@ -161,7 +151,7 @@ export class OAuthController {
       client_id: clientId,
       redirect_uri: redirectUri,
       code_challenge: codeChallenge,
-      scope: scope || "devices:read files:read jobs:read security:read",
+      scope: scope || "devices:read jobs:read security:read",
     });
     if (state) params.set("state", state);
     res.redirect(302, `/oauth/consent?${params.toString()}`);
@@ -196,7 +186,7 @@ export class OAuthController {
     }
     const scopes = Array.isArray(body.scopes)
       ? body.scopes.filter((s) => ALL_SCOPES.includes(s))
-      : ["devices:read", "files:read", "jobs:read", "security:read"];
+      : ["devices:read", "jobs:read", "security:read"];
 
     const issued = await this.store.issueOAuthAuthorizationCode(uid, {
       clientId: body.clientId,
