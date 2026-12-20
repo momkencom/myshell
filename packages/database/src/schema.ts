@@ -138,7 +138,6 @@ export const mcpTokens = sqliteTable("mcp_tokens", {
   revokedAt: text("revoked_at"),
   status: text("status").notNull(),
 });
-
 export const jobs = sqliteTable("jobs", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
@@ -277,8 +276,7 @@ export const appAccounts = sqliteTable("app_accounts", {
 ]);
 
 export const appWebhookTriggers = sqliteTable("app_webhook_triggers", {
-  id: text("id").primaryKey(),
-  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  id: text("id").primaryKey(),  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   appId: text("app_id").notNull(),
   accountId: text("account_id"),
   eventType: text("event_type").notNull(),
@@ -417,8 +415,7 @@ export const mcpGatewayServers = sqliteTable("mcp_gateway_servers", {
   serviceId: text("service_id").notNull().references(() => serviceConnections.id, { onDelete: "cascade" }),
   toolPrefix: text("tool_prefix").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
-  discoveredToolsJson: text("discovered_tools_json", { mode: "json" }).$type<DbGatewayDiscoveredTool[]>().notNull(),
-  allowedToolsJson: text("allowed_tools_json", { mode: "json" }).$type<string[]>().notNull(),
+  discoveredToolsJson: text("discovered_tools_json", { mode: "json" }).$type<DbGatewayDiscoveredTool[]>().notNull(),  allowedToolsJson: text("allowed_tools_json", { mode: "json" }).$type<string[]>().notNull(),
   blockedToolsJson: text("blocked_tools_json", { mode: "json" }).$type<string[]>().notNull(),
   requireApprovalToolsJson: text("require_approval_tools_json", { mode: "json" }).$type<string[]>().notNull(),
   maxRisk: text("max_risk").notNull().default("write"),
@@ -497,6 +494,9 @@ export const marketplaceAppCatalog = sqliteTable("marketplace_app_catalog", {
   baseUrl: text("base_url").notNull(),
   isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
   iconUrl: text("icon_url"),
+  mcpDiscoveryStatus: text("mcp_discovery_status").notNull().default("pending"),
+  mcpDiscoveredAt: text("mcp_discovered_at"),
+  mcpDiscoveryError: text("mcp_discovery_error"),
   plannedTriggersJson: text("planned_triggers_json", { mode: "json" }).$type<string[]>(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
