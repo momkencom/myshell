@@ -1459,10 +1459,8 @@ export async function upsertAdminMarketplaceApp(input: {
       : input.docsUrl && /^https?:\/\//i.test(input.docsUrl.trim())
         ? input.docsUrl.trim().slice(0, 300)
         : existing[0]?.docsUrl ?? null;
-  const cleanProtocols =
-    Array.isArray(input.protocols) && input.protocols.length > 0
-      ? input.protocols.filter((p) => p === "rest" || p === "mcp")
-      : existing[0]?.protocolsJson ?? ["rest", "mcp"];
+  // The admin marketplace is MCP-server-only; ignore legacy REST protocol values.
+  const cleanProtocols = ["mcp"];
   const cleanCapabilities =
     Array.isArray(input.capabilities) && input.capabilities.length > 0
       ? input.capabilities.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).slice(0, 20)
@@ -1491,9 +1489,9 @@ export async function upsertAdminMarketplaceApp(input: {
         category: input.category.trim().slice(0, 64) || "developer-tools",
         description: input.description.trim().slice(0, 500),
         docsUrl: cleanDocsUrl,
-        protocolsJson: cleanProtocols.length > 0 ? cleanProtocols : ["rest", "mcp"],
+        protocolsJson: ["mcp"],
         authMethodsJson: cleanAuthMethods,
-        capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["http.request"],
+        capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["tools.list", "tools.call"],
         featured: cleanFeatured,
         recommendedTransport: cleanTransport,
         authType: cleanAuthType,
@@ -1520,9 +1518,9 @@ export async function upsertAdminMarketplaceApp(input: {
       category: input.category.trim().slice(0, 64) || "developer-tools",
       description: input.description.trim().slice(0, 500),
       docsUrl: cleanDocsUrl,
-      protocolsJson: cleanProtocols.length > 0 ? cleanProtocols : ["rest", "mcp"],
+      protocolsJson: ["mcp"],
       authMethodsJson: cleanAuthMethods,
-      capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["http.request"],
+      capabilitiesJson: cleanCapabilities.length > 0 ? cleanCapabilities : ["tools.list", "tools.call"],
       featured: cleanFeatured,
       recommendedTransport: cleanTransport,
       authType: cleanAuthType,
