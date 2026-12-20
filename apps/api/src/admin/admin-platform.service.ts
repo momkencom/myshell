@@ -1252,20 +1252,28 @@ export async function listAdminMarketplaceCatalog() {
   }
 
   return {
-    apps: apps.map((app) => ({
-      ...app,
-      oauthReady:
-        app.authType === "oauth2" || app.authType === "github_app"
-          ? isAppOAuthReady(app.slug)
-          : true,
-      requiresOAuthReady: requiresOAuthBeforePublish(app.authType, app.authMethodsJson),
-      // Keep the discovery fields in the admin API response so the UI can
-      // render the persisted status, timestamp, and failure reason.
-      mcpDiscoveryStatus: app.mcpDiscoveryStatus ?? "pending",
-      mcpDiscoveredAt: app.mcpDiscoveredAt ?? null,
-      mcpDiscoveryError: app.mcpDiscoveryError ?? null,
-      tools: toolsByApp.get(app.id) ?? [],
-    })),
+    apps: apps.map((app) => {
+      const {
+        mcpAuthTokenCiphertext: _ciphertext,
+        mcpAuthTokenIv: _iv,
+        mcpAuthTokenAuthTag: _authTag,
+        ...publicApp
+      } = app;
+      return {
+        ...publicApp,
+        hasMcpAuthToken: Boolean(app.mcpAuthTokenCiphertext),
+        mcpAuthTokenMasked: app.mcpAuthTokenMasked ?? null,
+        oauthReady:
+          app.authType === "oauth2" || app.authType === "github_app"
+            ? isAppOAuthReady(app.slug)
+            : true,
+        requiresOAuthReady: requiresOAuthBeforePublish(app.authType, app.authMethodsJson),
+        mcpDiscoveryStatus: app.mcpDiscoveryStatus ?? "pending",
+        mcpDiscoveredAt: app.mcpDiscoveredAt ?? null,
+        mcpDiscoveryError: app.mcpDiscoveryError ?? null,
+        tools: toolsByApp.get(app.id) ?? [],
+      };
+    }),
   };
 }
 
