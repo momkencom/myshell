@@ -543,6 +543,7 @@ export class AdminPlatformController {
       recommendedTransport?: string;
       authType: string;
       authHeaderName?: string | null;
+      mcpAuthToken?: string | null;
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
@@ -592,6 +593,7 @@ export class AdminPlatformController {
       recommendedTransport?: string;
       authType: string;
       authHeaderName?: string | null;
+      mcpAuthToken?: string | null;
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
