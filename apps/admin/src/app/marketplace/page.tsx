@@ -266,7 +266,6 @@ export default function AdminMarketplacePage() {
       baseUrl: baseUrl.trim(),
       isPublished,
       iconUrl: iconUrl.trim() || undefined,
-      tools: [],
     };
 
     const endpoint = isCreating
