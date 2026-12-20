@@ -95,10 +95,9 @@ export class DevicesController {
   @Post("devices/:id/metrics/collect")
   async collectDeviceMetrics(
     @CurrentUid() uid: string,
-    @CurrentUser() user: { uid: string; email: string; name?: string | null; isAdmin: boolean },
     @Param("id") id: string,
   ) {
-    const result = await this.store.collectDeviceMetrics(uid, id, user.email || user.uid);
+    const result = await this.store.collectDeviceMetrics(uid, id, uid);
     if (result.error === "device-not-found") {
       throw new NotFoundException({ error: "device-not-found", id });
     }
