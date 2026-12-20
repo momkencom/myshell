@@ -10,8 +10,8 @@ describe("agent envelope validation", () => {
     deviceId: "device-test",
     expiresAt: new Date(Date.now() + 30_000).toISOString(),
     payload: {
-      toolName: "files.read",
-      toolGroup: "files",
+      toolName: "browser.navigate",
+      toolGroup: "browser",
       risk: "read" as const,
       policy: {
         mode: "read-only" as const,
@@ -20,7 +20,7 @@ describe("agent envelope validation", () => {
         blockedCommands: [],
         requireApprovalFor: [],
       },
-      path: "/tmp/example.txt",
+      url: "https://example.com",
     },
   });
 
@@ -41,10 +41,13 @@ describe("agent envelope validation", () => {
     envelope.payload.toolName = "shell.execute";
     expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
 
-    const oversized = validEnvelope();
-    oversized.payload.toolName = "terminal.exec";
-    oversized.payload.command = "x".repeat(16_385);
-    expect(isValidExecuteEnvelope(oversized, "device-test")).toBe(false);
+    const legacyFileTool = validEnvelope();
+    legacyFileTool.payload.toolName = "files.read";
+    expect(isValidExecuteEnvelope(legacyFileTool, "device-test")).toBe(false);
+
+    const legacyTerminalTool = validEnvelope();
+    legacyTerminalTool.payload.toolName = "terminal.exec";
+    expect(isValidExecuteEnvelope(legacyTerminalTool, "device-test")).toBe(false);
 
     expect(isValidExecuteEnvelope(validEnvelope(), "different-device")).toBe(false);
   });
@@ -137,8 +140,8 @@ describe("AgentWebSocketClient", () => {
       deviceId: "device-test",
       expiresAt: new Date(Date.now() + 5_000).toISOString(),
       payload: {
-        toolName: "files.list",
-        toolGroup: "files",
+        toolName: "browser.navigate",
+        toolGroup: "browser",
         risk: "read" as const,
         policy: {
           mode: "full" as const,
@@ -147,7 +150,7 @@ describe("AgentWebSocketClient", () => {
           blockedCommands: [],
           requireApprovalFor: [],
         },
-        path: "/tmp",
+        url: "https://example.com",
       },
     };
     expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(true);
