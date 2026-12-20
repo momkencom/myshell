@@ -39,6 +39,7 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "browser.screenshot",
   "browser.click",
   "browser.type",
+  "metrics.snapshot",
 ]);
 
 function boundedString(value: unknown, maxLength: number, required = false): value is string | undefined {
