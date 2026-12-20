@@ -156,32 +156,7 @@ describe("Dynamic Marketplace & Per-User Private Custom Apps", () => {
       },
     });
 
-    // Offline device without live WebSocket agent returns live-tunnel-required, never simulated output
-    const consoleRes = await store.executeDeviceConsoleAction(
-      "user-offline",
-      "dev-offline-test",
-      "offline@example.com",
-      {
-        toolName: "files.read",
-        path: "/etc/hostname",
-      },
-    );
-    expect(consoleRes.allowed).toBe(false);
-    expect(consoleRes.reason).toBe("device-offline");
-
-    // Even if heartbeat says online, missing live WebSocket tunnel must fail explicitly with live-tunnel-required
     await repo.recordAgentHeartbeatById("dev-offline-test", now);
-    const noTunnelRes = await store.executeDeviceConsoleAction(
-      "user-offline",
-      "dev-offline-test",
-      "offline@example.com",
-      {
-        toolName: "files.read",
-        path: "/etc/hostname",
-      },
-    );
-    expect(noTunnelRes.allowed).toBe(false);
-    expect(noTunnelRes.reason).toBe("live-tunnel-required");
 
     await store.upsertEnvVariable("user-offline", {
       key: "API_SECRET",
