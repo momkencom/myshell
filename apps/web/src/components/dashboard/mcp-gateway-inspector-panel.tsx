@@ -74,50 +74,11 @@ export function McpGatewayInspectorPanel({
   const builtInOptions: ToolOption[] = React.useMemo(() => {
     const devId = devices[0]?.id ?? "dev-1";
     return [
-      { value: "devices_list", label: "devices_list (Built-in)", defaultArgs: "{}" },
-      {
-        value: "files_read",
-        label: "files_read (Built-in)",
-        defaultArgs: JSON.stringify({ deviceId: devId, path: "/var/log/nginx/access.log" }, null, 2),
-      },
-      {
-        value: "files_list",
-        label: "files_list (Built-in)",
-        defaultArgs: JSON.stringify({ deviceId: devId, path: "/var/log" }, null, 2),
-      },
-      {
-        value: "processes_list",
-        label: "processes_list (Built-in)",
-        defaultArgs: JSON.stringify({ deviceId: devId }, null, 2),
-      },
-      {
-        value: "services_list",
-        label: "services_list (Proxy Hub)",
-        defaultArgs: "{}",
-      },
-      {
-        value: "env_list_scoped",
-        label: "env_list_scoped (Env)",
-        defaultArgs: "{}",
-      },
-      {
-        value: "docker_inspect",
-        label: "docker_inspect (Docker)",
-        defaultArgs: JSON.stringify({ deviceId: devId, action: "ps" }, null, 2),
-      },
-      {
-        value: "nginx_status",
-        label: "nginx_status (Nginx)",
-        defaultArgs: JSON.stringify({ deviceId: devId, action: "status" }, null, 2),
-      },
-      {
-        value: "terminal_exec",
-        label: "terminal_exec (Destructive/Privileged)",
-        defaultArgs: JSON.stringify({ deviceId: devId, command: "whoami" }, null, 2),
-      },
+      { value: "devices_list", label: "devices_list (Devices)", defaultArgs: "{}" },
+      { value: "env_list_scoped", label: "env_list_scoped (Environment)", defaultArgs: "{}" },
       {
         value: "browser_screenshot",
-        label: "browser_screenshot (Playwright)",
+        label: "browser_screenshot (Browser)",
         defaultArgs: JSON.stringify({ deviceId: devId, url: "https://example.com" }, null, 2),
       },
     ];
