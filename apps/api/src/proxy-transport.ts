@@ -93,6 +93,8 @@ export function validateDirectRequestInput(input: Pick<DirectServiceRequest, "me
       name !== "authorization" &&
       name !== "content-type" &&
       name !== "accept" &&
+      name !== "mcp-session-id" &&
+      name !== "mcp-protocol-version" &&
       (!name.startsWith("x-") ||
         name.startsWith("x-forwarded-") ||
         name === "x-real-ip" ||
