@@ -2632,6 +2632,10 @@ export class MyShellStore {
     if (!built.ok) {
       return { ok: false, allowed: false, reason: built.error, redactedCount: 0 };
     }
+    if (built.mcpToolName) {
+      const argumentError = validateMcpArguments(built.mcpInputSchema, input.params ?? {});
+      if (argumentError) return { ok: false, allowed: false, reason: argumentError, action: built.action, redactedCount: 0 };
+    }
 
     let quotaResult: ConsumeQuotaResult | undefined;
     if (!input.skipQuotaCheck) {
@@ -2821,6 +2825,9 @@ export class MyShellStore {
           ...authHeaders,
           ...(appId === "github" ? { "User-Agent": "MyShell-Platform" } : {}),
         };
+        if (built.mcpToolName) {
+          return callDiscoveredMcpTool(appAccount.endpointUrl, headers, built.mcpToolName, built.body ?? {});
+        }
         let bodyString: string | undefined;
         if (built.body !== undefined && !["GET", "HEAD"].includes(built.method)) {
           headers["Content-Type"] = "application/json";
