@@ -300,9 +300,11 @@ try_install_from_server() {
   tmp_file="$(mktemp "$CONFIG_DIR/agent.srv.XXXXXX")"
   echo "[*] Downloading self-contained MyShell agent from $SERVER_HOST/agent.mjs..."
   if curl -fsSL --connect-timeout 10 "$SERVER_HOST/agent.mjs" -o "$tmp_file" && [ -s "$tmp_file" ]; then
-    chmod 700 "$tmp_file"
-    mv "$tmp_file" "$AGENT_PATH"
-    return 0
+    if verify_sha256_if_available "$tmp_file" "$SERVER_HOST/agent.mjs.sha256"; then
+      chmod 700 "$tmp_file"
+      mv "$tmp_file" "$AGENT_PATH"
+      return 0
+    fi
   fi
   rm -f "$tmp_file"
   return 1
@@ -471,7 +473,20 @@ if (-not (Try-InstallFromNpm)) {
   }
   if (-not (Try-InstallFromGitHubRelease)) {
     Write-Host "[*] Downloading self-contained MyShell agent from $Server/agent.mjs..." -ForegroundColor Yellow
-    Invoke-WebRequest -Uri "$Server/agent.mjs" -OutFile $AgentPath -UseBasicParsing
+    $ServerTmp = "$AgentPath.server.tmp"
+    try {
+      Invoke-WebRequest -Uri "$Server/agent.mjs" -OutFile $ServerTmp -UseBasicParsing
+      if (-not (Test-Path $ServerTmp) -or (Get-Item $ServerTmp).Length -le 0) { throw "empty-server-download" }
+      $ServerSumText = (Invoke-WebRequest -Uri "$Server/agent.mjs.sha256" -UseBasicParsing).Content
+      $ServerExpected = (($ServerSumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
+      if ($ServerExpected.Length -ne 64) { throw "invalid-server-checksum" }
+      $ServerActual = (Get-FileHash -Path $ServerTmp -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($ServerActual -ne $ServerExpected) { throw "server-checksum-mismatch" }
+      Move-Item -Path $ServerTmp -Destination $AgentPath -Force
+      Write-Host "[✓] Verified server bundle SHA-256 checksum ($ServerExpected)" -ForegroundColor Green
+    } finally {
+      Remove-Item -Path $ServerTmp -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -501,7 +516,7 @@ if ($Code) {
 `;
 }
 
-function sha256Hex(content: string): string {
+export function sha256Hex(content: string): string {
   return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 
