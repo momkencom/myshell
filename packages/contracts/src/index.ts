@@ -223,6 +223,9 @@ export interface AppManifestRecord {
   isDynamic?: boolean;
   isPublished?: boolean;
   toolsCount?: number;
+  logoUrl?: string;
+  sourceRepo?: string;
+  packageName?: string;
 }
 
 export interface AppInstallationRecord {
@@ -721,4 +724,43 @@ export interface AgentDistributionStatus {
   activeNpmPackage: string;
   releaseTag: string;
 }
+
+export type SshAuthType = "password" | "private-key";
+export type SshActionType = "test" | "install" | "repair" | "upgrade";
+export type SshConnectionStatus = "unknown" | "connected" | "success" | "error";
+
+export interface SshConnectionRecord {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: SshAuthType;
+  secretMasked: string;
+  hasPassphrase: boolean;
+  deviceId?: string;
+  platform: Platform;
+  installService: boolean;
+  useSudo: boolean;
+  lastAction?: SshActionType;
+  lastStatus: SshConnectionStatus;
+  lastMessage?: string;
+  lastOutput?: string;
+  lastRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SshActionExecutionResult {
+  ok: boolean;
+  action: SshActionType;
+  connection: SshConnectionRecord;
+  deviceId?: string;
+  agentVersion?: string;
+  sha256?: string;
+  exitCode?: number;
+  output: string;
+  error?: string;
+}
+
 

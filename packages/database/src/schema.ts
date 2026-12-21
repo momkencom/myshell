@@ -497,6 +497,8 @@ export const marketplaceAppCatalog = sqliteTable("marketplace_app_catalog", {
   baseUrl: text("base_url").notNull(),
   isPublished: integer("is_published", { mode: "boolean" }).notNull().default(false),
   iconUrl: text("icon_url"),
+  logoUrl: text("logo_url"),
+  sourceRepo: text("source_repo"),
   plannedTriggersJson: text("planned_triggers_json", { mode: "json" }).$type<string[]>(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
@@ -628,3 +630,35 @@ export const devicePluginRecipes = sqliteTable("device_plugin_recipes", {
 }, (table) => [
   index("idx_device_plugin_recipes_enabled").on(table.enabled, table.category),
 ]);
+
+export const sshConnections = sqliteTable("ssh_connections", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  host: text("host").notNull(),
+  port: integer("port").notNull().default(22),
+  username: text("username").notNull(),
+  authType: text("auth_type").notNull().default("password"),
+  secretCiphertext: text("secret_ciphertext").notNull(),
+  secretIv: text("secret_iv").notNull(),
+  secretAuthTag: text("secret_auth_tag").notNull(),
+  secretMasked: text("secret_masked").notNull(),
+  passphraseCiphertext: text("passphrase_ciphertext"),
+  passphraseIv: text("passphrase_iv"),
+  passphraseAuthTag: text("passphrase_auth_tag"),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+  platform: text("platform").notNull().default("linux"),
+  installService: integer("install_service", { mode: "boolean" }).notNull().default(true),
+  useSudo: integer("use_sudo", { mode: "boolean" }).notNull().default(false),
+  lastAction: text("last_action"),
+  lastStatus: text("last_status").notNull().default("unknown"),
+  lastMessage: text("last_message"),
+  lastOutput: text("last_output"),
+  lastRunAt: text("last_run_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_ssh_connections_user_uid").on(table.userUid),
+  index("idx_ssh_connections_device_id").on(table.deviceId),
+]);
+

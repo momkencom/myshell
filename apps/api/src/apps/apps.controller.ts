@@ -396,6 +396,39 @@ export class AppsController {
     return { account: updated };
   }
 
+  @Patch(":appId/accounts/:accountId")
+  async updateAccountSettings(
+    @CurrentUid() uid: string,
+    @Param("appId") appId: string,
+    @Param("accountId") accountId: string,
+    @Body()
+    body: {
+      accountLabel?: string;
+      endpointUrl?: string;
+      token?: string;
+    },
+  ) {
+    const res = await this.store.updateAppAccountSettings(uid, appId, accountId, {
+      ...(typeof body?.accountLabel === "string" ? { accountLabel: body.accountLabel } : {}),
+      ...(typeof body?.endpointUrl === "string" ? { endpointUrl: body.endpointUrl } : {}),
+      ...(typeof body?.token === "string" ? { token: body.token } : {}),
+    });
+    if (res.error === "account-not-found") {
+      throw new NotFoundException({ error: "account-not-found", appId, accountId });
+    }
+    if (res.error || !res.account) {
+      throw new BadRequestException({ error: res.error ?? "account-update-failed" });
+    }
+    return { account: res.account };
+  }
+
+  @Post(":appId/probe")
+  async probeApp(@CurrentUid() uid: string, @Param("appId") appId: string) {
+    const result = await this.store.probeMarketplaceApp(uid, appId);
+    if (!result) throw new NotFoundException({ error: "app-not-found", appId });
+    return result;
+  }
+
   @Get("triggers")
   async allTriggers(@CurrentUid() uid: string) {
     const triggers = await this.store.listAppTriggers(uid);

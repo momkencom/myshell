@@ -9,12 +9,16 @@ import type {
 import {
   AlertTriangle,
   Check,
+  ExternalLink,
   KeyRound,
+  LayoutGrid,
+  List,
   Lock,
   Package,
   Plus,
   ScrollText,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Webhook,
@@ -23,13 +27,13 @@ import {
 import { toast } from "sonner";
 import { AppConnectDialog } from "@/components/dashboard/app-connect-dialog";
 import {
-  APP_ICONS,
   AppDetailSheet,
   formatAuthMethod,
   type LinkedConnection,
   type MarketplaceApp,
   type ToolkitTab,
 } from "@/components/dashboard/app-detail-sheet";
+import { AppLogo } from "@/components/dashboard/app-logo";
 import {
   AppAccountsManagerPanel,
   AppExecutionLogsPanel,
@@ -59,15 +63,20 @@ import {
 } from "@/components/ui/select";
 
 type SortMode = "featured" | "actions" | "connected" | "name";
+type MarketplaceViewMode = "grid" | "list";
+const PAGE_SIZE = 24;
 
 const CATEGORY_LABELS: Record<string, { en: string; ar: string }> = {
+  "trading-finance": { en: "Trading & Finance", ar: "التداول والتمويل" },
   development: { en: "Development", ar: "التطوير" },
   devops: { en: "DevOps", ar: "DevOps" },
-  communication: { en: "Communication", ar: "التواصل" },
-  productivity: { en: "Productivity", ar: "الإنتاجية" },
-  observability: { en: "Observability", ar: "المراقبة" },
   databases: { en: "Databases", ar: "قواعد البيانات" },
   "ai-tools": { en: "AI & MCP", ar: "الذكاء وMCP" },
+  observability: { en: "Observability", ar: "المراقبة" },
+  security: { en: "Security", ar: "الأمان" },
+  communication: { en: "Communication", ar: "التواصل" },
+  productivity: { en: "Productivity", ar: "الإنتاجية" },
+  ecommerce: { en: "E-Commerce", ar: "التجارة الإلكترونية" },
   "developer-tools": { en: "Developer Tools", ar: "أدوات المطورين" },
 };
 
@@ -102,10 +111,12 @@ export function AppsMarketplaceSection() {
   const [activeView, setActiveView] = React.useState<"marketplace" | "custom" | "accounts" | "triggers" | "logs">("marketplace");
   const [logRefreshSignal, setLogRefreshSignal] = React.useState(0);
   const [query, setQuery] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "available">("all");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "installed" | "available">("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
   const [protocolFilter, setProtocolFilter] = React.useState<"all" | "mcp" | "rest">("all");
   const [sortMode, setSortMode] = React.useState<SortMode>("featured");
+  const [viewMode, setViewMode] = React.useState<MarketplaceViewMode>("grid");
+  const [visibleCount, setVisibleCount] = React.useState(PAGE_SIZE);
   const [loading, setLoading] = React.useState(true);
   const [busyAppId, setBusyAppId] = React.useState<string | null>(null);
   const [testingId, setTestingId] = React.useState<string | null>(null);
@@ -125,6 +136,7 @@ export function AppsMarketplaceSection() {
   // Accessible confirmation dialogs
   const [pendingDeleteAccount, setPendingDeleteAccount] = React.useState<AppAccountRecord | null>(null);
   const [pendingDeleteLegacy, setPendingDeleteLegacy] = React.useState<LinkedConnection | null>(null);
+  const [pendingUninstallApp, setPendingUninstallApp] = React.useState<MarketplaceApp | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
   const stopPolling = React.useCallback(() => {
@@ -355,7 +367,11 @@ export function AppsMarketplaceSection() {
     for (const app of apps) {
       counts.set(app.category, (counts.get(app.category) ?? 0) + 1);
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return [...counts.entries()].sort((a, b) => {
+      if (a[0] === "trading-finance") return -1;
+      if (b[0] === "trading-finance") return 1;
+      return b[1] - a[1] || a[0].localeCompare(b[0]);
+    });
   }, [apps]);
 
   const totalActions = React.useMemo(
@@ -368,17 +384,27 @@ export function AppsMarketplaceSection() {
     [accountsByApp],
   );
 
-  const featuredApps = React.useMemo(
-    () => apps.filter((app) => app.featured).slice(0, 4),
-    [apps],
-  );
+  const featuredApps = React.useMemo(() => {
+    const featured = apps.filter((app) => app.featured);
+    const trading = featured.filter((app) => app.category === "trading-finance").slice(0, 4);
+    const others = featured.filter((app) => app.category !== "trading-finance").slice(0, 4);
+    const combined = [...trading, ...others];
+    if (combined.length >= 4) return combined.slice(0, 8);
+    return featured.slice(0, 8);
+  }, [apps]);
 
   const filteredApps = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
     const list = apps.filter((app) => {
       const isConnected = connectedAppIds.has(app.id);
+      const isInstalled = installedIds.has(app.id);
       const matchesStatus =
-        statusFilter === "all" || (statusFilter === "connected" ? isConnected : !isConnected);
+        statusFilter === "all" ||
+        (statusFilter === "connected"
+          ? isConnected
+          : statusFilter === "installed"
+            ? isInstalled
+            : !isConnected && !isInstalled);
       const matchesCategory = categoryFilter === "all" || app.category === categoryFilter;
       const matchesProtocol = protocolFilter === "all" || app.protocols.includes(protocolFilter);
       const matchesQuery =
@@ -387,6 +413,7 @@ export function AppsMarketplaceSection() {
           app.name,
           app.id,
           app.publisher,
+          app.sourceRepo ?? "",
           app.category,
           app.description,
           ...app.capabilities,
@@ -403,7 +430,9 @@ export function AppsMarketplaceSection() {
         return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
       }
       if (sortMode === "connected") {
-        const diff = Number(connectedAppIds.has(b.id)) - Number(connectedAppIds.has(a.id));
+        const diff =
+          Number(connectedAppIds.has(b.id) || installedIds.has(b.id)) -
+          Number(connectedAppIds.has(a.id) || installedIds.has(a.id));
         return diff !== 0 ? diff : a.name.localeCompare(b.name);
       }
       if (sortMode === "name") {
@@ -413,7 +442,16 @@ export function AppsMarketplaceSection() {
       if (featDiff !== 0) return featDiff;
       return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
     });
-  }, [apps, categoryFilter, connectedAppIds, protocolFilter, query, sortMode, statusFilter]);
+  }, [apps, categoryFilter, connectedAppIds, installedIds, protocolFilter, query, sortMode, statusFilter]);
+
+  React.useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [categoryFilter, protocolFilter, query, sortMode, statusFilter]);
+
+  const visibleApps = React.useMemo(
+    () => filteredApps.slice(0, visibleCount),
+    [filteredApps, visibleCount],
+  );
 
   const privateAppManifests = React.useMemo<MarketplaceApp[]>(
     () =>
@@ -548,6 +586,13 @@ export function AppsMarketplaceSection() {
         if (!res.ok) throw new Error("delete-failed");
         toast.success(isAr ? "تمت إزالة الاتصال." : "Connection removed.");
         setPendingDeleteLegacy(null);
+      } else if (pendingUninstallApp) {
+        const res = await authFetch(`/v1/apps/${encodeURIComponent(pendingUninstallApp.id)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) throw new Error("uninstall-failed");
+        toast.success(isAr ? "تمت إزالة المجموعة." : "Toolkit uninstalled.");
+        setPendingUninstallApp(null);
       }
       await load();
     } catch {
@@ -777,14 +822,29 @@ export function AppsMarketplaceSection() {
       {/* Featured Toolkits Highlight Row */}
       {showFeaturedStrip && (
         <div className="space-y-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Sparkles className="size-3.5 text-primary" aria-hidden="true" />
-            <span>{isAr ? "ربط سريع عبر OAuth والمنصات الرئيسية" : "Quick-connect featured toolkits"}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Sparkles className="size-3.5 text-primary" aria-hidden="true" />
+              <span>
+                {isAr
+                  ? "أشهر خوادم MCP للتداول والمطورين"
+                  : "Featured Trading, MCP & Developer Toolkits"}
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setCategoryFilter("trading-finance")}
+              className="h-7 px-2 text-xs text-primary"
+            >
+              {isAr ? "تصفح خوادم التداول ←" : "Explore Trading MCP →"}
+            </Button>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {featuredApps.map((app) => {
-              const Icon = APP_ICONS[app.id] ?? Package;
               const isConnected = connectedAppIds.has(app.id);
+              const catLabel = CATEGORY_LABELS[app.category];
               return (
                 <button
                   key={app.id}
@@ -792,9 +852,13 @@ export function AppsMarketplaceSection() {
                   onClick={() => openToolkit(app, (app.actionsCount ?? 0) > 0 ? "tools" : "overview")}
                   className="group flex min-w-0 items-center gap-3 rounded-xl border bg-card p-3.5 text-start transition-colors hover:border-foreground/25 hover:bg-muted/30"
                 >
-                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
-                    <Icon className="size-4 text-foreground" aria-hidden="true" />
-                  </div>
+                  <AppLogo
+                    id={app.id}
+                    name={app.name}
+                    icon={app.icon}
+                    logoUrl={app.logoUrl}
+                    size="sm"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-medium text-foreground">
@@ -808,7 +872,7 @@ export function AppsMarketplaceSection() {
                       )}
                     </div>
                     <p className="truncate text-[11px] text-muted-foreground tabular-nums">
-                      {app.oauthSupported ? "OAuth 2.0" : app.category} · {app.actionsCount ?? 0}{" "}
+                      {catLabel ? (isAr ? catLabel.ar : catLabel.en) : app.category} · {app.actionsCount ?? 0}{" "}
                       {isAr ? "إجراءات" : "tools"}
                     </p>
                   </div>
@@ -819,8 +883,8 @@ export function AppsMarketplaceSection() {
         </div>
       )}
 
-      {/* Search, Status Filter, and Sort Bar */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-center">
+      {/* Search, Status Filter, View Toggle, and Sort Bar */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
         <div className="relative min-w-0 flex-1">
           <Search
             className="absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
@@ -831,8 +895,8 @@ export function AppsMarketplaceSection() {
             onChange={(event) => setQuery(event.target.value)}
             placeholder={
               isAr
-                ? "ابحث عن أداة أو إجراء أو قدرة..."
-                : "Search toolkits, actions, or capabilities..."
+                ? "ابحث بالاسم، مستودع GitHub، فئة التداول أو القدرات..."
+                : "Search toolkits, GitHub repos (e.g. alpaca, ccxt), or capabilities..."
             }
             className="min-h-11 ps-9"
           />
@@ -847,6 +911,7 @@ export function AppsMarketplaceSection() {
             {([
               ["all", isAr ? "الكل" : "All"],
               ["connected", isAr ? "متصل" : "Connected"],
+              ["installed", isAr ? "مثبّت" : "Installed"],
               ["available", isAr ? "متاح" : "Available"],
             ] as const).map(([value, label]) => (
               <button
@@ -854,7 +919,7 @@ export function AppsMarketplaceSection() {
                 type="button"
                 aria-pressed={statusFilter === value}
                 onClick={() => setStatusFilter(value)}
-                className={`min-h-9 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`min-h-9 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   statusFilter === value
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -868,7 +933,7 @@ export function AppsMarketplaceSection() {
           <Select value={sortMode} onValueChange={(value) => setSortMode(value as SortMode)}>
             <SelectTrigger
               aria-label={isAr ? "ترتيب الأدوات" : "Sort toolkits"}
-              className="min-h-10 w-[155px]"
+              className="min-h-10 w-[150px]"
             >
               <SelectValue />
             </SelectTrigger>
@@ -879,6 +944,39 @@ export function AppsMarketplaceSection() {
               <SelectItem value="name">{isAr ? "أبجدياً A–Z" : "Name A–Z"}</SelectItem>
             </SelectContent>
           </Select>
+
+          <div
+            className="inline-flex rounded-lg border bg-muted/30 p-0.5"
+            role="group"
+            aria-label={isAr ? "طريقة العرض" : "View layout"}
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === "grid"}
+              aria-label={isAr ? "عرض الشبكة" : "Grid view"}
+              onClick={() => setViewMode("grid")}
+              className={`flex min-h-9 min-w-9 items-center justify-center rounded-md transition-colors ${
+                viewMode === "grid"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <LayoutGrid className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "list"}
+              aria-label={isAr ? "عرض القائمة" : "List view"}
+              onClick={() => setViewMode("list")}
+              className={`flex min-h-9 min-w-9 items-center justify-center rounded-md transition-colors ${
+                viewMode === "list"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <List className="size-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -957,7 +1055,7 @@ export function AppsMarketplaceSection() {
         </div>
       )}
 
-      {/* Toolkit Grid */}
+      {/* Toolkit Grid / List */}
       {loading ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {Array.from({ length: 6 }).map((_, index) => (
@@ -983,115 +1081,103 @@ export function AppsMarketplaceSection() {
             {isAr ? "إعادة ضبط التصفية" : "Reset Filters"}
           </Button>
         </div>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {filteredApps.map((app) => {
-            const Icon = APP_ICONS[app.id] ?? Package;
-            const appAccounts = accountsByApp[app.id] ?? [];
-            const isConnected = appAccounts.length > 0;
-            const isOAuthBusy = connectingOAuthAppId === app.id;
-            const actionsCount = app.actionsCount ?? 0;
-            const protocolText = app.protocols.map((p) => p.toUpperCase()).join(" / ");
-            const authText = app.authMethods.map(formatAuthMethod).join(" · ");
+      ) : viewMode === "list" ? (
+        <div className="space-y-4">
+          <div className="divide-y overflow-hidden rounded-xl border bg-card">
+            {visibleApps.map((app) => {
+              const appAccounts = accountsByApp[app.id] ?? [];
+              const isConnected = appAccounts.length > 0;
+              const isInstalled = installedIds.has(app.id);
+              const isOAuthBusy = connectingOAuthAppId === app.id;
+              const actionsCount = app.actionsCount ?? 0;
+              const protocolText = app.protocols.map((p) => p.toUpperCase()).join(" / ");
+              const catLabel = CATEGORY_LABELS[app.category];
 
-            return (
-              <article
-                key={app.id}
-                className="flex min-w-0 flex-col rounded-xl border bg-card p-5 transition-colors hover:border-foreground/20"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => openToolkit(app, "overview")}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-start"
-                  >
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40">
-                      <Icon className="size-5 text-foreground" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="truncate text-base font-semibold leading-snug text-foreground hover:underline">
-                        {app.name}
-                      </h3>
-                      <p className="truncate text-[11px] text-muted-foreground">
-                        <span dir="ltr" className="font-medium">
-                          {protocolText}
-                        </span>
-                        <span> · </span>
-                        <span className="tabular-nums">
-                          {actionsCount > 0
-                            ? `${actionsCount} ${isAr ? "إجراءات" : "tools"}`
-                            : isAr ? "مخصص" : "Custom"}
-                        </span>
-                      </p>
-                    </div>
-                  </button>
-
-                  {isConnected && (
-                    <span className="inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                      <Check className="size-3.5" aria-hidden="true" />
-                      {isAr ? "متصل" : "Connected"}
-                    </span>
-                  )}
-                </div>
-
-                <p
-                  dir="ltr"
-                  className="mt-3 min-h-10 text-xs leading-5 text-muted-foreground rtl:text-right ltr:text-left"
+              return (
+                <div
+                  key={app.id}
+                  className="flex flex-col gap-3 p-4 transition-colors hover:bg-muted/20 md:flex-row md:items-center md:justify-between"
                 >
-                  {app.description}
-                </p>
-
-                <div className="mt-auto space-y-3 pt-4">
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
-                    <span dir="ltr" className="truncate">
-                      {app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
-                        ? "GitHub App"
-                        : authText}
-                    </span>
-                    {isConnected ? (
-                      <button
-                        type="button"
-                        onClick={() => openToolkit(app, "accounts")}
-                        className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline tabular-nums"
-                      >
-                        {appAccounts.length}{" "}
-                        {isAr ? "حساب" : appAccounts.length === 1 ? "account" : "accounts"}
-                      </button>
-                    ) : (
-                      <span className="shrink-0">
-                        {app.oauthSupported
-                          ? oauthProviders[app.id]?.configured
-                            ? app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
-                              ? isAr ? "تثبيت بنقرة واحدة" : "One-click install"
-                              : isAr ? "ربط رسمي جاهز" : "One-click OAuth"
-                            : isAr ? "قيد التفعيل" : "Coming soon"
-                          : app.category}
-                      </span>
-                    )}
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <AppLogo
+                      id={app.id}
+                      name={app.name}
+                      icon={app.icon}
+                      logoUrl={app.logoUrl}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => openToolkit(app, "overview")}
+                          className="truncate text-sm font-semibold text-foreground hover:underline"
+                        >
+                          {app.name}
+                        </button>
+                        {isConnected ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                            <Check className="size-3.5" aria-hidden="true" />
+                            {isAr ? "متصل" : "Connected"}
+                          </span>
+                        ) : isInstalled ? (
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {isAr ? "مثبّت" : "Installed"}
+                          </span>
+                        ) : null}
+                        <span className="text-[11px] text-muted-foreground">
+                          {catLabel ? (isAr ? catLabel.ar : catLabel.en) : app.category}
+                        </span>
+                        <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                          {protocolText} · {actionsCount} {isAr ? "إجراءات" : "tools"}
+                        </span>
+                      </div>
+                      <p dir="ltr" className="line-clamp-1 text-xs text-muted-foreground rtl:text-right ltr:text-left">
+                        {app.description}
+                      </p>
+                      {app.sourceRepo && (
+                        <a
+                          href={`https://github.com/${app.sourceRepo}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          dir="ltr"
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                        >
+                          <span>{app.sourceRepo}</span>
+                          <ExternalLink className="size-2.5" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="min-h-10 flex-1 whitespace-nowrap"
                       onClick={() => openToolkit(app, actionsCount > 0 ? "tools" : "overview")}
+                      className="min-h-9"
                     >
                       <Wrench className="size-3.5" aria-hidden="true" />
-                      <span>
-                        {actionsCount > 0
-                          ? isAr ? "الأدوات" : "Tools"
-                          : isAr ? "التفاصيل" : "Details"}
-                      </span>
+                      <span>{actionsCount > 0 ? (isAr ? "الأدوات" : "Tools") : (isAr ? "التفاصيل" : "Details")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={isAr ? `إعدادات ${app.name}` : `Settings for ${app.name}`}
+                      onClick={() => openToolkit(app, "settings")}
+                      className="min-h-9 px-2.5"
+                    >
+                      <Settings className="size-3.5" aria-hidden="true" />
                     </Button>
                     <Button
                       type="button"
                       size="sm"
                       variant={isConnected ? "secondary" : "default"}
-                      className="min-h-10 shrink-0 whitespace-nowrap"
                       disabled={isOAuthBusy}
                       onClick={() => handleConnectClick(app)}
+                      className="min-h-9"
                     >
                       {app.oauthSupported ? (
                         <ShieldCheck className="size-3.5" aria-hidden="true" />
@@ -1103,16 +1189,225 @@ export function AppsMarketplaceSection() {
                           ? isAr ? "جارٍ..." : "Opening..."
                           : isConnected
                             ? isAr ? "إضافة حساب" : "Add Account"
-                            : app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
-                              ? isAr ? "تثبيت وربط" : "Install & Connect"
-                              : isAr ? "ربط" : "Connect"}
+                            : isAr ? "ربط" : "Connect"}
                       </span>
                     </Button>
                   </div>
                 </div>
-              </article>
-            );
-          })}
+              );
+            })}
+          </div>
+          {visibleCount < filteredApps.length && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+              >
+                {isAr
+                  ? `عرض المزيد (${filteredApps.length - visibleCount} متبقية)`
+                  : `Load ${Math.min(PAGE_SIZE, filteredApps.length - visibleCount)} More (${filteredApps.length - visibleCount} remaining)`}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setVisibleCount(filteredApps.length)}
+              >
+                {isAr ? `عرض الكل (${filteredApps.length})` : `Show All (${filteredApps.length})`}
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {visibleApps.map((app) => {
+              const appAccounts = accountsByApp[app.id] ?? [];
+              const isConnected = appAccounts.length > 0;
+              const isInstalled = installedIds.has(app.id);
+              const isOAuthBusy = connectingOAuthAppId === app.id;
+              const actionsCount = app.actionsCount ?? 0;
+              const protocolText = app.protocols.map((p) => p.toUpperCase()).join(" / ");
+              const authText = app.authMethods.map(formatAuthMethod).join(" · ");
+              const catLabel = CATEGORY_LABELS[app.category];
+
+              return (
+                <article
+                  key={app.id}
+                  className="flex min-w-0 flex-col rounded-xl border bg-card p-5 transition-colors hover:border-foreground/20"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openToolkit(app, "overview")}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-start"
+                    >
+                      <AppLogo
+                        id={app.id}
+                        name={app.name}
+                        icon={app.icon}
+                        logoUrl={app.logoUrl}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate text-base font-semibold leading-snug text-foreground hover:underline">
+                          {app.name}
+                        </h3>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          <span dir="ltr" className="font-medium">
+                            {protocolText}
+                          </span>
+                          <span> · </span>
+                          <span className="tabular-nums">
+                            {actionsCount > 0
+                              ? `${actionsCount} ${isAr ? "إجراءات" : "tools"}`
+                              : isAr ? "مخصص" : "Custom"}
+                          </span>
+                        </p>
+                      </div>
+                    </button>
+
+                    {isConnected ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 pt-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                        <Check className="size-3.5" aria-hidden="true" />
+                        {isAr ? "متصل" : "Connected"}
+                      </span>
+                    ) : isInstalled ? (
+                      <span className="shrink-0 pt-0.5 text-xs font-medium text-muted-foreground">
+                        {isAr ? "مثبّت" : "Installed"}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <p
+                    dir="ltr"
+                    className="mt-3 line-clamp-2 min-h-10 text-xs leading-5 text-muted-foreground rtl:text-right ltr:text-left"
+                  >
+                    {app.description}
+                  </p>
+
+                  {app.sourceRepo && (
+                    <a
+                      href={`https://github.com/${app.sourceRepo}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      dir="ltr"
+                      className="mt-2 inline-flex w-fit max-w-full items-center gap-1 truncate font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      <span className="truncate">{app.sourceRepo}</span>
+                      <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+                    </a>
+                  )}
+
+                  <div className="mt-auto space-y-3 pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+                      <span dir="ltr" className="truncate">
+                        {app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                          ? "GitHub App"
+                          : authText}
+                      </span>
+                      {isConnected ? (
+                        <button
+                          type="button"
+                          onClick={() => openToolkit(app, "accounts")}
+                          className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline tabular-nums"
+                        >
+                          {appAccounts.length}{" "}
+                          {isAr ? "حساب" : appAccounts.length === 1 ? "account" : "accounts"}
+                        </button>
+                      ) : (
+                        <span className="shrink-0">
+                          {app.oauthSupported
+                            ? oauthProviders[app.id]?.configured
+                              ? app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                                ? isAr ? "تثبيت بنقرة واحدة" : "One-click install"
+                                : isAr ? "ربط رسمي جاهز" : "One-click OAuth"
+                              : isAr ? "قيد التفعيل" : "Coming soon"
+                            : catLabel
+                              ? isAr ? catLabel.ar : catLabel.en
+                              : app.category}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-10 flex-1 whitespace-nowrap"
+                        onClick={() => openToolkit(app, actionsCount > 0 ? "tools" : "overview")}
+                      >
+                        <Wrench className="size-3.5" aria-hidden="true" />
+                        <span>
+                          {actionsCount > 0
+                            ? isAr ? "الأدوات" : "Tools"
+                            : isAr ? "التفاصيل" : "Details"}
+                        </span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={isAr ? `إعدادات ${app.name}` : `Settings for ${app.name}`}
+                        onClick={() => openToolkit(app, "settings")}
+                        className="min-h-10 shrink-0 px-2.5"
+                      >
+                        <Settings className="size-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isConnected ? "secondary" : "default"}
+                        className="min-h-10 shrink-0 whitespace-nowrap"
+                        disabled={isOAuthBusy}
+                        onClick={() => handleConnectClick(app)}
+                      >
+                        {app.oauthSupported ? (
+                          <ShieldCheck className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <Plus className="size-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isOAuthBusy
+                            ? isAr ? "جارٍ..." : "Opening..."
+                            : isConnected
+                              ? isAr ? "إضافة حساب" : "Add Account"
+                              : app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
+                                ? isAr ? "تثبيت وربط" : "Install & Connect"
+                                : isAr ? "ربط" : "Connect"}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {visibleCount < filteredApps.length && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+              >
+                {isAr
+                  ? `عرض المزيد (${filteredApps.length - visibleCount} متبقية)`
+                  : `Load ${Math.min(PAGE_SIZE, filteredApps.length - visibleCount)} More (${filteredApps.length - visibleCount} remaining)`}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setVisibleCount(filteredApps.length)}
+              >
+                {isAr ? `عرض الكل (${filteredApps.length})` : `Show All (${filteredApps.length})`}
+              </Button>
+            </div>
+          )}
         </div>
       )}
       </>
@@ -1130,7 +1425,7 @@ export function AppsMarketplaceSection() {
         connectingOAuth={Boolean(connectDialogApp && connectingOAuthAppId === connectDialogApp.id)}
       />
 
-      {/* Composio-Style 4-Tab Toolkit Detail Drawer */}
+      {/* 5-Tab Toolkit Detail Drawer */}
       <AppDetailSheet
         app={activeDetailApp}
         initialTab={detailInitialTab}
@@ -1168,21 +1463,24 @@ export function AppsMarketplaceSection() {
         testingId={testingId}
         connectingOAuth={Boolean(activeDetailApp && connectingOAuthAppId === activeDetailApp.id)}
         onClose={() => setDetailAppId(null)}
+        onRefreshData={load}
         onConnectClick={handleConnectClick}
         onToggleInstall={toggleInstall}
+        onRequestUninstallApp={(appToRemove) => setPendingUninstallApp(appToRemove)}
         onTestAccount={testAccount}
         onRequestDeleteAccount={(account) => setPendingDeleteAccount(account)}
         onTestLegacyConnection={testLegacyConnection}
         onRequestDeleteLegacyConnection={(connection) => setPendingDeleteLegacy(connection)}
       />
 
-      {/* Confirm Disconnect / Remove Dialog */}
+      {/* Confirm Disconnect / Uninstall / Remove Dialog */}
       <Dialog
-        open={Boolean(pendingDeleteAccount || pendingDeleteLegacy)}
+        open={Boolean(pendingDeleteAccount || pendingDeleteLegacy || pendingUninstallApp)}
         onOpenChange={(open) => {
           if (!open && !deleting) {
             setPendingDeleteAccount(null);
             setPendingDeleteLegacy(null);
+            setPendingUninstallApp(null);
           }
         }}
       >
@@ -1191,16 +1489,22 @@ export function AppsMarketplaceSection() {
             <DialogTitle>
               {pendingDeleteAccount
                 ? isAr ? "فصل الحساب المتصل" : "Disconnect Account"
-                : isAr ? "إزالة اتصال الخدمة" : "Remove Service Connection"}
+                : pendingUninstallApp
+                  ? isAr ? "إزالة تثبيت الأداة" : "Uninstall Toolkit"
+                  : isAr ? "إزالة اتصال الخدمة" : "Remove Service Connection"}
             </DialogTitle>
             <DialogDescription>
               {pendingDeleteAccount
                 ? isAr
                   ? `هل تريد فصل الحساب "${pendingDeleteAccount.accountLabel}"؟ يمكنك إعادة ربطه لاحقاً في أي وقت.`
                   : `Disconnect "${pendingDeleteAccount.accountLabel}"? You can re-authorize it at any time.`
-                : isAr
-                  ? `هل تريد إزالة الاتصال "${pendingDeleteLegacy?.name ?? ""}"؟ لا يمكن التراجع عن هذا الإجراء.`
-                  : `Remove "${pendingDeleteLegacy?.name ?? ""}"? This cannot be undone.`}
+                : pendingUninstallApp
+                  ? isAr
+                    ? `هل تريد إزالة تثبيت "${pendingUninstallApp.name}" من مساحة العمل؟ ستبقى بيانات الاعتماد منفصلة.`
+                    : `Uninstall "${pendingUninstallApp.name}" from your workspace? You can reinstall it anytime from the Marketplace.`
+                  : isAr
+                    ? `هل تريد إزالة الاتصال "${pendingDeleteLegacy?.name ?? ""}"؟ لا يمكن التراجع عن هذا الإجراء.`
+                    : `Remove "${pendingDeleteLegacy?.name ?? ""}"? This cannot be undone.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
@@ -1211,6 +1515,7 @@ export function AppsMarketplaceSection() {
               onClick={() => {
                 setPendingDeleteAccount(null);
                 setPendingDeleteLegacy(null);
+                setPendingUninstallApp(null);
               }}
             >
               {isAr ? "إلغاء" : "Cancel"}
@@ -1225,7 +1530,9 @@ export function AppsMarketplaceSection() {
                 ? isAr ? "جارٍ التنفيذ..." : "Working..."
                 : pendingDeleteAccount
                   ? isAr ? "فصل الحساب" : "Disconnect"
-                  : isAr ? "إزالة" : "Remove"}
+                  : pendingUninstallApp
+                    ? isAr ? "إزالة التثبيت" : "Uninstall"
+                    : isAr ? "إزالة" : "Remove"}
             </Button>
           </DialogFooter>
         </DialogContent>

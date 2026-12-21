@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AppLogo } from "@/components/dashboard/app-logo";
 import type { MarketplaceApp } from "@/components/dashboard/app-detail-sheet";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -189,15 +190,38 @@ export function AppConnectDialog({
         {app && (
           <>
             <DialogHeader>
-              <DialogTitle>
-                {isGitHubApp && showOAuthFlow
-                  ? isAr
-                    ? `تثبيت وربط ${app.name} App`
-                    : `Install & Connect ${app.name} App`
-                  : isAr
-                    ? `إعداد وربط ${app.name}`
-                    : `Guided Connect · ${app.name}`}
-              </DialogTitle>
+              <div className="flex items-start gap-3">
+                <AppLogo
+                  id={app.id}
+                  name={app.name}
+                  icon={app.icon}
+                  logoUrl={app.logoUrl}
+                  size="md"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <DialogTitle className="leading-tight">
+                    {isGitHubApp && showOAuthFlow
+                      ? isAr
+                        ? `تثبيت وربط ${app.name} App`
+                        : `Install & Connect ${app.name} App`
+                      : isAr
+                        ? `إعداد وربط ${app.name}`
+                        : `Guided Connect · ${app.name}`}
+                  </DialogTitle>
+                  {app.sourceRepo && (
+                    <a
+                      href={`https://github.com/${app.sourceRepo}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      dir="ltr"
+                      className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      <span>github.com/{app.sourceRepo}</span>
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
               <DialogDescription>
                 {showOAuthFlow
                   ? isGitHubApp

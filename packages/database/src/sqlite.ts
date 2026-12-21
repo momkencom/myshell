@@ -49,6 +49,10 @@ import type {
   ServiceConnectionRecord,
   ServiceConnectionStatus,
   ServiceTransport,
+  SshActionType,
+  SshAuthType,
+  SshConnectionRecord,
+  SshConnectionStatus,
 } from "@myshell/contracts";
 import { db } from "./connection.js";
 import {
@@ -71,6 +75,7 @@ import {
   oauthCodes,
   pairingSessions,
   serviceConnections,
+  sshConnections,
   vaultSecrets,
 } from "./schema.js";
 import { decryptSecretValue, encryptSecretValue } from "./vault-crypto.js";
@@ -1943,6 +1948,43 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async updateAppAccountSettings(
+    userUid: string,
+    id: string,
+    input: {
+      accountLabel?: string;
+      endpointUrl?: string;
+      token?: string;
+    },
+  ): Promise<AppAccountRecord | undefined> {
+    try {
+      const existing = await this.getAppAccount(userUid, id);
+      if (!existing) return undefined;
+      const now = new Date().toISOString();
+      const patch: Partial<typeof appAccounts.$inferInsert> = { updatedAt: now };
+      if (typeof input.accountLabel === "string" && input.accountLabel.trim()) {
+        patch.accountLabel = input.accountLabel.trim().slice(0, 120);
+      }
+      if (typeof input.endpointUrl === "string" && input.endpointUrl.trim()) {
+        patch.endpointUrl = input.endpointUrl.trim().replace(/\/+$/, "");
+      }
+      if (typeof input.token === "string" && input.token.trim()) {
+        const enc = encryptSecretValue(input.token.trim());
+        patch.accessTokenCiphertext = enc.ciphertext;
+        patch.accessTokenIv = enc.iv;
+        patch.accessTokenAuthTag = enc.authTag;
+        patch.tokenMasked = enc.maskedHint;
+      }
+      await db
+        .update(appAccounts)
+        .set(patch)
+        .where(and(eq(appAccounts.userUid, userUid), eq(appAccounts.id, id)));
+      return this.getAppAccount(userUid, id);
+    } catch (error) {
+      throwDbError("updateAppAccountSettings failed", error);
+    }
+  }
+
   // --- App Webhook Triggers ---
 
   private mapAppTriggerRow(row: typeof appWebhookTriggers.$inferSelect): AppWebhookTriggerRecord {
@@ -3058,6 +3100,271 @@ export class MyShellSqliteRepository {
       return rows.map((row) => this.mapGatewayLogRow(row));
     } catch (error) {
       throwDbError("listMcpGatewayLogs failed", error);
+    }
+  }
+
+  private mapSshConnectionRow(row: typeof sshConnections.$inferSelect): SshConnectionRecord {
+    const rec: SshConnectionRecord = {
+      id: row.id,
+      name: row.name,
+      host: row.host,
+      port: row.port,
+      username: row.username,
+      authType: (row.authType === "private-key" ? "private-key" : "password") as SshAuthType,
+      secretMasked: row.secretMasked,
+      hasPassphrase: Boolean(row.passphraseCiphertext),
+      platform: (row.platform as Platform) || "linux",
+      installService: Boolean(row.installService),
+      useSudo: Boolean(row.useSudo),
+      lastStatus: (row.lastStatus as SshConnectionStatus) || "unknown",
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+    if (row.deviceId) rec.deviceId = row.deviceId;
+    if (row.lastAction) rec.lastAction = row.lastAction as SshActionType;
+    if (row.lastMessage) rec.lastMessage = row.lastMessage;
+    if (row.lastOutput) rec.lastOutput = row.lastOutput;
+    if (row.lastRunAt) rec.lastRunAt = row.lastRunAt;
+    return rec;
+  }
+
+  async listSshConnections(userUid: string): Promise<SshConnectionRecord[]> {
+    try {
+      const rows = await db
+        .select()
+        .from(sshConnections)
+        .where(eq(sshConnections.userUid, userUid))
+        .orderBy(desc(sshConnections.updatedAt));
+      return rows.map((r) => this.mapSshConnectionRow(r));
+    } catch (error) {
+      throwDbError("listSshConnections failed", error);
+    }
+  }
+
+  async getSshConnection(userUid: string, id: string): Promise<SshConnectionRecord | undefined> {
+    try {
+      const row = await db
+        .select()
+        .from(sshConnections)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)))
+        .limit(1)
+        .get();
+      return row ? this.mapSshConnectionRow(row) : undefined;
+    } catch (error) {
+      throwDbError("getSshConnection failed", error);
+    }
+  }
+
+  async getSshConnectionWithSecret(
+    userUid: string,
+    id: string,
+  ): Promise<{ record: SshConnectionRecord; secret: string; passphrase?: string } | undefined> {
+    try {
+      const row = await db
+        .select()
+        .from(sshConnections)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)))
+        .limit(1)
+        .get();
+      if (!row) return undefined;
+      const secret = decryptSecretValue({
+        ciphertext: row.secretCiphertext,
+        iv: row.secretIv,
+        authTag: row.secretAuthTag,
+      });
+      let passphrase: string | undefined;
+      if (row.passphraseCiphertext && row.passphraseIv && row.passphraseAuthTag) {
+        passphrase = decryptSecretValue({
+          ciphertext: row.passphraseCiphertext,
+          iv: row.passphraseIv,
+          authTag: row.passphraseAuthTag,
+        });
+      }
+      return {
+        record: this.mapSshConnectionRow(row),
+        secret,
+        ...(passphrase !== undefined ? { passphrase } : {}),
+      };
+    } catch (error) {
+      throwDbError("getSshConnectionWithSecret failed", error);
+    }
+  }
+
+  async createSshConnection(
+    userUid: string,
+    input: {
+      name: string;
+      host: string;
+      port: number;
+      username: string;
+      authType: SshAuthType;
+      secret: string;
+      passphrase?: string;
+      deviceId?: string;
+      platform?: Platform;
+      installService?: boolean;
+      useSudo?: boolean;
+    },
+  ): Promise<SshConnectionRecord> {
+    try {
+      const now = new Date().toISOString();
+      const id = `ssh-${crypto.randomBytes(6).toString("hex")}`;
+      const encryptedSecret = encryptSecretValue(input.secret);
+      const encryptedPassphrase =
+        input.passphrase && input.passphrase.length > 0
+          ? encryptSecretValue(input.passphrase)
+          : null;
+
+      await db.insert(sshConnections).values({
+        id,
+        userUid,
+        name: input.name,
+        host: input.host,
+        port: input.port,
+        username: input.username,
+        authType: input.authType,
+        secretCiphertext: encryptedSecret.ciphertext,
+        secretIv: encryptedSecret.iv,
+        secretAuthTag: encryptedSecret.authTag,
+        secretMasked:
+          input.authType === "private-key"
+            ? "SSH Key (••••)"
+            : encryptedSecret.maskedHint,
+        passphraseCiphertext: encryptedPassphrase?.ciphertext ?? null,
+        passphraseIv: encryptedPassphrase?.iv ?? null,
+        passphraseAuthTag: encryptedPassphrase?.authTag ?? null,
+        deviceId: input.deviceId ?? null,
+        platform: input.platform ?? "linux",
+        installService: input.installService ?? true,
+        useSudo: input.useSudo ?? false,
+        lastStatus: "unknown",
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const created = await this.getSshConnection(userUid, id);
+      if (!created) throw new Error("ssh-connection-insert-missing");
+      return created;
+    } catch (error) {
+      throwDbError("createSshConnection failed", error);
+    }
+  }
+
+  async updateSshConnection(
+    userUid: string,
+    id: string,
+    patch: {
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authType?: SshAuthType;
+      secret?: string;
+      passphrase?: string | null;
+      deviceId?: string | null;
+      platform?: Platform;
+      installService?: boolean;
+      useSudo?: boolean;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    try {
+      const existing = await db
+        .select()
+        .from(sshConnections)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)))
+        .limit(1)
+        .get();
+      if (!existing) return undefined;
+
+      const updates: Record<string, unknown> = {
+        updatedAt: new Date().toISOString(),
+      };
+      if (patch.name !== undefined) updates.name = patch.name;
+      if (patch.host !== undefined) updates.host = patch.host;
+      if (patch.port !== undefined) updates.port = patch.port;
+      if (patch.username !== undefined) updates.username = patch.username;
+      if (patch.authType !== undefined) updates.authType = patch.authType;
+      if (patch.deviceId !== undefined) updates.deviceId = patch.deviceId;
+      if (patch.platform !== undefined) updates.platform = patch.platform;
+      if (patch.installService !== undefined) updates.installService = patch.installService;
+      if (patch.useSudo !== undefined) updates.useSudo = patch.useSudo;
+
+      if (patch.secret !== undefined && patch.secret.length > 0) {
+        const enc = encryptSecretValue(patch.secret);
+        updates.secretCiphertext = enc.ciphertext;
+        updates.secretIv = enc.iv;
+        updates.secretAuthTag = enc.authTag;
+        const effectiveAuth = patch.authType ?? existing.authType;
+        updates.secretMasked =
+          effectiveAuth === "private-key" ? "SSH Key (••••)" : enc.maskedHint;
+      }
+
+      if (patch.passphrase === null) {
+        updates.passphraseCiphertext = null;
+        updates.passphraseIv = null;
+        updates.passphraseAuthTag = null;
+      } else if (typeof patch.passphrase === "string" && patch.passphrase.length > 0) {
+        const encPass = encryptSecretValue(patch.passphrase);
+        updates.passphraseCiphertext = encPass.ciphertext;
+        updates.passphraseIv = encPass.iv;
+        updates.passphraseAuthTag = encPass.authTag;
+      }
+
+      await db
+        .update(sshConnections)
+        .set(updates)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)));
+
+      return await this.getSshConnection(userUid, id);
+    } catch (error) {
+      throwDbError("updateSshConnection failed", error);
+    }
+  }
+
+  async recordSshConnectionRun(
+    userUid: string,
+    id: string,
+    result: {
+      lastAction: SshActionType;
+      lastStatus: SshConnectionStatus;
+      lastMessage: string;
+      lastOutput?: string;
+      deviceId?: string;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const updates: Record<string, unknown> = {
+        lastAction: result.lastAction,
+        lastStatus: result.lastStatus,
+        lastMessage: result.lastMessage.slice(0, 500),
+        lastRunAt: now,
+        updatedAt: now,
+      };
+      if (result.lastOutput !== undefined) {
+        updates.lastOutput = result.lastOutput.slice(0, 8000);
+      }
+      if (result.deviceId !== undefined) {
+        updates.deviceId = result.deviceId;
+      }
+      await db
+        .update(sshConnections)
+        .set(updates)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)));
+      return await this.getSshConnection(userUid, id);
+    } catch (error) {
+      throwDbError("recordSshConnectionRun failed", error);
+    }
+  }
+
+  async deleteSshConnection(userUid: string, id: string): Promise<boolean> {
+    try {
+      const res = await db
+        .delete(sshConnections)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)));
+      return res.changes > 0;
+    } catch (error) {
+      throwDbError("deleteSshConnection failed", error);
     }
   }
 }

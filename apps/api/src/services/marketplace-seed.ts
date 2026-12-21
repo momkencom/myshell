@@ -10,7 +10,54 @@ import {
 import { APP_MARKETPLACE } from "./apps-marketplace.catalog.js";
 import { APP_ACTIONS } from "./app-actions.js";
 
-const OFFICIAL_SEED_KEY = "official_marketplace_v1";
+const OFFICIAL_SEED_KEY = "official_marketplace_v2_100plus";
+
+function synthesizeDefaultMcpActions(manifest: AppManifestRecord): AppActionDefinition[] {
+  const slug = manifest.id;
+  const actions: AppActionDefinition[] = [
+    {
+      id: `${slug}.tools.list`,
+      appId: slug,
+      labelEn: "Discover MCP Tools (tools/list)",
+      labelAr: "استكشاف أدوات MCP",
+      descriptionEn: `Query available tools exposed by ${manifest.name} over JSON-RPC tools/list.`,
+      descriptionAr: `استعلام الأدوات المتاحة في ${manifest.name} عبر بروتوكول MCP.`,
+      risk: "read",
+      method: "POST",
+      defaultPath: "/mcp",
+      params: [],
+    },
+    {
+      id: `${slug}.tools.call`,
+      appId: slug,
+      labelEn: "Execute MCP Tool (tools/call)",
+      labelAr: "تشغيل أداة MCP",
+      descriptionEn: `Invoke a tool exposed by ${manifest.name} by name with JSON arguments.`,
+      descriptionAr: `استدعاء أداة بالاسم داخل ${manifest.name} مع معاملات JSON.`,
+      risk: "write",
+      method: "POST",
+      defaultPath: "/mcp",
+      params: [
+        {
+          key: "toolName",
+          labelEn: "MCP Tool Name",
+          labelAr: "اسم أداة MCP",
+          placeholder: manifest.capabilities[0]?.replace(/\./g, "_") || "status",
+          required: true,
+        },
+        {
+          key: "arguments",
+          labelEn: "Tool Arguments (JSON)",
+          labelAr: "معاملات الأداة (JSON)",
+          placeholder: "{}",
+          required: false,
+          multiline: true,
+        },
+      ],
+    },
+  ];
+  return actions;
+}
 
 function authMethodsToDbAuthType(methods: AppAuthMethod[]): string {
   if (methods.includes("oauth2")) return "oauth2";
@@ -101,6 +148,8 @@ function seedSingleManifestAndTools(
         baseUrl,
         isPublished: true,
         iconUrl: manifest.icon,
+        logoUrl: manifest.logoUrl ?? null,
+        sourceRepo: manifest.sourceRepo ?? null,
         plannedTriggersJson: manifest.plannedTriggers ?? null,
         createdAt: now,
         updatedAt: now,
@@ -108,15 +157,20 @@ function seedSingleManifestAndTools(
       .run();
     insertedApp = true;
   } else {
-    // Enrich existing seeded/legacy global rows with official metadata without clobbering Admin edits
     const needsMetadataBackfill =
       !existing.iconUrl ||
+      !existing.logoUrl ||
+      !existing.sourceRepo ||
       existing.publisher === "Marketplace Admin" ||
+      existing.publisher === "MyShell" ||
       !existing.docsUrl;
     if (needsMetadataBackfill) {
       db.update(marketplaceAppCatalog)
         .set({
-          publisher: existing.publisher === "Marketplace Admin" ? manifest.publisher : existing.publisher,
+          publisher:
+            existing.publisher === "Marketplace Admin" || existing.publisher === "MyShell"
+              ? manifest.publisher
+              : existing.publisher,
           docsUrl: existing.docsUrl ?? manifest.docsUrl ?? null,
           protocolsJson:
             Array.isArray(existing.protocolsJson) && existing.protocolsJson.length > 0
@@ -130,6 +184,8 @@ function seedSingleManifestAndTools(
           featured: existing.featured || Boolean(manifest.featured),
           recommendedTransport: existing.recommendedTransport || manifest.recommendedTransport || "direct-http",
           iconUrl: existing.iconUrl || manifest.icon,
+          logoUrl: existing.logoUrl || manifest.logoUrl || null,
+          sourceRepo: existing.sourceRepo || manifest.sourceRepo || null,
           plannedTriggersJson: existing.plannedTriggersJson ?? manifest.plannedTriggers ?? null,
         })
         .where(eq(marketplaceAppCatalog.id, appId))
@@ -137,6 +193,7 @@ function seedSingleManifestAndTools(
     }
   }
 
+  const effectiveActions = actions.length > 0 ? actions : synthesizeDefaultMcpActions(manifest);
   const existingTools = db
     .select({ id: marketplaceAppToolDefinitions.id, actionKey: marketplaceAppToolDefinitions.actionKey })
     .from(marketplaceAppToolDefinitions)
@@ -146,7 +203,7 @@ function seedSingleManifestAndTools(
   let insertedTools = 0;
 
   if (existingTools.length === 0 || insertedApp) {
-    for (const action of actions) {
+    for (const action of effectiveActions) {
       if (existingKeys.has(action.id)) continue;
       db.insert(marketplaceAppToolDefinitions)
         .values({

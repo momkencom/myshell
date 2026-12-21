@@ -23,6 +23,7 @@ import { AppsController } from "./apps/apps.controller.js";
 import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
 import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
 import { DevicePluginsController } from "./plugins/device-plugins.controller.js";
+import { SshController } from "./ssh/ssh.controller.js";
 import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-seed.js";
 
 @Module({
@@ -31,6 +32,7 @@ import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-s
     DevicesController,
     DeviceManagementController,
     DevicePluginsController,
+    SshController,
     PoliciesController,
     PairingController,
     AuditController,

@@ -1247,6 +1247,7 @@ export function MyShellDashboard() {
                     onSelectDevice={handleSelectDevice}
                     onInspectDevice={handleInspectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
+                    onDevicesChanged={fetchOverview}
                   />
                 )}
                 {activeTab === "telemetry" && (

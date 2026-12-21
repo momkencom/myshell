@@ -5,9 +5,11 @@ import type {
   AppAccountRecord,
   AppActionDefinition,
   AppManifestRecord,
+  OperationRisk,
 } from "@myshell/contracts";
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Boxes,
@@ -27,6 +29,7 @@ import {
   Play,
   Plus,
   Search,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -38,6 +41,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { AppLogo } from "@/components/dashboard/app-logo";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -92,7 +96,27 @@ interface ActionRunResult {
   redactedCount: number;
 }
 
-export type ToolkitTab = "overview" | "tools" | "accounts" | "mcp";
+interface EndpointProbeResult {
+  appId: string;
+  targetBaseUrl: string;
+  reachable: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  error?: string;
+  contentType?: string;
+  toolsCount: number;
+  authType: string;
+  checkedAt: string;
+}
+
+export type ToolkitTab = "overview" | "tools" | "accounts" | "mcp" | "settings";
+
+const RISK_OPTIONS: Array<{ id: OperationRisk; en: string; ar: string }> = [
+  { id: "read", en: "Read", ar: "قراءة" },
+  { id: "write", en: "Write", ar: "كتابة" },
+  { id: "destructive", en: "Destructive", ar: "حذف/خطر" },
+  { id: "privileged", en: "Privileged", ar: "صلاحيات عليا" },
+];
 
 export const APP_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   github: Code2,
@@ -139,8 +163,10 @@ interface AppDetailSheetProps {
   testingId: string | null;
   connectingOAuth: boolean;
   onClose: () => void;
+  onRefreshData: () => Promise<void>;
   onConnectClick: (app: MarketplaceApp) => void;
   onToggleInstall: (app: MarketplaceApp, currentlyInstalled: boolean) => Promise<void>;
+  onRequestUninstallApp: (app: MarketplaceApp) => void;
   onTestAccount: (appId: string, account: AppAccountRecord) => Promise<void>;
   onRequestDeleteAccount: (account: AppAccountRecord) => void;
   onTestLegacyConnection: (connection: LinkedConnection) => Promise<void>;
@@ -157,8 +183,10 @@ export function AppDetailSheet({
   testingId,
   connectingOAuth,
   onClose,
+  onRefreshData,
   onConnectClick,
   onToggleInstall,
+  onRequestUninstallApp,
   onTestAccount,
   onRequestDeleteAccount,
   onTestLegacyConnection,
@@ -181,6 +209,24 @@ export function AppDetailSheet({
   const [actionResult, setActionResult] = React.useState<ActionRunResult | null>(null);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
+  // Endpoint Reachability Probe state
+  const [probingEndpoint, setProbingEndpoint] = React.useState(false);
+  const [probeResult, setProbeResult] = React.useState<EndpointProbeResult | null>(null);
+
+  // Account & MCP Settings tab state
+  const [settingsAccountId, setSettingsAccountId] = React.useState<string>("");
+  const [editLabel, setEditLabel] = React.useState("");
+  const [editEndpoint, setEditEndpoint] = React.useState("");
+  const [editToken, setEditToken] = React.useState("");
+  const [editMcpEnabled, setEditMcpEnabled] = React.useState(true);
+  const [editAllowedRisks, setEditAllowedRisks] = React.useState<OperationRisk[]>(["read"]);
+  const [editApprovalRisks, setEditApprovalRisks] = React.useState<OperationRisk[]>([
+    "write",
+    "destructive",
+    "privileged",
+  ]);
+  const [savingSettings, setSavingSettings] = React.useState(false);
+
   const appId = app?.id ?? "";
 
   // Combine native app_accounts first, then any optional Proxy Hub connections
@@ -198,12 +244,18 @@ export function AppDetailSheet({
     [accounts, legacyConnections],
   );
 
+  const selectedSettingsAccount = React.useMemo(
+    () => accounts.find((a) => a.id === settingsAccountId) ?? accounts[0] ?? null,
+    [accounts, settingsAccountId],
+  );
+
   React.useEffect(() => {
     if (!app) return;
     setTab(initialTab);
     setToolSearch("");
     setActionParams({});
     setActionResult(null);
+    setProbeResult(null);
   }, [app, initialTab]);
 
   React.useEffect(() => {
@@ -211,6 +263,25 @@ export function AppDetailSheet({
       setSelectedConnectionId(runnableTargets[0]?.id ?? "");
     }
   }, [runnableTargets, selectedConnectionId]);
+
+  React.useEffect(() => {
+    if (accounts.length === 0) {
+      setSettingsAccountId("");
+      return;
+    }
+    const match = accounts.find((a) => a.id === settingsAccountId) ?? accounts[0];
+    if (match && match.id !== settingsAccountId) {
+      setSettingsAccountId(match.id);
+    }
+    if (match) {
+      setEditLabel(match.accountLabel);
+      setEditEndpoint(match.endpointUrl ?? app?.defaultBaseUrl ?? "");
+      setEditToken("");
+      setEditMcpEnabled(match.mcpEnabled ?? true);
+      setEditAllowedRisks(match.allowedRisks ?? ["read"]);
+      setEditApprovalRisks(match.requireApprovalFor ?? ["write", "destructive", "privileged"]);
+    }
+  }, [accounts, settingsAccountId, app?.defaultBaseUrl]);
 
   React.useEffect(() => {
     if (!appId) {
@@ -405,7 +476,100 @@ export function AppDetailSheet({
     [app?.id],
   );
 
-  const Icon = app ? APP_ICONS[app.id] ?? Package : Package;
+  const probeEndpoint = async () => {
+    if (!app) return;
+    setProbingEndpoint(true);
+    try {
+      const endpoint = app.isPrivate
+        ? `/v1/apps/custom/${encodeURIComponent(app.id)}/probe`
+        : `/v1/apps/${encodeURIComponent(app.id)}/probe`;
+      const res = await authFetch(endpoint, { method: "POST" });
+      const data = (await res.json()) as EndpointProbeResult & { error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (isAr ? "تعذر فحص نقطة النهاية." : "Endpoint probe failed."));
+        return;
+      }
+      setProbeResult(data);
+      if (data.reachable) {
+        toast.success(
+          isAr
+            ? `نقطة النهاية متاحة (HTTP ${data.httpStatus ?? 200} · ${data.latencyMs}ms)`
+            : `Endpoint reachable (HTTP ${data.httpStatus ?? 200} · ${data.latencyMs}ms)`,
+        );
+      } else {
+        toast.warning(data.error ?? (isAr ? "نقطة النهاية غير متاحة حالياً." : "Endpoint is currently unreachable."));
+      }
+    } catch {
+      toast.error(isAr ? "تعذر فحص نقطة النهاية." : "Unable to probe endpoint.");
+    } finally {
+      setProbingEndpoint(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!app || !selectedSettingsAccount) return;
+    setSavingSettings(true);
+    try {
+      if (selectedSettingsAccount.authMethod !== "oauth2" || editLabel.trim() !== selectedSettingsAccount.accountLabel) {
+        const updateRes = await authFetch(
+          `/v1/apps/${encodeURIComponent(app.id)}/accounts/${encodeURIComponent(selectedSettingsAccount.id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              accountLabel: editLabel.trim() || selectedSettingsAccount.accountLabel,
+              ...(selectedSettingsAccount.authMethod !== "oauth2" && editEndpoint.trim()
+                ? { endpointUrl: editEndpoint.trim() }
+                : {}),
+              ...(selectedSettingsAccount.authMethod !== "oauth2" && editToken.trim()
+                ? { token: editToken.trim() }
+                : {}),
+            }),
+          },
+        );
+        if (!updateRes.ok) {
+          const err = (await updateRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(err.error ?? "account-settings-update-failed");
+        }
+      }
+
+      const permRes = await authFetch(
+        `/v1/apps/${encodeURIComponent(app.id)}/accounts/${encodeURIComponent(selectedSettingsAccount.id)}/permissions`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mcpEnabled: editMcpEnabled,
+            allowedRisks: editAllowedRisks.length > 0 ? editAllowedRisks : ["read"],
+            requireApprovalFor: editApprovalRisks,
+          }),
+        },
+      );
+      if (!permRes.ok) {
+        throw new Error("permissions-update-failed");
+      }
+
+      setEditToken("");
+      toast.success(isAr ? "تم حفظ إعدادات الحساب وصلاحيات MCP." : "Account settings & MCP policy saved.");
+      await onRefreshData();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : isAr ? "تعذر حفظ الإعدادات." : "Unable to save settings.",
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const toggleSettingRisk = (
+    current: OperationRisk[],
+    setter: React.Dispatch<React.SetStateAction<OperationRisk[]>>,
+    risk: OperationRisk,
+  ) => {
+    setter(current.includes(risk) ? current.filter((item) => item !== risk) : [...current, risk]);
+  };
+
   const totalAccountsCount = accounts.length + legacyConnections.length;
 
   return (
@@ -419,9 +583,13 @@ export function AppDetailSheet({
           <div className="flex h-full min-h-0 flex-col">
             <SheetHeader className="border-b px-5 pt-5 pb-4 pe-12">
               <div className="flex items-start gap-3.5">
-                <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border bg-muted/40">
-                  <Icon className="size-5 text-foreground" aria-hidden="true" />
-                </div>
+                <AppLogo
+                  id={app.id}
+                  name={app.name}
+                  icon={app.icon}
+                  logoUrl={app.logoUrl}
+                  size="lg"
+                />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <SheetTitle className="text-lg font-semibold leading-tight">
@@ -492,9 +660,15 @@ export function AppDetailSheet({
                       type="button"
                       size="sm"
                       className="min-h-10"
-                      variant="outline"
+                      variant={installed ? "outline" : "secondary"}
                       disabled={busy}
-                      onClick={() => void onToggleInstall(app, installed)}
+                      onClick={() => {
+                        if (installed) {
+                          onRequestUninstallApp(app);
+                        } else {
+                          void onToggleInstall(app, false);
+                        }
+                      }}
                     >
                       {busy ? (
                         isAr ? "جارٍ..." : "Working..."
@@ -512,11 +686,24 @@ export function AppDetailSheet({
                     </Button>
                   </>
                 )}
+                {app.sourceRepo && (
+                  <Button asChild type="button" size="sm" variant="ghost" className="min-h-10">
+                    <a
+                      href={`https://github.com/${app.sourceRepo}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      dir="ltr"
+                    >
+                      <GitBranch className="size-4" aria-hidden="true" />
+                      <span>{app.sourceRepo}</span>
+                    </a>
+                  </Button>
+                )}
                 {app.docsUrl && (
                   <Button asChild type="button" size="sm" variant="ghost" className="min-h-10">
                     <a href={app.docsUrl} target="_blank" rel="noopener noreferrer">
                       <ExternalLink className="size-4" aria-hidden="true" />
-                      <span>{isAr ? "الوثائق" : "API Docs"}</span>
+                      <span>{isAr ? "الوثائق" : "Docs"}</span>
                     </a>
                   </Button>
                 )}
@@ -548,6 +735,7 @@ export function AppDetailSheet({
                   KeyRound,
                 ],
                 ["mcp", isAr ? "إعداد MCP" : "MCP Setup", "MCP", Terminal],
+                ["settings", isAr ? "الإعدادات" : "Settings", null, Settings],
               ] as const).map(([value, label, mobileLabel, TabIcon]) => {
                 const active = tab === value;
                 return (
@@ -580,7 +768,7 @@ export function AppDetailSheet({
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
               {tab === "overview" && (
                 <div className="space-y-6">
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-4 border-b pb-5 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-4 border-b pb-5 sm:grid-cols-4">
                     <div className="space-y-1">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
                         {isAr ? "المصادقة المدعومة" : "Auth Methods"}
@@ -599,7 +787,7 @@ export function AppDetailSheet({
                           : isAr ? "مباشر عبر الرمز" : "Direct Token / API"}
                       </p>
                     </div>
-                    <div className="col-span-2 space-y-1 sm:col-span-1">
+                    <div className="space-y-1">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
                         {isAr ? "البروتوكولات" : "Protocols"}
                       </p>
@@ -607,13 +795,40 @@ export function AppDetailSheet({
                         {app.protocols.join(" · ")}
                       </p>
                     </div>
+                    <div className="space-y-1">
+                      <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                        {isAr ? "مسار النقل" : "Transport"}
+                      </p>
+                      <p className="text-sm font-medium">
+                        {app.recommendedTransport === "device-tunnel"
+                          ? isAr ? "نفق الجهاز المحلي" : "Device Tunnel"
+                          : isAr ? "HTTPS مباشر" : "Direct HTTPS"}
+                      </p>
+                    </div>
                   </div>
 
                   {app.defaultBaseUrl && (
-                    <div className="space-y-1.5">
-                      <p className="text-xs font-medium text-foreground">
-                        {isAr ? "نقطة النهاية الافتراضية" : "Default Base URL"}
-                      </p>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-foreground">
+                          {isAr ? "نقطة النهاية الافتراضية والفحص الحي" : "Default Endpoint & Reachability"}
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={probingEndpoint}
+                          onClick={() => void probeEndpoint()}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          <Activity className="size-3.5" aria-hidden="true" />
+                          <span>
+                            {probingEndpoint
+                              ? isAr ? "جارٍ الفحص..." : "Probing..."
+                              : isAr ? "فحص الاتصال الحي" : "Test Endpoint"}
+                          </span>
+                        </Button>
+                      </div>
                       <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2">
                         <code dir="ltr" className="min-w-0 truncate font-mono text-xs">
                           {app.defaultBaseUrl}
@@ -632,6 +847,25 @@ export function AppDetailSheet({
                           )}
                         </Button>
                       </div>
+                      {probeResult && (
+                        <div
+                          dir="ltr"
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                            probeResult.reachable
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+                              : "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-300"
+                          }`}
+                        >
+                          <span className="font-mono">
+                            {probeResult.reachable
+                              ? `Reachable · HTTP ${probeResult.httpStatus ?? 200} · ${probeResult.latencyMs}ms`
+                              : `Unreachable · ${probeResult.error ?? "probe failed"}`}
+                          </span>
+                          <span className="font-mono text-[11px] opacity-80">
+                            {probeResult.toolsCount} tools
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1062,6 +1296,19 @@ export function AppDetailSheet({
                               size="sm"
                               variant="ghost"
                               className="min-h-9 px-2.5"
+                              aria-label={isAr ? `إعدادات ${acc.accountLabel}` : `Settings for ${acc.accountLabel}`}
+                              onClick={() => {
+                                setSettingsAccountId(acc.id);
+                                setTab("settings");
+                              }}
+                            >
+                              <Settings className="size-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="min-h-9 px-2.5"
                               disabled={testingId === acc.id}
                               onClick={() => void onTestAccount(app.id, acc)}
                             >
@@ -1247,6 +1494,240 @@ export function AppDetailSheet({
                     <Terminal className="size-4" aria-hidden="true" />
                     <span>{isAr ? "عرض دليل MCP الكامل" : "Open Full MCP Documentation"}</span>
                   </Button>
+                </div>
+              )}
+
+              {tab === "settings" && (
+                <div className="space-y-6">
+                  {accounts.length === 0 ? (
+                    <div className="space-y-4 rounded-xl border border-dashed p-6 text-center">
+                      <p className="text-sm text-muted-foreground">
+                        {isAr
+                          ? `لا توجد حسابات ${app.name} متصلة لتعديل إعداداتها بعد.`
+                          : `No connected ${app.name} accounts yet. Connect an account first to customize endpoints, tokens, and MCP guardrails.`}
+                      </p>
+                      {!app.isPrivate && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={connectingOAuth}
+                          onClick={() => onConnectClick(app)}
+                          className="min-h-10"
+                        >
+                          <Plus className="size-4" aria-hidden="true" />
+                          <span>{isAr ? `ربط ${app.name}` : `Connect ${app.name}`}</span>
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    selectedSettingsAccount && (
+                      <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-5">
+                        {accounts.length > 1 && (
+                          <div className="space-y-1.5">
+                            <Label htmlFor="settings-account-select" className="text-xs">
+                              {isAr ? "اختر الحساب لتعديله" : "Account to Configure"}
+                            </Label>
+                            <Select
+                              value={selectedSettingsAccount.id}
+                              onValueChange={(value) => setSettingsAccountId(value)}
+                            >
+                              <SelectTrigger id="settings-account-select" className="min-h-10">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {accounts.map((acc) => (
+                                  <SelectItem key={acc.id} value={acc.id}>
+                                    {acc.accountLabel}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+
+                        <div className="space-y-3.5 rounded-xl border p-4">
+                          <h3 className="text-sm font-semibold">
+                            {isAr ? "بيانات الاتصال والاعتماد" : "Account Connection & Credentials"}
+                          </h3>
+
+                          <div className="space-y-1.5">
+                            <Label htmlFor="settings-account-label" className="text-xs">
+                              {isAr ? "تسمية الحساب" : "Account Label"}
+                            </Label>
+                            <Input
+                              id="settings-account-label"
+                              value={editLabel}
+                              onChange={(e) => setEditLabel(e.target.value)}
+                              className="min-h-10"
+                            />
+                          </div>
+
+                          {selectedSettingsAccount.authMethod !== "oauth2" && (
+                            <>
+                              <div className="space-y-1.5">
+                                <Label htmlFor="settings-endpoint-url" className="text-xs">
+                                  {isAr ? "نقطة نهاية API / MCP" : "Endpoint Base URL"}
+                                </Label>
+                                <Input
+                                  id="settings-endpoint-url"
+                                  dir="ltr"
+                                  value={editEndpoint}
+                                  onChange={(e) => setEditEndpoint(e.target.value)}
+                                  placeholder="https://api.example.com"
+                                  className="min-h-10 font-mono text-xs"
+                                />
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <Label htmlFor="settings-rotate-token" className="text-xs">
+                                  {isAr
+                                    ? "تحديث الرمز / مفتاح API (اتركه فارغاً للإبقاء على الحالي)"
+                                    : "Rotate Token / API Key (leave blank to keep current)"}
+                                </Label>
+                                <Input
+                                  id="settings-rotate-token"
+                                  type="password"
+                                  dir="ltr"
+                                  value={editToken}
+                                  onChange={(e) => setEditToken(e.target.value)}
+                                  placeholder={selectedSettingsAccount.tokenMasked || "••••••••••••"}
+                                  className="min-h-10 font-mono text-xs"
+                                />
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="space-y-4 rounded-xl border p-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <h3 className="text-sm font-semibold">
+                                {isAr ? "حوكمة بوابة MCP" : "MCP Gateway Permissions"}
+                              </h3>
+                              <p className="text-xs text-muted-foreground">
+                                {isAr
+                                  ? "تحكم بمستويات المخاطر والموافقات قبل تنفيذ الأدوات."
+                                  : "Control which risk tiers AI agents can invoke and which require approval."}
+                              </p>
+                            </div>
+                            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                              <input
+                                type="checkbox"
+                                checked={editMcpEnabled}
+                                onChange={(e) => setEditMcpEnabled(e.target.checked)}
+                                className="size-4 rounded border-input accent-primary"
+                              />
+                              <span>{isAr ? "تفعيل MCP" : "MCP Enabled"}</span>
+                            </label>
+                          </div>
+
+                          <div className="grid gap-4 sm:grid-cols-2">
+                            <div className="space-y-2">
+                              <p className="text-xs font-medium text-muted-foreground">
+                                {isAr ? "المخاطر المسموح بها" : "Allowed Risk Tiers"}
+                              </p>
+                              <div className="space-y-1.5">
+                                {RISK_OPTIONS.map((risk) => (
+                                  <label
+                                    key={`allow-${risk.id}`}
+                                    className="flex cursor-pointer items-center gap-2 text-xs"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={editAllowedRisks.includes(risk.id)}
+                                      onChange={() =>
+                                        toggleSettingRisk(editAllowedRisks, setEditAllowedRisks, risk.id)
+                                      }
+                                      className="size-3.5 rounded border-input accent-primary"
+                                    />
+                                    <span>{isAr ? risk.ar : risk.en}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="space-y-2">
+                              <p className="text-xs font-medium text-muted-foreground">
+                                {isAr ? "تتطلب موافقة مسبقة" : "Require Explicit Approval"}
+                              </p>
+                              <div className="space-y-1.5">
+                                {RISK_OPTIONS.map((risk) => (
+                                  <label
+                                    key={`appr-${risk.id}`}
+                                    className="flex cursor-pointer items-center gap-2 text-xs"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={editApprovalRisks.includes(risk.id)}
+                                      onChange={() =>
+                                        toggleSettingRisk(editApprovalRisks, setEditApprovalRisks, risk.id)
+                                      }
+                                      className="size-3.5 rounded border-input accent-primary"
+                                    />
+                                    <span>{isAr ? risk.ar : risk.en}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={savingSettings}
+                            className="min-h-10"
+                          >
+                            {savingSettings
+                              ? isAr ? "جارٍ الحفظ..." : "Saving..."
+                              : isAr ? "حفظ الإعدادات" : "Save Settings"}
+                          </Button>
+                        </div>
+                      </form>
+                    )
+                  )}
+
+                  {/* Danger Zone */}
+                  {(selectedSettingsAccount || (installed && !app.isPrivate)) && (
+                    <div className="space-y-3 rounded-xl border border-rose-500/30 bg-rose-500/5 p-4">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-rose-700 dark:text-rose-400">
+                        <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                        <span>{isAr ? "منطقة الخطر" : "Danger Zone"}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {selectedSettingsAccount && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onRequestDeleteAccount(selectedSettingsAccount)}
+                            className="min-h-9 border-rose-500/40 text-rose-700 hover:bg-rose-500/10 dark:text-rose-400"
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                            <span>
+                              {isAr
+                                ? `فصل ${selectedSettingsAccount.accountLabel}`
+                                : `Disconnect ${selectedSettingsAccount.accountLabel}`}
+                            </span>
+                          </Button>
+                        )}
+                        {installed && !app.isPrivate && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            disabled={busy}
+                            onClick={() => onRequestUninstallApp(app)}
+                            className="min-h-9"
+                          >
+                            <Unplug className="size-3.5" aria-hidden="true" />
+                            <span>{isAr ? `إزالة تثبيت ${app.name}` : `Uninstall ${app.name}`}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

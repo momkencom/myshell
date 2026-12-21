@@ -6,12 +6,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
 import { AgentReleaseBanner } from "./agent-release-banner";
 import { DevicesSection } from "./devices-section";
+import { SshConnectionsSection } from "./ssh-connections-section";
 
 interface DevicesOverviewSectionProps {
   devices: DeviceRecord[];
   onSelectDevice: (device: DeviceRecord) => void;
   onInspectDevice?: (device: DeviceRecord) => void;
   onOpenPairing: () => void;
+  onDevicesChanged?: () => Promise<void> | void;
 }
 
 const PLATFORMS: Platform[] = ["linux", "windows", "darwin"];
@@ -33,6 +35,7 @@ export function DevicesOverviewSection({
   onSelectDevice,
   onInspectDevice,
   onOpenPairing,
+  onDevicesChanged,
 }: DevicesOverviewSectionProps) {
   const { locale } = useLocale();
   const online = devices.filter((device) => device.status === "online").length;
@@ -63,6 +66,8 @@ export function DevicesOverviewSection({
   return (
     <div className="space-y-6">
       <AgentReleaseBanner onlineDevices={online} />
+
+      <SshConnectionsSection devices={devices} onDevicesChanged={onDevicesChanged} />
 
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {metrics.map((metric) => {

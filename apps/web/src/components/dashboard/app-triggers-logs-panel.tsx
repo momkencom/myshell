@@ -21,6 +21,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { toast } from "sonner";
+import { AppLogo } from "@/components/dashboard/app-logo";
 import type { MarketplaceApp } from "@/components/dashboard/app-detail-sheet";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -154,6 +155,7 @@ export function AppAccountsManagerPanel({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-3">
                 {acc.avatarUrl && acc.avatarUrl.startsWith("http") ? (
+                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={acc.avatarUrl}
                     alt={acc.accountLabel}
@@ -161,9 +163,13 @@ export function AppAccountsManagerPanel({
                     className="h-9 w-9 shrink-0 rounded-lg border border-border object-cover"
                   />
                 ) : (
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/60 text-muted-foreground">
-                    <KeyRound className="h-4 w-4" />
-                  </div>
+                  <AppLogo
+                    id={acc.appId}
+                    name={app?.name ?? acc.appId}
+                    icon={app?.icon}
+                    logoUrl={app?.logoUrl}
+                    size="sm"
+                  />
                 )}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">

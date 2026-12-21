@@ -336,6 +336,8 @@ function dbRowToManifest(
     category,
     description: row.description,
     icon: row.iconUrl?.trim() || "braces",
+    ...(row.logoUrl ? { logoUrl: row.logoUrl } : {}),
+    ...(row.sourceRepo ? { sourceRepo: row.sourceRepo } : {}),
     protocols,
     authMethods,
     capabilities,
@@ -491,6 +493,53 @@ export function buildUnifiedActionRequest(
     return buildProviderActionRequest(manifest.id, action.id, rawParams);
   }
 
+  // Shape JSON-RPC 2.0 requests cleanly for any seeded MCP server action
+  if (action.id.endsWith(".tools.list")) {
+    return {
+      ok: true,
+      action,
+      method: "POST",
+      path: "",
+      headers: { Accept: "application/json, text/event-stream" },
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    };
+  }
+  if (action.id.endsWith(".tools.call")) {
+    const toolName =
+      typeof rawParams["toolName"] === "string" ? rawParams["toolName"].trim() : "";
+    if (!toolName || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(toolName)) {
+      return { ok: false, error: "invalid-param:toolName" };
+    }
+    let toolArgs: Record<string, unknown> = {};
+    const argsRaw = rawParams["arguments"];
+    if (typeof argsRaw === "string" && argsRaw.trim()) {
+      try {
+        const parsed = JSON.parse(argsRaw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { ok: false, error: "invalid-param:arguments" };
+        }
+        toolArgs = parsed as Record<string, unknown>;
+      } catch {
+        return { ok: false, error: "invalid-param:arguments" };
+      }
+    } else if (argsRaw && typeof argsRaw === "object" && !Array.isArray(argsRaw)) {
+      toolArgs = argsRaw as Record<string, unknown>;
+    }
+    return {
+      ok: true,
+      action,
+      method: "POST",
+      path: "",
+      headers: { Accept: "application/json, text/event-stream" },
+      body: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: toolName, arguments: toolArgs },
+      },
+    };
+  }
+
   for (const param of action.params) {
     if (!param.required) continue;
     const val = rawParams[param.key];
@@ -605,13 +654,14 @@ export async function probeMarketplaceAppEndpoint(
   appId: string,
   expectedOwnerUid?: string,
 ): Promise<EndpointProbeResult | null> {
+  const slugKey = normalizeSlug(appId);
   const row = expectedOwnerUid
     ? db
         .select()
         .from(marketplaceAppCatalog)
         .where(
           and(
-            eq(marketplaceAppCatalog.id, appId),
+            or(eq(marketplaceAppCatalog.id, appId), eq(marketplaceAppCatalog.slug, slugKey || appId)),
             eq(marketplaceAppCatalog.ownerUid, expectedOwnerUid),
             eq(marketplaceAppCatalog.visibility, "private"),
           ),
@@ -621,7 +671,12 @@ export async function probeMarketplaceAppEndpoint(
     : db
         .select()
         .from(marketplaceAppCatalog)
-        .where(and(eq(marketplaceAppCatalog.id, appId), eq(marketplaceAppCatalog.visibility, "global")))
+        .where(
+          and(
+            or(eq(marketplaceAppCatalog.id, appId), eq(marketplaceAppCatalog.slug, slugKey || appId)),
+            eq(marketplaceAppCatalog.visibility, "global"),
+          ),
+        )
         .limit(1)
         .get();
   if (!row) return null;

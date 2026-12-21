@@ -40,6 +40,10 @@ import type {
   ServiceConnectionKind,
   ServiceConnectionRecord,
   ServiceTransport,
+  SshActionExecutionResult,
+  SshActionType,
+  SshAuthType,
+  SshConnectionRecord,
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import {
@@ -79,6 +83,13 @@ import {
   runDevicePluginAction,
   type DevicePluginLifecycleAction,
 } from "../plugins/device-plugins.service.js";
+import {
+  runSshAgentOperation,
+  SshValidationError,
+  validateSshHost,
+  validateSshPort,
+  validateSshUsername,
+} from "../ssh/ssh-agent.service.js";
 import { RelayCoordinator } from "@myshell/relay";
 import {
   evaluateDevicePolicy,
@@ -1872,6 +1883,15 @@ export class MyShellStore {
     return probeMarketplaceAppEndpoint(appId, userUid);
   }
 
+  async probeMarketplaceApp(userUid: string, appId: string) {
+    const manifest = getUnifiedAppManifest(appId, userUid);
+    if (!manifest) return null;
+    if (manifest.isPrivate) {
+      return probeMarketplaceAppEndpoint(appId, userUid);
+    }
+    return probeMarketplaceAppEndpoint(appId);
+  }
+
   // --- First-Party App Accounts (OAuth 2.0 & Direct Token) ---
 
   async listAppAccounts(userUid: string, appId?: string): Promise<AppAccountRecord[]> {
@@ -2343,6 +2363,53 @@ export class MyShellStore {
       });
     }
     return updated;
+  }
+
+  async updateAppAccountSettings(
+    userUid: string,
+    appId: string,
+    accountId: string,
+    input: {
+      accountLabel?: string;
+      endpointUrl?: string;
+      token?: string;
+    },
+  ): Promise<{ account?: AppAccountRecord; error?: string }> {
+    const existing = await this.repo.getAppAccount(userUid, accountId);
+    if (!existing || existing.appId !== appId) return { error: "account-not-found" };
+    let cleanEndpoint: string | undefined;
+    if (typeof input.endpointUrl === "string" && input.endpointUrl.trim()) {
+      try {
+        const parsed = new URL(input.endpointUrl.trim());
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          return { error: "invalid-endpoint-protocol" };
+        }
+        cleanEndpoint = parsed.toString().replace(/\/+$/, "");
+      } catch {
+        return { error: "invalid-endpoint-url" };
+      }
+    }
+    const updated = await this.repo.updateAppAccountSettings(userUid, accountId, {
+      ...(typeof input.accountLabel === "string" && input.accountLabel.trim()
+        ? { accountLabel: input.accountLabel.trim() }
+        : {}),
+      ...(cleanEndpoint ? { endpointUrl: cleanEndpoint } : {}),
+      ...(typeof input.token === "string" && input.token.trim() ? { token: input.token.trim() } : {}),
+    });
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: "apps-marketplace",
+        deviceName: `${appId} (${updated.accountLabel})`,
+        toolGroup: "apps",
+        action: "app.account.update",
+        risk: "write",
+        decision: "permitted",
+        reason: `endpoint=${updated.endpointUrl}${input.token ? ";token=rotated" : ""}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated ? { account: updated } : { error: "account-not-found" };
   }
 
   // --- Webhook Event Triggers & Execution Logs ---
@@ -4115,6 +4182,174 @@ export class MyShellStore {
       args,
       { actor, source: "mcp" },
     );
+  }
+
+  async listSshConnections(userUid: string): Promise<SshConnectionRecord[]> {
+    return this.repo.listSshConnections(userUid);
+  }
+
+  async getSshConnection(userUid: string, id: string): Promise<SshConnectionRecord | undefined> {
+    return this.repo.getSshConnection(userUid, id);
+  }
+
+  async createSshConnection(
+    userUid: string,
+    input: {
+      name?: string;
+      host: string;
+      port?: number;
+      username: string;
+      authType: SshAuthType;
+      secret: string;
+      passphrase?: string;
+      deviceId?: string;
+      platform?: Platform;
+      installService?: boolean;
+      useSudo?: boolean;
+    },
+  ): Promise<SshConnectionRecord> {
+    const host = await validateSshHost(input.host);
+    const port = validateSshPort(input.port);
+    const username = validateSshUsername(input.username);
+    const authType: SshAuthType = input.authType === "private-key" ? "private-key" : "password";
+    const secret = input.secret.trim();
+    if (!secret) {
+      throw new SshValidationError(
+        "ssh-secret-required",
+        authType === "private-key" ? "SSH private key is required." : "SSH password is required.",
+      );
+    }
+    if (input.deviceId) {
+      const dev = await this.repo.getDevice(userUid, input.deviceId);
+      if (!dev) {
+        throw new SshValidationError("device-not-found", "Linked device not found in this workspace.");
+      }
+    }
+    const name = input.name?.trim() || `${username}@${host}`;
+    const platform: Platform =
+      input.platform === "darwin" || input.platform === "windows" ? input.platform : "linux";
+
+    return this.repo.createSshConnection(userUid, {
+      name: name.slice(0, 120),
+      host,
+      port,
+      username,
+      authType,
+      secret,
+      ...(input.passphrase?.trim() ? { passphrase: input.passphrase.trim() } : {}),
+      ...(input.deviceId?.trim() ? { deviceId: input.deviceId.trim() } : {}),
+      platform,
+      installService: input.installService !== false,
+      useSudo: Boolean(input.useSudo),
+    });
+  }
+
+  async updateSshConnection(
+    userUid: string,
+    id: string,
+    patch: {
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authType?: SshAuthType;
+      secret?: string;
+      passphrase?: string | null;
+      deviceId?: string | null;
+      platform?: Platform;
+      installService?: boolean;
+      useSudo?: boolean;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    const next: {
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authType?: SshAuthType;
+      secret?: string;
+      passphrase?: string | null;
+      deviceId?: string | null;
+      platform?: Platform;
+      installService?: boolean;
+      useSudo?: boolean;
+    } = {};
+
+    if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 120);
+    if (patch.host !== undefined) next.host = await validateSshHost(patch.host);
+    if (patch.port !== undefined) next.port = validateSshPort(patch.port);
+    if (patch.username !== undefined) next.username = validateSshUsername(patch.username);
+    if (patch.authType !== undefined) {
+      next.authType = patch.authType === "private-key" ? "private-key" : "password";
+    }
+    if (patch.secret !== undefined && patch.secret.trim()) {
+      next.secret = patch.secret.trim();
+    }
+    if (patch.passphrase === null) {
+      next.passphrase = null;
+    } else if (typeof patch.passphrase === "string" && patch.passphrase.trim()) {
+      next.passphrase = patch.passphrase.trim();
+    }
+    if (patch.deviceId === null || patch.deviceId === "") {
+      next.deviceId = null;
+    } else if (patch.deviceId !== undefined) {
+      const dev = await this.repo.getDevice(userUid, patch.deviceId);
+      if (!dev) {
+        throw new SshValidationError("device-not-found", "Linked device not found in this workspace.");
+      }
+      next.deviceId = patch.deviceId;
+    }
+    if (patch.platform !== undefined) {
+      next.platform =
+        patch.platform === "darwin" || patch.platform === "windows" ? patch.platform : "linux";
+    }
+    if (patch.installService !== undefined) next.installService = Boolean(patch.installService);
+    if (patch.useSudo !== undefined) next.useSudo = Boolean(patch.useSudo);
+
+    return this.repo.updateSshConnection(userUid, id, next);
+  }
+
+  async deleteSshConnection(userUid: string, id: string): Promise<boolean> {
+    return this.repo.deleteSshConnection(userUid, id);
+  }
+
+  async runSshAgentAction(
+    userUid: string,
+    id: string,
+    action: SshActionType,
+    serverUrl: string,
+    targetDeviceId?: string,
+  ): Promise<SshActionExecutionResult> {
+    return runSshAgentOperation({
+      store: this.repoAdapterForSsh(userUid),
+      userUid,
+      connectionId: id,
+      action,
+      serverUrl,
+      ...(targetDeviceId ? { targetDeviceId } : {}),
+    });
+  }
+
+  private repoAdapterForSsh(_userUid: string) {
+    return {
+      createPairingSession: (uid: string, input: { label: string; targetPlatform: Platform }) =>
+        this.createPairingSession(uid, input),
+      getDevice: (uid: string, deviceId: string) => this.repo.getDevice(uid, deviceId),
+      rotateAgentToken: (uid: string, deviceId: string) => this.rotateAgentToken(uid, deviceId),
+      getSshConnectionWithSecret: (uid: string, id: string) =>
+        this.repo.getSshConnectionWithSecret(uid, id),
+      recordSshConnectionRun: (
+        uid: string,
+        id: string,
+        result: {
+          lastAction: SshActionType;
+          lastStatus: "connected" | "success" | "error";
+          lastMessage: string;
+          lastOutput?: string;
+          deviceId?: string;
+        },
+      ) => this.repo.recordSshConnectionRun(uid, id, result),
+    };
   }
 }
 
