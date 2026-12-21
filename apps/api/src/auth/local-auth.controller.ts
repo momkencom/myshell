@@ -16,7 +16,8 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { isValidAdminSetupKey } from "./setup-key.js";
 import { assertSameOrigin } from "./origin.js";
 import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
@@ -159,9 +160,7 @@ export class LocalAuthController {
       throw new ServiceUnavailableException({ error: "admin-setup-key-not-configured" });
     }
     const suppliedKey = req.get("x-myshell-setup-key") ?? "";
-    const expected = Buffer.from(configuredKey, "utf8");
-    const supplied = Buffer.from(suppliedKey, "utf8");
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    if (!isValidAdminSetupKey(suppliedKey, configuredKey)) {
       throw new UnauthorizedException({ error: "invalid-admin-setup-key" });
     }
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
