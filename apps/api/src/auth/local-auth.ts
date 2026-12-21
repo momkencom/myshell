@@ -1,7 +1,7 @@
-import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { and, eq, gt, lte } from "drizzle-orm";
-import { authSessions, db, users } from "@myshell/database";
+import { and, eq, gt, lte, desc, isNull } from "drizzle-orm";
+import { authSessions, authPasswordResets, db, users } from "@myshell/database";
 
 const scrypt = promisify(scryptCallback);
 const KEY_LENGTH = 64;
@@ -307,4 +307,194 @@ export function revokeOtherUserSessions(userUid: string, currentSessionToken?: s
   }
   return revoked;
 }
+
+const RESET_CODE_TTL_MS = 15 * 60 * 1000;
+const MAX_RESET_ATTEMPTS = 5;
+
+export async function requestPasswordReset(
+  emailRaw: string,
+): Promise<{ ok: boolean; code?: string; expiresAt?: string }> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    return { ok: true };
+  }
+  const user = db
+    .select({ uid: users.uid, email: users.email, passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1)
+    .get();
+
+  if (!user || !user.passwordHash) {
+    return { ok: true };
+  }
+
+  const code = String(randomInt(100000, 1000000));
+  const codeHash = createHash("sha256").update(code).digest("hex");
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAt = new Date(now.getTime() + RESET_CODE_TTL_MS).toISOString();
+  const id = `reset-${randomBytes(12).toString("hex")}`;
+
+  db.transaction((tx) => {
+    tx.update(authPasswordResets)
+      .set({ usedAt: nowIso })
+      .where(and(eq(authPasswordResets.userUid, user.uid), isNull(authPasswordResets.usedAt)))
+      .run();
+
+    tx.insert(authPasswordResets)
+      .values({
+        id,
+        userUid: user.uid,
+        codeHash,
+        attempts: 0,
+        expiresAt,
+        usedAt: null,
+        createdAt: nowIso,
+      })
+      .run();
+  });
+
+  return { ok: true, code, expiresAt };
+}
+
+export async function completePasswordReset(input: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): Promise<{ sessionToken: string; user: LocalAuthUser }> {
+  const email = input.email.trim().toLowerCase();
+  const cleanCode = input.code.trim();
+
+  if (input.newPassword.length < 12 || input.newPassword.length > 256) {
+    throw new Error("weak-password");
+  }
+
+  const user = db
+    .select({
+      uid: users.uid,
+      email: users.email,
+      displayName: users.displayName,
+      role: users.role,
+      passwordHash: users.passwordHash,
+    })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1)
+    .get();
+
+  if (!user) {
+    throw new Error("invalid-reset-code");
+  }
+
+  const nowIso = new Date().toISOString();
+  const resetRow = db
+    .select()
+    .from(authPasswordResets)
+    .where(
+      and(
+        eq(authPasswordResets.userUid, user.uid),
+        gt(authPasswordResets.expiresAt, nowIso),
+        isNull(authPasswordResets.usedAt),
+      ),
+    )
+    .orderBy(desc(authPasswordResets.createdAt))
+    .limit(1)
+    .get();
+
+  if (!resetRow) {
+    throw new Error("reset-code-expired-or-invalid");
+  }
+
+  if (resetRow.attempts >= MAX_RESET_ATTEMPTS) {
+    throw new Error("too-many-reset-attempts");
+  }
+
+  const inputHash = createHash("sha256").update(cleanCode).digest("hex");
+  if (inputHash !== resetRow.codeHash) {
+    db.update(authPasswordResets)
+      .set({ attempts: resetRow.attempts + 1 })
+      .where(eq(authPasswordResets.id, resetRow.id))
+      .run();
+    throw new Error("invalid-reset-code");
+  }
+
+  const passwordHash = await hashPassword(input.newPassword);
+  const sessionToken = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+
+  db.transaction((tx) => {
+    tx.update(authPasswordResets)
+      .set({ usedAt: nowIso })
+      .where(eq(authPasswordResets.id, resetRow.id))
+      .run();
+
+    tx.update(users).set({ passwordHash }).where(eq(users.uid, user.uid)).run();
+
+    tx.delete(authSessions).where(eq(authSessions.userUid, user.uid)).run();
+
+    tx.insert(authSessions)
+      .values({
+        id: randomBytes(16).toString("hex"),
+        userUid: user.uid,
+        tokenHash: hashToken(sessionToken),
+        expiresAt,
+        createdAt: nowIso,
+      })
+      .run();
+  });
+
+  return {
+    sessionToken,
+    user: {
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      isAdmin: user.role === "admin",
+    },
+  };
+}
+
+export async function resetPasswordAuthenticated(input: {
+  userUid: string;
+  newPassword: string;
+}): Promise<{ sessionToken: string }> {
+  if (input.newPassword.length < 12 || input.newPassword.length > 256) {
+    throw new Error("weak-password");
+  }
+
+  const user = db
+    .select({ uid: users.uid, role: users.role })
+    .from(users)
+    .where(eq(users.uid, input.userUid))
+    .limit(1)
+    .get();
+
+  if (!user) {
+    throw new Error("user-not-found");
+  }
+
+  const passwordHash = await hashPassword(input.newPassword);
+  const sessionToken = randomBytes(32).toString("base64url");
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+
+  db.transaction((tx) => {
+    tx.update(users).set({ passwordHash }).where(eq(users.uid, input.userUid)).run();
+    tx.delete(authSessions).where(eq(authSessions.userUid, input.userUid)).run();
+    tx.insert(authSessions)
+      .values({
+        id: randomBytes(16).toString("hex"),
+        userUid: input.userUid,
+        tokenHash: hashToken(sessionToken),
+        expiresAt,
+        createdAt: nowIso,
+      })
+      .run();
+  });
+
+  return { sessionToken };
+}
+
 

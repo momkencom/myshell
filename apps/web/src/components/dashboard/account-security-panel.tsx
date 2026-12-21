@@ -1,9 +1,21 @@
 "use client";
 
 import * as React from "react";
-import { Fingerprint, Laptop, LogOut, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Fingerprint,
+  KeyRound,
+  Laptop,
+  Lock,
+  LogOut,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
-import { authFetch, useLocale } from "@/components/providers";
+import { authFetch, useLocale, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -62,6 +74,7 @@ export function AccountSecurityPanel() {
   const { locale, dir } = useLocale();
   const isAr = locale === "ar";
 
+  const { user } = useAuth();
   const [passkeys, setPasskeys] = React.useState<PasskeyItem[]>([]);
   const [sessions, setSessions] = React.useState<SessionItem[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -70,6 +83,152 @@ export function AccountSecurityPanel() {
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [confirmPasskeyId, setConfirmPasskeyId] = React.useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = React.useState(false);
+
+  // Password management state
+  const [pwdMode, setPwdMode] = React.useState<"change" | "code" | "direct">("change");
+  const [currentPassword, setCurrentPassword] = React.useState("");
+  const [newPassword, setNewPassword] = React.useState("");
+  const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [resetCode, setResetCode] = React.useState("");
+  const [savingPassword, setSavingPassword] = React.useState(false);
+  const [requestCodeLoading, setRequestCodeLoading] = React.useState(false);
+  const [devCode, setDevCode] = React.useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = React.useState(false);
+
+  const resetPasswordForm = () => {
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setResetCode("");
+    setDevCode(null);
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 12) {
+      toast.error(isAr ? "يجب أن تكون كلمة المرور ١٢ حرفاً على الأقل." : "New password must be at least 12 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      if (pwdMode === "change") {
+        if (!currentPassword) {
+          toast.error(isAr ? "يرجى إدخال كلمة المرور الحالية." : "Current password is required.");
+          setSavingPassword(false);
+          return;
+        }
+        const res = await authFetch("/v1/auth/password/change", {
+          method: "POST",
+          body: JSON.stringify({ currentPassword, newPassword }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          if (data.error === "invalid-current-password") {
+            throw new Error(isAr ? "كلمة المرور الحالية غير صحيحة." : "Current password is incorrect.");
+          }
+          if (data.error === "weak-password") {
+            throw new Error(isAr ? "كلمة المرور ضعيفة (١٢ حرفاً كحد أدنى)." : "Weak password (min 12 chars).");
+          }
+          throw new Error(data.error ?? (isAr ? "تعذر تغيير كلمة المرور." : "Could not change password."));
+        }
+        toast.success(isAr ? "تم تحديث كلمة المرور وإنهاء الجلسات الأخرى بنجاح." : "Password updated! Other sessions signed out.");
+        resetPasswordForm();
+      } else if (pwdMode === "code") {
+        if (!resetCode.trim() || resetCode.trim().length !== 6) {
+          toast.error(isAr ? "يرجى إدخال رمز التحقق المكون من 6 أرقام." : "Please enter the 6-digit verification code.");
+          setSavingPassword(false);
+          return;
+        }
+        if (!user?.email) {
+          toast.error(isAr ? "البريد الإلكتروني غير متاح." : "Email not found.");
+          setSavingPassword(false);
+          return;
+        }
+        const res = await authFetch("/v1/auth/password/reset", {
+          method: "POST",
+          body: JSON.stringify({ email: user.email, code: resetCode.trim(), newPassword }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          if (data.error === "invalid-reset-code") {
+            throw new Error(isAr ? "رمز التحقق غير صحيح أو غير متطابق." : "Invalid verification code.");
+          }
+          if (data.error === "reset-code-expired-or-invalid") {
+            throw new Error(isAr ? "انتهت صلاحية رمز التحقق (١٥ دقيقة)." : "Verification code has expired.");
+          }
+          if (data.error === "too-many-reset-attempts") {
+            throw new Error(isAr ? "تم تجاوز الحد الأقصى للمحاولات." : "Too many attempts. Request a new code.");
+          }
+          throw new Error(data.error ?? (isAr ? "تعذر إعادة تعيين كلمة المرور." : "Could not reset password."));
+        }
+        toast.success(isAr ? "تمت إعادة تعيين كلمة المرور بنجاح." : "Password reset successfully!");
+        resetPasswordForm();
+      } else {
+        // Direct authenticated reset
+        const res = await authFetch("/v1/auth/password/reset-authenticated", {
+          method: "POST",
+          body: JSON.stringify({ newPassword }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          if (data.error === "weak-password") {
+            throw new Error(isAr ? "كلمة المرور ضعيفة (١٢ حرفاً كحد أدنى)." : "Weak password (min 12 chars).");
+          }
+          throw new Error(data.error ?? (isAr ? "تعذر إعادة تعيين كلمة المرور." : "Could not reset password."));
+        }
+        toast.success(isAr ? "تمت إعادة تعيين كلمة المرور مباشرة بنجاح." : "Password reset directly for your account!");
+        resetPasswordForm();
+      }
+      void loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : (isAr ? "حدث خطأ غير متوقع." : "An unexpected error occurred."));
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleRequestCode = async () => {
+    if (!user?.email) {
+      toast.error(isAr ? "البريد الإلكتروني للحساب غير متاح." : "Account email not available.");
+      return;
+    }
+    setRequestCodeLoading(true);
+    try {
+      const res = await authFetch("/v1/auth/password/reset-request", {
+        method: "POST",
+        body: JSON.stringify({ email: user.email }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; code?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? (isAr ? "تعذر إرسال رمز التحقق." : "Could not request reset code."));
+      }
+      if (data.code) {
+        setDevCode(data.code);
+        setResetCode(data.code);
+        toast.success(
+          isAr
+            ? `تم إنشاء رمز التحقق: ${data.code}`
+            : `Reset code generated: ${data.code}`,
+        );
+      } else {
+        toast.success(
+          isAr
+            ? "تم إرسال رمز التحقق إلى بريدك الإلكتروني (صالح لمدة ١٥ دقيقة)."
+            : "Reset code sent to your email (valid for 15 minutes).",
+        );
+      }
+      setPwdMode("code");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : (isAr ? "فشل طلب الرمز." : "Failed to request code."));
+    } finally {
+      setRequestCodeLoading(false);
+    }
+  };
 
   const supportsWebAuthn =
     typeof window !== "undefined" &&
@@ -267,6 +426,210 @@ export function AccountSecurityPanel() {
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2" dir={dir}>
+      {/* Password Management & Security Card */}
+      <Card className="shadow-none lg:col-span-2 border-primary/20">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                <KeyRound className="size-4 text-primary shrink-0" aria-hidden="true" />
+                <span>{isAr ? "إدارة كلمة المرور والأمان" : "Password Management & Security"}</span>
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {isAr
+                  ? "قم بتحديث كلمة المرور أو إعادة تعيينها مباشرة أو باستخدام رمز تحقق مؤقت (١٥ دقيقة)."
+                  : "Update your password, reset it directly, or verify using a temporary 15-minute code."}
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-1.5 rounded-lg border bg-muted/40 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setPwdMode("change")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  pwdMode === "change"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {isAr ? "كلمة المرور الحالية" : "Current Password"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPwdMode("direct")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  pwdMode === "direct"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {isAr ? "إعادة تعيين مباشرة" : "Instant Reset"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPwdMode("code")}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  pwdMode === "code"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {isAr ? "رمز تحقق بريدي" : "Reset via Code"}
+              </button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={(e) => void handlePasswordChangeSubmit(e)} className="space-y-4">
+            {pwdMode === "code" && (
+              <div className="rounded-lg border border-primary/20 bg-primary/5 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-muted-foreground">
+                    {isAr
+                      ? `سيتم إرسال رمز التحقق إلى بريدك: ${user?.email ?? ""}`
+                      : `Verification code will be sent to: ${user?.email ?? ""}`}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={requestCodeLoading}
+                    onClick={() => void handleRequestCode()}
+                    className="h-7 text-xs gap-1.5"
+                  >
+                    <RotateCcw className={`size-3 ${requestCodeLoading ? "animate-spin" : ""}`} />
+                    <span>{isAr ? "إرسال رمز جديد" : "Request Code"}</span>
+                  </Button>
+                </div>
+                {devCode && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-200">
+                    <span className="font-mono font-semibold tracking-wider">
+                      {isAr ? `رمز التحقق: ${devCode}` : `Verification Code: ${devCode}`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetCode(devCode);
+                        navigator.clipboard?.writeText(devCode);
+                        setCopiedCode(true);
+                        setTimeout(() => setCopiedCode(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline text-[11px]"
+                    >
+                      {copiedCode ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                      <span>{isAr ? "نسخ وتعبئة" : "Autofill & Copy"}</span>
+                    </button>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                    {isAr ? "رمز التحقق (٦ أرقام)" : "Verification Code (6 digits)"}
+                  </label>
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ""))}
+                    placeholder="123456"
+                    className="h-9 font-mono tracking-widest text-center text-sm max-w-xs"
+                    required
+                  />
+                </div>
+              </div>
+            )}
+
+            {pwdMode === "direct" && (
+              <div className="rounded-lg border border-muted bg-muted/20 p-3 text-xs text-muted-foreground flex items-center gap-2">
+                <ShieldCheck className="size-4 text-primary shrink-0" />
+                <span>
+                  {isAr
+                    ? "أنت مسجّل دخولك بالفعل. يمكنك تعيين كلمة مرور جديدة مباشرة لحسابك دون الحاجة لكلمة المرور القديمة."
+                    : "You are already securely authenticated. You can set a new password directly without your old password."}
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {pwdMode === "change" && (
+                <div>
+                  <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                    {isAr ? "كلمة المرور الحالية" : "Current Password"}
+                  </label>
+                  <Input
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder={isAr ? "••••••••••••" : "Current password"}
+                    className="h-9 text-xs"
+                    required
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                  {isAr ? "كلمة المرور الجديدة (١٢+ حرفاً)" : "New Password (12+ chars)"}
+                </label>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder={isAr ? "١٢ حرفاً كحد أدنى" : "Min 12 characters"}
+                  className="h-9 text-xs"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                  {isAr ? "تأكيد كلمة المرور" : "Confirm New Password"}
+                </label>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder={isAr ? "أعد كتابة كلمة المرور" : "Repeat new password"}
+                  className="h-9 text-xs"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-muted-foreground">
+                {isAr
+                  ? "لأمانك، سيتم إنهاء جميع الجلسات النشطة الأخرى فور تغيير كلمة المرور."
+                  : "For security, all other active sessions will be terminated automatically upon reset."}
+              </span>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={savingPassword || newPassword.length < 12 || newPassword !== confirmPassword}
+                className="h-8 gap-1.5 text-xs font-medium"
+              >
+                <Lock className="size-3.5" />
+                <span>
+                  {savingPassword
+                    ? isAr
+                      ? "جارٍ الحفظ..."
+                      : "Saving..."
+                    : pwdMode === "change"
+                      ? isAr
+                        ? "تحديث كلمة المرور"
+                        : "Update Password"
+                      : isAr
+                        ? "إعادة تعيين كلمة المرور"
+                        : "Reset Password"}
+                </span>
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
       {/* Passkeys Card */}
       <Card className="shadow-none">
         <CardHeader className="pb-3">

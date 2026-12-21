@@ -29,6 +29,9 @@ import {
   revokeOtherUserSessions,
   revokeUserSessionById,
   changeLocalPassword,
+  requestPasswordReset,
+  completePasswordReset,
+  resetPasswordAuthenticated,
 } from "./local-auth.js";
 import {
   createAuthenticationOptions,
@@ -65,13 +68,17 @@ function cookieOptionsFor(req: Request) {
     maxAge: SESSION_MAX_AGE_MS,
   };
 }
-function enforceRateLimit(req: Request, action: "login" | "register" | "password-change", email: string): void {
+function enforceRateLimit(
+  req: Request,
+  action: "login" | "register" | "password-change" | "password-reset-request" | "password-reset",
+  email: string,
+): void {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   try {
     consumeAuthRateLimits([
-      { key: `${action}:ip:${digest(ip)}`, max: action === "login" ? 100 : 30 },
-      { key: `${action}:identity:${digest(`${ip}:\u0000${email}`)}`, max: 30 },
+      { key: `${action}:ip:${digest(ip)}`, max: action === "login" ? 100 : 20 },
+      { key: `${action}:identity:${digest(`${ip}:\u0000${email}`)}`, max: 20 },
     ]);
   } catch (error) {
     if (error instanceof RateLimitExceededError) {
@@ -262,6 +269,89 @@ export class LocalAuthController {
       if (code === "password-changed-concurrently") {
         throw new ConflictException({ error: code });
       }
+      throw error;
+    }
+  }
+
+  @Post("password/reset-request")
+  async passwordResetRequest(
+    @Req() req: Request,
+    @Body() body: { email?: string },
+  ) {
+    assertSameOrigin(req);
+    if (typeof body?.email !== "string" || !body.email.trim()) {
+      throw new BadRequestException({ error: "email-required" });
+    }
+    const cleanEmail = body.email.trim().toLowerCase();
+    enforceRateLimit(req, "password-reset-request", cleanEmail);
+    const result = await requestPasswordReset(cleanEmail);
+    return result;
+  }
+
+  @Post("password/reset")
+  async passwordReset(
+    @Req() req: Request,
+    @Body() body: { email?: string; code?: string; newPassword?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertSameOrigin(req);
+    if (
+      typeof body?.email !== "string" ||
+      typeof body?.code !== "string" ||
+      typeof body?.newPassword !== "string"
+    ) {
+      throw new BadRequestException({ error: "email-code-and-password-required" });
+    }
+    const cleanEmail = body.email.trim().toLowerCase();
+    enforceRateLimit(req, "password-reset", cleanEmail);
+    try {
+      const result = await completePasswordReset({
+        email: cleanEmail,
+        code: body.code.trim(),
+        newPassword: body.newPassword,
+      });
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
+      return { ok: true, user: result.user };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "password-reset-failed";
+      if (code === "invalid-reset-code" || code === "reset-code-expired-or-invalid") {
+        throw new BadRequestException({ error: code });
+      }
+      if (code === "too-many-reset-attempts") {
+        throw new HttpException({ error: code }, HttpStatus.TOO_MANY_REQUESTS);
+      }
+      if (code === "weak-password") {
+        throw new BadRequestException({ error: code });
+      }
+      throw error;
+    }
+  }
+
+  @Post("password/reset-authenticated")
+  async passwordResetAuthenticated(
+    @Req() req: Request,
+    @Body() body: { newPassword?: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertSameOrigin(req);
+    const token = tokenFrom(req);
+    const user = token ? await resolveLocalSession(token) : null;
+    if (!user) throw new UnauthorizedException({ error: "unauthorized-invalid-token" });
+    enforceRateLimit(req, "password-change", user.email);
+
+    if (typeof body?.newPassword !== "string") {
+      throw new BadRequestException({ error: "new-password-required" });
+    }
+    try {
+      const result = await resetPasswordAuthenticated({
+        userUid: user.uid,
+        newPassword: body.newPassword,
+      });
+      res.cookie(COOKIE, result.sessionToken, cookieOptionsFor(req));
+      return { ok: true };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "password-reset-failed";
+      if (code === "weak-password") throw new BadRequestException({ error: code });
       throw error;
     }
   }

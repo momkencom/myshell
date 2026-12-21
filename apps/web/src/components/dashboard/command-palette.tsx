@@ -18,6 +18,7 @@ import {
   Search,
   Server,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Store,
   Sun,
@@ -108,9 +109,10 @@ export function CommandPalette({
       { id: "nav-env", group: navLabel, label: t.nav.env, hint: "/env", icon: SlidersHorizontal, action: () => router.push("/env") },
       { id: "nav-audit", group: navLabel, label: t.nav.audit, hint: "/audit", icon: FileCheck2, action: () => router.push("/audit") },
       { id: "nav-mcp", group: navLabel, label: t.nav.mcp, hint: "/mcp · gateway", icon: Shield, action: () => router.push("/mcp") },
+      { id: "nav-accounts", group: navLabel, label: isAr ? "الحساب والأمان" : "Account & Security", hint: "/accounts", icon: ShieldCheck, action: () => router.push("/accounts") },
     ];
     if (isAdmin) {
-      list.push({ id: "nav-accounts", group: navLabel, label: t.nav.users, hint: "/accounts", icon: Users, action: () => router.push("/accounts") });
+      list.push({ id: "nav-admin-console", group: navLabel, label: isAr ? "لوحة المشرف العام" : "Platform Administration", hint: "/admin", icon: Shield, action: () => { window.location.href = "/admin"; } });
     }
 
     for (const dev of devices) {

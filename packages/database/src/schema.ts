@@ -662,3 +662,16 @@ export const sshConnections = sqliteTable("ssh_connections", {
   index("idx_ssh_connections_device_id").on(table.deviceId),
 ]);
 
+export const authPasswordResets = sqliteTable("auth_password_resets", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: text("expires_at").notNull(),
+  usedAt: text("used_at"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_auth_password_resets_user_uid").on(table.userUid),
+  index("idx_auth_password_resets_expires_at").on(table.expiresAt),
+]);
+

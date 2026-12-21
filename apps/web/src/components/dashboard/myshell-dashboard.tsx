@@ -8,6 +8,8 @@ import {
   ArrowRight,
   Blocks,
   Boxes,
+  Check,
+  Copy,
   Cpu,
   FileCheck2,
   FileText,
@@ -27,6 +29,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   ShieldCheck,
@@ -51,7 +54,6 @@ import {
 } from "@/components/ui/sheet";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { AccountSecurityPanel } from "./account-security-panel";
-import { AdminUsersSection } from "./admin-users-section";
 import { AuditSection } from "./audit-section";
 import { DeviceDetailSection } from "./device-detail-section";
 import {
@@ -168,7 +170,14 @@ export function MyShellDashboard() {
   const [authEmail, setAuthEmail] = React.useState("");
   const [authPassword, setAuthPassword] = React.useState("");
   const [authDisplayName, setAuthDisplayName] = React.useState("");
-  const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = React.useState<"login" | "register" | "forgot">("login");
+  const [forgotStep, setForgotStep] = React.useState<1 | 2>(1);
+  const [forgotEmail, setForgotEmail] = React.useState("");
+  const [forgotCode, setForgotCode] = React.useState("");
+  const [forgotNewPassword, setForgotNewPassword] = React.useState("");
+  const [forgotConfirmPassword, setForgotConfirmPassword] = React.useState("");
+  const [forgotSending, setForgotSending] = React.useState(false);
+  const [devResetCode, setDevResetCode] = React.useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = React.useState(false);
   const [socialProviders, setSocialProviders] = React.useState<
     Array<{
@@ -356,6 +365,101 @@ export function MyShellDashboard() {
       else await signIn(authEmail, authPassword);
     } catch {
       toast.error(t.auth.signInError);
+    }
+  };
+
+  const handleRequestReset = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const email = forgotEmail.trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+      toast.error(locale === "ar" ? "يرجى إدخال بريد إلكتروني صحيح." : "Please enter a valid email address.");
+      return;
+    }
+    setForgotSending(true);
+    try {
+      const res = await authFetch("/v1/auth/password/reset-request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; code?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? (locale === "ar" ? "تعذر إرسال رمز التحقق." : "Failed to send reset code."));
+      }
+      if (data.code) {
+        setDevResetCode(data.code);
+        setForgotCode(data.code);
+        toast.success(
+          locale === "ar"
+            ? `تم إنشاء رمز التحقق: ${data.code}`
+            : `Reset code generated: ${data.code}`,
+        );
+      } else {
+        toast.success(
+          locale === "ar"
+            ? "تم إرسال رمز التحقق إلى بريدك الإلكتروني (صالح لمدة ١٥ دقيقة)."
+            : "Reset code sent to your email (valid for 15 minutes).",
+        );
+      }
+      setForgotStep(2);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : (locale === "ar" ? "فشل طلب الرمز." : "Failed to send code."));
+    } finally {
+      setForgotSending(false);
+    }
+  };
+
+  const handleCompleteReset = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const email = forgotEmail.trim().toLowerCase();
+    const code = forgotCode.trim();
+    if (!email || !code || code.length !== 6) {
+      toast.error(locale === "ar" ? "يرجى إدخال رمز التحقق المكون من 6 أرقام." : "Please enter the 6-digit code.");
+      return;
+    }
+    if (forgotNewPassword.length < 12) {
+      toast.error(locale === "ar" ? "يجب أن تكون كلمة المرور ١٢ حرفاً على الأقل." : "New password must be at least 12 characters.");
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      toast.error(locale === "ar" ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
+      return;
+    }
+    setForgotSending(true);
+    try {
+      const res = await authFetch("/v1/auth/password/reset", {
+        method: "POST",
+        body: JSON.stringify({ email, code, newPassword: forgotNewPassword }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; user?: any; error?: string };
+      if (!res.ok) {
+        if (data.error === "invalid-reset-code") {
+          throw new Error(locale === "ar" ? "رمز التحقق غير صحيح." : "Invalid verification code.");
+        }
+        if (data.error === "reset-code-expired-or-invalid") {
+          throw new Error(locale === "ar" ? "انتهت صلاحية رمز التحقق (١٥ دقيقة)." : "Verification code has expired.");
+        }
+        if (data.error === "too-many-reset-attempts") {
+          throw new Error(locale === "ar" ? "تم تجاوز عدد المحاولات المسموح بها." : "Too many attempts. Request a new code.");
+        }
+        throw new Error(data.error ?? (locale === "ar" ? "تعذر إعادة تعيين كلمة المرور." : "Could not reset password."));
+      }
+      toast.success(
+        locale === "ar"
+          ? "تمت إعادة تعيين كلمة المرور وتسجيل الدخول بنجاح!"
+          : "Password reset successfully! You are now signed in.",
+      );
+      setAuthMode("login");
+      setForgotStep(1);
+      setForgotEmail("");
+      setForgotCode("");
+      setForgotNewPassword("");
+      setForgotConfirmPassword("");
+      setDevResetCode(null);
+      await refreshUser();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : (locale === "ar" ? "حدث خطأ غير متوقع." : "An unexpected error occurred."));
+    } finally {
+      setForgotSending(false);
     }
   };
 
@@ -572,8 +676,8 @@ export function MyShellDashboard() {
         { id: "mcp", label: t.nav.mcp, icon: Blocks },
         {
           id: "users" as const,
-          label: user?.isAdmin ? t.nav.users : locale === "ar" ? "الحساب والأمان" : "Account & Security",
-          icon: Users,
+          label: locale === "ar" ? "الحساب والأمان" : "Account & Security",
+          icon: ShieldCheck,
         },
       ],
     },
@@ -606,15 +710,13 @@ export function MyShellDashboard() {
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
-    users: user?.isAdmin
-      ? { title: t.sections.usersTitle, desc: t.sections.usersDesc }
-      : {
-          title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
-          desc:
-            locale === "ar"
-              ? "إدارة مفاتيح المرور (Passkeys) والجلسات النشطة لحسابك."
-              : "Manage passkeys and active signed-in sessions for your account.",
-        },
+    users: {
+      title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
+      desc:
+        locale === "ar"
+          ? "إدارة كلمة المرور، مفاتيح المرور (WebAuthn)، والجلسات النشطة لحسابك."
+          : "Manage your password, WebAuthn passkeys, and active signed-in sessions for your account.",
+    },
   };
   const activeSectionMeta = sectionMeta[activeTab];
 
@@ -745,13 +847,27 @@ export function MyShellDashboard() {
               <div className="space-y-3">
                 <div className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
                   <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
-                  <span>{t.subtitle}</span>
+                  <span>
+                    {authMode === "forgot"
+                      ? locale === "ar"
+                        ? "استعادة الحساب بأمان"
+                        : "Secure Account Recovery"
+                      : t.subtitle}
+                  </span>
                 </div>
                 <h1 className="text-3xl sm:text-4xl font-bold tracking-tight [text-wrap:balance] leading-[1.22]">
-                  {t.auth.signInTitle}
+                  {authMode === "forgot"
+                    ? locale === "ar"
+                      ? "إعادة تعيين كلمة المرور"
+                      : "Reset Your Password"
+                    : t.auth.signInTitle}
                 </h1>
                 <p className="text-sm sm:text-base text-muted-foreground leading-relaxed max-w-xl">
-                  {t.auth.signInDesc}
+                  {authMode === "forgot"
+                    ? locale === "ar"
+                      ? "أدخل بريدك الإلكتروني لتلقي رمز تحقق آمن ومؤقت (١٥ دقيقة) وإعادة تعيين كلمة مرورك."
+                      : "Enter your registered email to receive a secure 15-minute verification code and set a new password."
+                    : t.auth.signInDesc}
                 </p>
               </div>
 
@@ -759,120 +875,318 @@ export function MyShellDashboard() {
                 className="max-w-md space-y-3 rounded-xl border border-border bg-card p-5 sm:p-6"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void handleSignIn();
+                  if (authMode === "forgot") {
+                    if (forgotStep === 1) void handleRequestReset(event);
+                    else void handleCompleteReset(event);
+                  } else {
+                    void handleSignIn();
+                  }
                 }}
               >
-                {authMode === "register" && (
-                  <input
-                    value={authDisplayName}
-                    onChange={(event) => setAuthDisplayName(event.target.value)}
-                    placeholder={t.auth.displayNamePlaceholder}
-                    maxLength={100}
-                    className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                  />
-                )}
-                <input
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={authEmail}
-                  onChange={(event) => setAuthEmail(event.target.value)}
-                  placeholder={t.auth.emailPlaceholder}
-                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                />
-                <input
-                  type="password"
-                  autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                  required
-                  minLength={authMode === "register" ? 12 : 1}
-                  value={authPassword}
-                  onChange={(event) => setAuthPassword(event.target.value)}
-                  placeholder={
-                    authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
-                  }
-                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                />
-                <Button
-                  type="submit"
-                  size="lg"
-                  disabled={signingIn}
-                  className="min-h-[48px] w-full px-6 text-sm font-semibold"
-                >
-                  <LogIn className="size-4" aria-hidden="true" />
-                  <span>
-                    {signingIn
-                      ? t.auth.signingIn
-                      : authMode === "register"
-                        ? t.auth.createAccount
-                        : t.auth.signInButton}
-                  </span>
-                </Button>
-                {needsSetup && (
-                  <a
-                    href="/setup"
-                    className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
-                  >
-                    {t.auth.setupPrompt}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="w-full text-sm text-primary underline-offset-4 hover:underline"
-                  onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
-                >
-                  {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
-                </button>
+                {authMode === "forgot" ? (
+                  <div className="space-y-3">
+                    {forgotStep === 1 ? (
+                      <>
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                            {locale === "ar" ? "بريدك الإلكتروني المسجل" : "Registered email address"}
+                          </label>
+                          <input
+                            type="email"
+                            autoComplete="email"
+                            required
+                            value={forgotEmail}
+                            onChange={(event) => setForgotEmail(event.target.value)}
+                            placeholder={t.auth.emailPlaceholder}
+                            className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                          />
+                        </div>
+                        <Button
+                          type="submit"
+                          size="lg"
+                          disabled={forgotSending || !forgotEmail.trim()}
+                          className="min-h-[48px] w-full px-6 text-sm font-semibold"
+                        >
+                          <RotateCcw className={`size-4 ${forgotSending ? "animate-spin" : ""}`} aria-hidden="true" />
+                          <span>
+                            {forgotSending
+                              ? locale === "ar"
+                                ? "جارٍ إرسال الرمز..."
+                                : "Sending code..."
+                              : locale === "ar"
+                                ? "إرسال رمز إعادة التعيين"
+                                : "Send Reset Code"}
+                          </span>
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-muted-foreground">
+                              {locale === "ar" ? "البريد المستهدف:" : "Target email:"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setForgotStep(1)}
+                              className="font-medium text-primary underline-offset-4 hover:underline"
+                            >
+                              {locale === "ar" ? "تغيير" : "Change"}
+                            </button>
+                          </div>
+                          <div className="font-mono text-foreground font-medium truncate" dir="ltr">
+                            {forgotEmail}
+                          </div>
+                        </div>
 
-                <div className="space-y-2.5 border-t border-border/70 pt-3">
-                  <p className="text-center text-[11px] font-medium text-muted-foreground">
-                    {locale === "ar" ? "أو تسجيل الدخول عبر" : "Or continue with"}
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
+                        {devResetCode && (
+                          <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-200">
+                            <span className="font-mono font-semibold tracking-wider">
+                              {locale === "ar" ? `رمز التحقق: ${devResetCode}` : `Code: ${devResetCode}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForgotCode(devResetCode);
+                                navigator.clipboard?.writeText(devResetCode);
+                                toast.success(locale === "ar" ? "تم نسخ الرمز وتعبئته" : "Code copied & filled");
+                              }}
+                              className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline text-[11px]"
+                            >
+                              <Copy className="size-3" />
+                              <span>{locale === "ar" ? "نسخ وتعبئة" : "Autofill"}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                            {locale === "ar" ? "رمز التحقق (٦ أرقام)" : "Verification code (6 digits)"}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            required
+                            maxLength={6}
+                            value={forgotCode}
+                            onChange={(event) => setForgotCode(event.target.value.replace(/\D/g, ""))}
+                            placeholder="123456"
+                            className="h-11 w-full font-mono text-center tracking-widest text-base rounded-md border border-input bg-background px-3.5 transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                            {locale === "ar" ? "كلمة المرور الجديدة (١٢+ حرفاً)" : "New password (12+ characters)"}
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            required
+                            minLength={12}
+                            value={forgotNewPassword}
+                            onChange={(event) => setForgotNewPassword(event.target.value)}
+                            placeholder={locale === "ar" ? "١٢ حرفاً كحد أدنى" : "At least 12 characters"}
+                            className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                            {locale === "ar" ? "تأكيد كلمة المرور الجديدة" : "Confirm new password"}
+                          </label>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            required
+                            minLength={12}
+                            value={forgotConfirmPassword}
+                            onChange={(event) => setForgotConfirmPassword(event.target.value)}
+                            placeholder={locale === "ar" ? "أعد كتابة كلمة المرور" : "Repeat new password"}
+                            className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                          />
+                        </div>
+
+                        <Button
+                          type="submit"
+                          size="lg"
+                          disabled={
+                            forgotSending ||
+                            forgotCode.length !== 6 ||
+                            forgotNewPassword.length < 12 ||
+                            forgotNewPassword !== forgotConfirmPassword
+                          }
+                          className="min-h-[48px] w-full px-6 text-sm font-semibold"
+                        >
+                          <Lock className="size-4" aria-hidden="true" />
+                          <span>
+                            {forgotSending
+                              ? locale === "ar"
+                                ? "جارٍ التحديث..."
+                                : "Updating..."
+                              : locale === "ar"
+                                ? "إعادة تعيين كلمة المرور والدخول"
+                                : "Reset Password & Sign In"}
+                          </span>
+                        </Button>
+
+                        <div className="flex justify-between items-center pt-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestReset()}
+                            disabled={forgotSending}
+                            className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
+                          >
+                            {locale === "ar" ? "إعادة إرسال الرمز" : "Resend code"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    <button
                       type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={Boolean(socialBusy) || signingIn}
-                      onClick={() => void handleSocialSignIn("github")}
-                      className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
+                      className="w-full text-sm text-primary underline-offset-4 hover:underline pt-1"
+                      onClick={() => {
+                        setAuthMode("login");
+                        setForgotStep(1);
+                      }}
                     >
-                      <KeyRound className="size-3.5" aria-hidden="true" />
-                      <span>{socialBusy === "github" ? "..." : "GitHub"}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
-                      onClick={() => void handleSocialSignIn("google")}
-                      className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
-                    >
-                      <Globe className="size-3.5" aria-hidden="true" />
-                      <span>{socialBusy === "google" ? "..." : "Google"}</span>
-                    </Button>
+                      {locale === "ar" ? "العودة لتسجيل الدخول" : "Back to sign in"}
+                    </button>
                   </div>
-                  {authMode === "login" && (
+                ) : (
+                  <>
+                    {authMode === "register" && (
+                      <input
+                        value={authDisplayName}
+                        onChange={(event) => setAuthDisplayName(event.target.value)}
+                        placeholder={t.auth.displayNamePlaceholder}
+                        maxLength={100}
+                        className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                      />
+                    )}
+                    <input
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={authEmail}
+                      onChange={(event) => setAuthEmail(event.target.value)}
+                      placeholder={t.auth.emailPlaceholder}
+                      className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                    />
+                    <input
+                      type="password"
+                      autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                      required
+                      minLength={authMode === "register" ? 12 : 1}
+                      value={authPassword}
+                      onChange={(event) => setAuthPassword(event.target.value)}
+                      placeholder={
+                        authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
+                      }
+                      className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                    />
+
+                    {authMode === "login" && (
+                      <div className="flex justify-end pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode("forgot");
+                            setForgotStep(1);
+                            setForgotEmail(authEmail);
+                          }}
+                          className="text-xs text-muted-foreground hover:text-primary transition-colors underline-offset-4 hover:underline"
+                        >
+                          {locale === "ar" ? "نسيت كلمة المرور؟" : "Forgot password?"}
+                        </button>
+                      </div>
+                    )}
+
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
-                      onClick={() => void handlePasskeySignIn()}
-                      className="min-h-[40px] w-full gap-1.5 text-xs whitespace-nowrap"
+                      type="submit"
+                      size="lg"
+                      disabled={signingIn}
+                      className="min-h-[48px] w-full px-6 text-sm font-semibold"
                     >
-                      <Fingerprint className="size-4 text-primary" aria-hidden="true" />
+                      <LogIn className="size-4" aria-hidden="true" />
                       <span>
-                        {passkeyBusy
-                          ? locale === "ar"
-                            ? "جارٍ التحقق..."
-                            : "Verifying passkey..."
-                          : locale === "ar"
-                            ? "تسجيل الدخول بمفتاح مرور (Passkey)"
-                            : "Sign in with Passkey"}
+                        {signingIn
+                          ? t.auth.signingIn
+                          : authMode === "register"
+                            ? t.auth.createAccount
+                            : t.auth.signInButton}
                       </span>
                     </Button>
-                  )}
-                </div>
+                    {needsSetup && (
+                      <a
+                        href="/setup"
+                        className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                      >
+                        {t.auth.setupPrompt}
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      className="w-full text-sm text-primary underline-offset-4 hover:underline"
+                      onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+                    >
+                      {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
+                    </button>
+
+                    <div className="space-y-2.5 border-t border-border/70 pt-3">
+                      <p className="text-center text-[11px] font-medium text-muted-foreground">
+                        {locale === "ar" ? "أو تسجيل الدخول عبر" : "Or continue with"}
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={Boolean(socialBusy) || signingIn}
+                          onClick={() => void handleSocialSignIn("github")}
+                          className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
+                        >
+                          <KeyRound className="size-3.5" aria-hidden="true" />
+                          <span>{socialBusy === "github" ? "..." : "GitHub"}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
+                          onClick={() => void handleSocialSignIn("google")}
+                          className="min-h-[40px] gap-1.5 text-xs whitespace-nowrap"
+                        >
+                          <Globe className="size-3.5" aria-hidden="true" />
+                          <span>{socialBusy === "google" ? "..." : "Google"}</span>
+                        </Button>
+                      </div>
+                      {authMode === "login" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={Boolean(socialBusy) || signingIn || passkeyBusy}
+                          onClick={() => void handlePasskeySignIn()}
+                          className="min-h-[40px] w-full gap-1.5 text-xs whitespace-nowrap"
+                        >
+                          <Fingerprint className="size-4 text-primary" aria-hidden="true" />
+                          <span>
+                            {passkeyBusy
+                              ? locale === "ar"
+                                ? "جارٍ التحقق..."
+                                : "Verifying passkey..."
+                              : locale === "ar"
+                                ? "تسجيل الدخول بمفتاح مرور (Passkey)"
+                                : "Sign in with Passkey"}
+                          </span>
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
               </form>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
@@ -1294,7 +1608,6 @@ export function MyShellDashboard() {
                 {activeTab === "users" && (
                   <div className="space-y-6">
                     <AccountSecurityPanel />
-                    {user.isAdmin && <AdminUsersSection />}
                   </div>
                 )}
               </motion.div>

@@ -20,6 +20,7 @@
     "test": "npm test --workspaces --if-present",
     "db:migrate": "npm run db:migrate --workspace=@myshell/database",
     "db:seed": "npm run db:seed --workspace=@myshell/database",
+    "db:reset": "tsx scripts/reset-and-seed-db.ts",
     "db:backup": "tsx scripts/backup-sqlite.ts",
     "test:db": "npm run test --workspace=@myshell/database"
   },

@@ -26,6 +26,15 @@ setup.exec(`
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE auth_password_resets (
+    id TEXT PRIMARY KEY,
+    user_uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  );
 `);
 setup.close();
 
@@ -37,6 +46,9 @@ const {
   resolveLocalSession,
   revokeLocalSession,
   changeLocalPassword,
+  requestPasswordReset,
+  completePasswordReset,
+  resetPasswordAuthenticated,
 } = await import("./local-auth.js");
 
 afterAll(() => {
@@ -184,5 +196,104 @@ describe("local SQLite authentication", () => {
     })).rejects.toThrow("weak-password");
   });
 
+  describe("password reset flows", () => {
+    it("requests and completes a password reset with 6-digit code", async () => {
+      const registered = await registerLocalUser({
+        email: "reset-flow@example.com",
+        password: "original-pass-123",
+      });
 
+      // Existing session should be active
+      expect(await resolveLocalSession(registered.sessionToken)).not.toBeNull();
+
+      // Request reset
+      const reqRes = await requestPasswordReset("reset-flow@example.com");
+      expect(reqRes.ok).toBe(true);
+      expect(reqRes.code).toBeDefined();
+      expect(reqRes.code).toMatch(/^\d{6}$/);
+
+      // Complete reset with valid code and new password
+      const completeRes = await completePasswordReset({
+        email: "reset-flow@example.com",
+        code: reqRes.code!,
+        newPassword: "brand-new-password-456",
+      });
+
+      expect(completeRes.user.email).toBe("reset-flow@example.com");
+      expect(completeRes.sessionToken).toBeDefined();
+
+      // Old session must be revoked
+      expect(await resolveLocalSession(registered.sessionToken)).toBeNull();
+
+      // New session must be valid
+      expect(await resolveLocalSession(completeRes.sessionToken)).toMatchObject({
+        email: "reset-flow@example.com",
+      });
+
+      // Login with new password should succeed
+      await expect(loginLocalUser("reset-flow@example.com", "brand-new-password-456"))
+        .resolves.toMatchObject({ user: { email: "reset-flow@example.com" } });
+
+      // Old password should fail
+      await expect(loginLocalUser("reset-flow@example.com", "original-pass-123"))
+        .rejects.toThrow("invalid-credentials");
+    });
+
+    it("rejects invalid or expired reset code and enforces attempt limit", async () => {
+      await registerLocalUser({
+        email: "invalid-code@example.com",
+        password: "original-pass-123",
+      });
+
+      const reqRes = await requestPasswordReset("invalid-code@example.com");
+      expect(reqRes.code).toBeDefined();
+
+      // Attempt with wrong code
+      await expect(completePasswordReset({
+        email: "invalid-code@example.com",
+        code: "000000",
+        newPassword: "brand-new-password-456",
+      })).rejects.toThrow("invalid-reset-code");
+
+      // Exhaust remaining attempts (up to 5 attempts)
+      for (let i = 0; i < 4; i++) {
+        await expect(completePasswordReset({
+          email: "invalid-code@example.com",
+          code: "000000",
+          newPassword: "brand-new-password-456",
+        })).rejects.toThrow();
+      }
+
+      // 6th attempt should fail with too-many-reset-attempts
+      await expect(completePasswordReset({
+        email: "invalid-code@example.com",
+        code: reqRes.code!,
+        newPassword: "brand-new-password-456",
+      })).rejects.toThrow("too-many-reset-attempts");
+    });
+
+    it("resets password for an authenticated user directly", async () => {
+      const user = await registerLocalUser({
+        email: "direct-reset@example.com",
+        password: "original-pass-123",
+      });
+
+      const resetRes = await resetPasswordAuthenticated({
+        userUid: user.user.uid,
+        newPassword: "direct-new-pass-789",
+      });
+
+      expect(resetRes.sessionToken).toBeDefined();
+      expect(await resolveLocalSession(resetRes.sessionToken)).toMatchObject({
+        email: "direct-reset@example.com",
+      });
+
+      // Previous session must be revoked
+      expect(await resolveLocalSession(user.sessionToken)).toBeNull();
+
+      // Can login with new password
+      await expect(loginLocalUser("direct-reset@example.com", "direct-new-pass-789"))
+        .resolves.toMatchObject({ user: { email: "direct-reset@example.com" } });
+    });
+  });
 });
