@@ -333,6 +333,8 @@ export interface AppActionDefinition {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   defaultPath: string;
   params: AppActionParam[];
+  mcpToolName?: string;
+  mcpInputSchema?: Record<string, unknown>;
 }
 
 export type ServiceConnectionKind = "coolify" | "docker" | "database" | "nginx" | "api" | "mcp" | "other";
