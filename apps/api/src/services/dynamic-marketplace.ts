@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull, or } from "drizzle-orm";
+import { inferToolRisk } from "@myshell/security";
 import type {
   AppActionDefinition,
   AppActionParam,
@@ -887,7 +888,7 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
           method: "POST",
           path: "/",
           parametersSchemaJson: tool.schema,
-          riskLevel: "read",
+          riskLevel: inferToolRisk(tool.name),
         }).run();
       }
       trx.update(marketplaceAppCatalog).set({
