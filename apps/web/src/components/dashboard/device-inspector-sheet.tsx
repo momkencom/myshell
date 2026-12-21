@@ -71,7 +71,6 @@ export function DeviceInspectorSheet({
   const [revoking, setRevoking] = React.useState(false);
   const [heartbeating, setHeartbeating] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
-  const [activeSheetTab, setActiveSheetTab] = React.useState<"console" | "policy">("console");
   const lastDeviceIdRef = React.useRef<string | null>(null);
   const lastPolicySigRef = React.useRef<string>("");
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
@@ -101,7 +100,6 @@ export function DeviceInspectorSheet({
       setRequireApprovalFor(device.policy.requireApprovalFor);
     }
     if (isNewDevice) {
-      setActiveSheetTab("console");
       setSimPath(device.policy.allowedPaths[0] ? `${device.policy.allowedPaths[0]}/status.log` : "");
       setSimCommand("");
       setSimResult(null);

@@ -253,14 +253,19 @@ export function MyShellDashboard() {
     ])
       .then(([setupData, socialData]) => {
         if (!active) return;
-        setNeedsSetup(Boolean(setupData.needsSetup));
+        const required = Boolean(setupData.needsSetup);
+        setNeedsSetup(required);
+        if (required) {
+          router.replace("/setup");
+          return;
+        }
         setSocialProviders(Array.isArray(socialData.providers) ? socialData.providers : []);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [authLoading, user]);
+  }, [authLoading, user, router]);
 
   React.useEffect(() => {
     const stopPoll = () => {
@@ -678,6 +683,17 @@ export function MyShellDashboard() {
     );
   }
 
+  if (!user && needsSetup) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-6">
+        <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
+          <RefreshCw className="size-4 animate-spin text-primary" aria-hidden="true" />
+          <span>{locale === "ar" ? "جارٍ التوجيه إلى الإعداد الأولي..." : "Redirecting to initial setup..."}</span>
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     const features = [
       { icon: Wifi, title: t.auth.featureTunnelTitle, desc: t.auth.featureTunnelDesc },
@@ -896,7 +912,7 @@ export function MyShellDashboard() {
                       <div>
                         <div className="text-xs font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
                         <div className="text-[11px] font-mono text-muted-foreground">
-                          Proxy Hub · Vault · Scoped Env · 25 MCP tools
+                          Apps Marketplace · Vault · Scoped Env · MCP Tools
                         </div>
                       </div>
                     </div>
@@ -907,9 +923,9 @@ export function MyShellDashboard() {
                     <div className="flex items-center gap-3">
                       <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
                       <div>
-                        <div className="text-xs font-semibold">Device Agent (/ws/agent) &amp; Services</div>
+                        <div className="text-xs font-semibold">Device Agent (/ws/agent)</div>
                         <div className="text-[11px] font-mono text-muted-foreground">
-                          Docker · Nginx · Systemctl · Local API Proxy · 2-Way Env
+                          Browser Automation · Host Metrics · Local Policy
                         </div>
                       </div>
                     </div>

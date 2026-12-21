@@ -54,13 +54,10 @@ interface CommandPaletteProps {
 const TOOLKIT_SHORTCUTS = [
   { id: "github", name: "GitHub" },
   { id: "gitlab", name: "GitLab" },
-  { id: "coolify", name: "Coolify" },
-  { id: "docker", name: "Docker Engine" },
   { id: "slack", name: "Slack" },
   { id: "discord", name: "Discord" },
   { id: "linear", name: "Linear" },
   { id: "notion", name: "Notion" },
-  { id: "postgres", name: "PostgreSQL Gateway" },
   { id: "grafana", name: "Grafana" },
 ];
 

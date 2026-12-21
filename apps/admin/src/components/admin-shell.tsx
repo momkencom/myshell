@@ -1,17 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { motion, AnimatePresence } from "motion/react";
 import {
-  Activity,
   ArrowUpRight,
   CreditCard,
-  Database,
   Globe,
-  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -53,6 +50,48 @@ function AdminLoginGate() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checkingSetup, setCheckingSetup] = useState(true);
+  const [redirectingToSetup, setRedirectingToSetup] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/v1/auth/setup/status", { cache: "no-store", credentials: "include" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ needsSetup?: boolean }>) : null))
+      .then((data) => {
+        if (!active) return;
+        if (data?.needsSetup) {
+          setRedirectingToSetup(true);
+          window.location.replace("/setup");
+          return;
+        }
+        setCheckingSetup(false);
+      })
+      .catch(() => {
+        if (active) setCheckingSetup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (checkingSetup || redirectingToSetup) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <RefreshCw className="h-4 w-4 animate-spin text-primary" />
+          <span>
+            {redirectingToSetup
+              ? ar
+                ? "جارٍ التوجيه إلى الإعداد الأولي..."
+                : "Redirecting to initial setup..."
+              : ar
+                ? "جارٍ التحقق من حالة الإعداد..."
+                : "Checking setup status..."}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,12 +108,6 @@ function AdminLoginGate() {
           : res.error || (ar ? "تعذر تسجيل الدخول" : "Unable to sign in"),
       );
     }
-  };
-
-  const fillDemoAdmin = () => {
-    setEmail("admin@myshell.demo");
-    setPassword("myshell-demo-admin-2026");
-    setError(null);
   };
 
   return (
@@ -131,7 +164,7 @@ function AdminLoginGate() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@myshell.demo"
+              placeholder="admin@company.com"
               className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none"
             />
           </div>
@@ -178,14 +211,12 @@ function AdminLoginGate() {
         </form>
 
         <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-4 text-xs">
-          <button
-            type="button"
-            onClick={fillDemoAdmin}
+          <a
+            href="/setup"
             className="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>{ar ? "تعبئة حساب المشرف التجريبي" : "Fill demo admin"}</span>
-          </button>
+            <span>{ar ? "الإعداد الأولي" : "First-time setup"}</span>
+          </a>
           <a
             href="/console"
             className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"

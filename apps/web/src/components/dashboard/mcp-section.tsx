@@ -74,9 +74,6 @@ const AVAILABLE_SCOPES = [
   "services:read",
   "services:invoke",
   "env:read",
-  "docker:read",
-  "nginx:read",
-  "systemctl:read",
   "toolkit:read",
 ] as const;
 

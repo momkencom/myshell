@@ -140,9 +140,9 @@ describe("AgentWebSocketClient", () => {
       deviceId: "device-test",
       expiresAt: new Date(Date.now() + 5_000).toISOString(),
       payload: {
-        toolName: "browser.navigate",
+        toolName: "browser.click",
         toolGroup: "browser",
-        risk: "read" as const,
+        risk: "write" as const,
         policy: {
           mode: "full" as const,
           shellEnabled: true,
@@ -150,7 +150,7 @@ describe("AgentWebSocketClient", () => {
           blockedCommands: [],
           requireApprovalFor: [],
         },
-        url: "https://example.com",
+        selector: "#submit",
       },
     };
     expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(true);
@@ -159,6 +159,7 @@ describe("AgentWebSocketClient", () => {
     await expect(result).resolves.toMatchObject({
       requestId: "req_00000000-0000-4000-8000-000000000001",
       allowed: false,
+      reason: "read-only",
     });
   });
 

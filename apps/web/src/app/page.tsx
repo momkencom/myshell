@@ -1,6 +1,8 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/providers";
 import {
   Activity, ArrowDownLeft, ArrowRight, ArrowUpRight, Blocks, CheckCircle2,
@@ -23,7 +25,33 @@ const services = [
 
 export default function HomePage() {
   const { locale, toggleLocale } = useLocale();
+  const router = useRouter();
   const ar = locale === "ar";
+  const [redirectingToSetup, setRedirectingToSetup] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    void fetch("/v1/auth/setup/status", { cache: "no-store", credentials: "same-origin" })
+      .then((res) => (res.ok ? (res.json() as Promise<{ needsSetup?: boolean }>) : null))
+      .then((data) => {
+        if (!active || !data?.needsSetup) return;
+        setRedirectingToSetup(true);
+        router.replace("/setup");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  if (redirectingToSetup) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-sm text-muted-foreground">
+        {ar ? "جارٍ التوجيه إلى الإعداد الأولي..." : "Redirecting to initial setup..."}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen overflow-hidden bg-background text-foreground">
       <header className="sticky top-0 z-40 border-b bg-background/85 backdrop-blur-xl">
