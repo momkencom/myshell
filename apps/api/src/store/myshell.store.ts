@@ -304,12 +304,13 @@ async function callDiscoveredMcpTool(
     params: { name: toolName, arguments: args },
   }, sessionId, protocolVersion);
   const rpc = called.parsed;
-  if (!rpc || rpc["id"] !== 2 || rpc["error"] || !isRecord(rpc["result"])) {
+  const toolResult = rpc?.["result"];
+  if (!rpc || rpc["id"] !== 2 || rpc["error"] || !isRecord(toolResult)) {
     throw new Error("mcp-tools-call-failed");
   }
-  if (rpc["result"]["isError"] === true) throw new Error("mcp-tool-returned-error");
+  if (toolResult["isError"] === true) throw new Error("mcp-tool-returned-error");
   return {
-    response: new Response(JSON.stringify(rpc["result"]), {
+    response: new Response(JSON.stringify(toolResult), {
       status: 200,
       headers: { "content-type": "application/json" },
     }),
