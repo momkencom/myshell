@@ -906,6 +906,73 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
   }
 }
 
+export const ADMIN_MCP_REFRESH_INTERVAL_MS = 5 * 60_000;
+const ADMIN_MCP_REFRESH_SUCCESS_INTERVAL_MS = 6 * 60 * 60_000;
+const ADMIN_MCP_REFRESH_RETRY_INTERVAL_MS = 15 * 60_000;
+const ADMIN_MCP_REFRESH_PENDING_GRACE_MS = 2 * 60_000;
+const ADMIN_MCP_REFRESH_STALE_CLAIM_MS = 15 * 60_000;
+const ADMIN_MCP_REFRESH_BATCH_SIZE = 3;
+let adminMcpRefreshRunning = false;
+
+/**
+ * Refreshes a bounded batch of global MCP catalog apps whose discovery is due.
+ * Conditional SQLite updates claim each app across API processes. A failed
+ * discovery preserves the last known tools and is retried after a backoff.
+ */
+export async function refreshDueAdminMarketplaceMcpTools(now = Date.now()): Promise<{
+  checked: number;
+  refreshed: number;
+  failed: number;
+  skipped: number;
+}> {
+  if (adminMcpRefreshRunning) return { checked: 0, refreshed: 0, failed: 0, skipped: 1 };
+  adminMcpRefreshRunning = true;
+  const nowIso = new Date(now).toISOString();
+  try {
+    const apps = db.select().from(marketplaceAppCatalog)
+      .where(and(eq(marketplaceAppCatalog.visibility, "global"), isNull(marketplaceAppCatalog.ownerUid)))
+      .all();
+    const due = apps.filter((app) => {
+      if (app.recommendedTransport !== "direct-http") return false;
+      const updatedAt = Date.parse(app.updatedAt);
+      const discoveredAt = app.mcpDiscoveredAt ? Date.parse(app.mcpDiscoveredAt) : 0;
+      if (app.mcpDiscoveryStatus === "discovering") {
+        return !Number.isFinite(updatedAt) || now - updatedAt >= ADMIN_MCP_REFRESH_STALE_CLAIM_MS;
+      }
+      if (app.mcpDiscoveryStatus === "ready") {
+        return !Number.isFinite(discoveredAt) || now - discoveredAt >= ADMIN_MCP_REFRESH_SUCCESS_INTERVAL_MS;
+      }
+      if (app.mcpDiscoveryStatus === "error") {
+        return !Number.isFinite(updatedAt) || now - updatedAt >= ADMIN_MCP_REFRESH_RETRY_INTERVAL_MS;
+      }
+      return !Number.isFinite(updatedAt) || now - updatedAt >= ADMIN_MCP_REFRESH_PENDING_GRACE_MS;
+    }).slice(0, ADMIN_MCP_REFRESH_BATCH_SIZE);
+
+    let refreshed = 0;
+    let failed = 0;
+    let skipped = 0;
+    for (const app of due) {
+      const claim = db.update(marketplaceAppCatalog)
+        .set({ mcpDiscoveryStatus: "discovering", mcpDiscoveryError: null, updatedAt: nowIso })
+        .where(and(
+          eq(marketplaceAppCatalog.id, app.id),
+          eq(marketplaceAppCatalog.mcpDiscoveryStatus, app.mcpDiscoveryStatus),
+          eq(marketplaceAppCatalog.updatedAt, app.updatedAt),
+        )).run();
+      if (claim.changes !== 1) {
+        skipped++;
+        continue;
+      }
+      const result = await discoverAdminMarketplaceMcpTools(app.id);
+      if (result.ok) refreshed++;
+      else failed++;
+    }
+    return { checked: due.length, refreshed, failed, skipped };
+  } finally {
+    adminMcpRefreshRunning = false;
+  }
+}
+
 // --- Per-User Private Custom Apps (Strictly Owner-Isolated) ---
 
 export function listPrivateCustomApps(ownerUid: string): PrivateCustomAppRecord[] {
