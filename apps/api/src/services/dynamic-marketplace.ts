@@ -382,6 +382,8 @@ function dbToolToActionDefinition(
     method: normalizeMethod(tool.method),
     defaultPath: tool.path || "/",
     params: extractParamsFromSchema(tool.parametersSchemaJson),
+    ...(typeof tool.mcpToolName === "string" && tool.mcpToolName.trim() ? { mcpToolName: tool.mcpToolName } : {}),
+    ...(tool.mcpToolName && tool.parametersSchemaJson && typeof tool.parametersSchemaJson === "object" && !Array.isArray(tool.parametersSchemaJson) ? { mcpInputSchema: tool.parametersSchemaJson as Record<string, unknown> } : {}),
   };
 }
 
@@ -475,6 +477,24 @@ export function buildUnifiedActionRequest(
   const action = actions.find((item) => item.id === actionId);
   if (!action) {
     return { ok: false, error: "app-action-not-found" };
+  }
+
+  if (action.mcpToolName) {
+    for (const param of action.params) {
+      if (param.required && (rawParams[param.key] === undefined || rawParams[param.key] === null || rawParams[param.key] === "")) {
+        return { ok: false, error: `missing-param:${param.key}` };
+      }
+    }
+    return {
+      ok: true,
+      action,
+      method: "POST",
+      path: "/",
+      headers: { Accept: "application/json, text/event-stream", "Content-Type": "application/json" },
+      mcpToolName: action.mcpToolName,
+      ...(action.mcpInputSchema ? { mcpInputSchema: action.mcpInputSchema } : {}),
+      body: rawParams,
+    };
   }
 
   // If this DB action matches an unmodified built-in action template, use its
