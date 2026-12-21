@@ -847,22 +847,48 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
     if (notification.response.status < 200 || notification.response.status >= 300) {
       return fail(`mcp-initialized-notification-http-${notification.response.status}`);
     }
-    const listed = await send({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/list",
-      params: {},
-    }, sessionId, protocolVersion);
-    const listResponse = listed.parsed as Record<string, unknown> | undefined;
-    const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
-    if (!listResponse || listResponse["id"] !== 2 || listResponse["error"] || !Array.isArray(listResult?.["tools"])) {
-      return fail("mcp-tools-list-failed");
-    }
-    const discovered = (listResult["tools"] as unknown[]).slice(0, 50).flatMap((item) => {
+    const discoveredItems: unknown[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let page = 0;
+    do {
+      page++;
+      if (page > 10 || discoveredItems.length >= 50) {
+        return fail("mcp-tools-list-pagination-limit-exceeded");
+      }
+      const listed = await send({
+        jsonrpc: "2.0",
+        id: 2 + page,
+        method: "tools/list",
+        params: cursor ? { cursor } : {},
+      }, sessionId, protocolVersion);
+      const listResponse = listed.parsed as Record<string, unknown> | undefined;
+      const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
+      if (!listResponse || listResponse["id"] !== 2 + page || listResponse["error"] ||
+          !Array.isArray(listResult?.["tools"])) {
+        return fail("mcp-tools-list-failed");
+      }
+      const pageTools = listResult["tools"] as unknown[];
+      if (discoveredItems.length + pageTools.length > 50) {
+        return fail("mcp-tools-list-tool-limit-exceeded");
+      }
+      discoveredItems.push(...pageTools);
+      const nextCursor = listResult["nextCursor"];
+      if (nextCursor === undefined || nextCursor === null || nextCursor === "") {
+        cursor = undefined;
+      } else if (typeof nextCursor !== "string" || nextCursor.length > 2048 || seenCursors.has(nextCursor)) {
+        return fail("mcp-tools-list-invalid-cursor");
+      } else {
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+    } while (cursor);
+
+    const discovered = discoveredItems.flatMap((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
       const tool = item as Record<string, unknown>;
       const name = typeof tool["name"] === "string" ? tool["name"].trim() : "";
-      if (!name || name.length > 128 || /[\u0000-\u001f\u007f]/.test(name)) return [];
+      if (!name || name.length > 128 || /[\\u0000-\\u001f\\u007f]/.test(name)) return [];
       const inputSchema = tool["inputSchema"];
       const schema = inputSchema && typeof inputSchema === "object" && !Array.isArray(inputSchema)
         ? inputSchema as Record<string, unknown>
