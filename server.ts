@@ -363,7 +363,7 @@ async function bootstrap() {
         if (pathname === "/agent.mjs.sha256") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           res.setHeader("Cache-Control", "public, max-age=60");
-          return res.send(`${sha256Hex(bundle)}  agent.mjs\\n`);
+          return res.send(`${sha256Hex(bundle)}  agent.mjs\n`);
         }
         res.setHeader("Content-Type", "application/javascript; charset=utf-8");
         res.setHeader("Cache-Control", "public, max-age=60");
