@@ -897,8 +897,18 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
       const description = typeof tool["description"] === "string" ? tool["description"].slice(0, 2000) : name;
       return [{ name, description, schema }];
     });
-    if (discovered.length === 0 && (listResult["tools"] as unknown[]).length > 0) {
+    if (discovered.length === 0 && discoveredItems.length > 0) {
       return fail("mcp-tools-list-invalid-tools");
+    }
+    const uniqueNames = new Set<string>();
+    const uniqueActionKeys = new Set<string>();
+    for (const tool of discovered) {
+      const actionKey = `${normalizeSlug(row.slug)}.${tool.name.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").slice(0, 48)}`;
+      if (uniqueNames.has(tool.name) || uniqueActionKeys.has(actionKey)) {
+        return fail("mcp-tools-list-duplicate-tool-name");
+      }
+      uniqueNames.add(tool.name);
+      uniqueActionKeys.add(actionKey);
     }
     db.transaction((trx) => {
       trx.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, row.id)).run();
