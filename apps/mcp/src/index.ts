@@ -918,6 +918,32 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             ? backend.listDevicePluginToolsForMcp(userUid).find((item) => item.namespacedName === toolName)
             : undefined;
           if (!pluginToolMeta) {
+            if (gateway && backend.appendMcpGatewayLog) {
+              await backend.appendMcpGatewayLog(userUid, {
+                gatewayId: gateway.id,
+                gatewaySlug: gateway.slug,
+                gatewayName: gateway.name,
+                tokenId: verifiedToken.id,
+                tokenName: verifiedToken.name,
+                tokenPrefix: verifiedToken.prefix,
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: "device-group",
+                upstreamId: "device-plugin",
+                upstreamName: "Device Plugin",
+                toolName,
+                originalToolName: toolName,
+                risk: "read",
+                decision: "denied",
+                policyReason: "plugin-tool-not-found",
+                status: "error",
+                httpStatus: 404,
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: 0,
+                argsPreview,
+                resultPreview: `Plugin tool not found or disabled: ${toolName}`,
+              });
+            }
             res.status(200).json({
               jsonrpc: "2.0",
               id,
@@ -928,17 +954,174 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
             });
             return;
           }
-          if (pluginToolMeta.risk !== "read" && !hasScope(verifiedToken, ["services:invoke"])) {
+          const requiredScopes =
+            pluginToolMeta.risk === "read" ? ["services:read", "services:invoke"] : ["services:invoke"];
+          if (!hasScope(verifiedToken, requiredScopes)) {
+            if (gateway && backend.appendMcpGatewayLog) {
+              await backend.appendMcpGatewayLog(userUid, {
+                gatewayId: gateway.id,
+                gatewaySlug: gateway.slug,
+                gatewayName: gateway.name,
+                tokenId: verifiedToken.id,
+                tokenName: verifiedToken.name,
+                tokenPrefix: verifiedToken.prefix,
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: "device-group",
+                upstreamId: pluginToolMeta.deviceId,
+                upstreamName: pluginToolMeta.pluginName,
+                toolName,
+                originalToolName: pluginToolMeta.toolName,
+                risk: pluginToolMeta.risk,
+                decision: "denied",
+                policyReason: "insufficient-scope",
+                status: "denied",
+                httpStatus: 403,
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: 0,
+                argsPreview,
+                resultPreview: "Insufficient token scope",
+              });
+            }
             res.status(403).json({
               jsonrpc: "2.0",
               id,
               error: {
                 code: -32003,
-                message: "Insufficient scope: services:invoke required for mutating plugin tool.",
+                message: `Insufficient scope: ${requiredScopes.join(" or ")} required for plugin tool.`,
               },
             });
             return;
           }
+
+          if (gateway) {
+            const policyRes = evaluateGatewayToolPolicy({
+              gateway: {
+                enabled: gateway.enabled,
+                defaultDecision: gateway.defaultDecision,
+                maxRisk: gateway.maxRisk,
+                requireApprovalFor: gateway.requireApprovalFor,
+                rateLimitPerMin: gateway.rateLimitPerMin,
+                allowedTokenIds: gateway.allowedTokenIds,
+              },
+              server: {
+                enabled: true,
+                aiEnabled: true,
+                allowedTools: [],
+                blockedTools: [],
+                requireApprovalTools: [],
+                maxRisk: gateway.maxRisk,
+              },
+              toolName: pluginToolMeta.toolName,
+              explicitRisk: pluginToolMeta.risk,
+              tokenId: verifiedToken.id,
+              recentCallsInWindow: recentCalls,
+              approvalGranted: false,
+            });
+            if (policyRes.decision === "denied") {
+              const denialText = `Gateway Policy Denied (${policyRes.reason}) on ${pluginToolMeta.pluginName}/${pluginToolMeta.toolName}`;
+              if (backend.appendMcpGatewayLog) {
+                await backend.appendMcpGatewayLog(userUid, {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  gatewayName: gateway.name,
+                  tokenId: verifiedToken.id,
+                  tokenName: verifiedToken.name,
+                  tokenPrefix: verifiedToken.prefix,
+                  clientAgent,
+                  rpcMethod: "tools/call",
+                  upstreamType: "device-group",
+                  upstreamId: pluginToolMeta.deviceId,
+                  upstreamName: pluginToolMeta.pluginName,
+                  toolName,
+                  originalToolName: pluginToolMeta.toolName,
+                  risk: policyRes.effectiveRisk,
+                  decision: "denied",
+                  policyReason: policyRes.reason,
+                  status: "denied",
+                  httpStatus: 403,
+                  latencyMs: Date.now() - callStartedAt,
+                  redactedCount: 0,
+                  argsPreview,
+                  resultPreview: denialText,
+                });
+              }
+              res.status(200).json({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [{ type: "text", text: denialText }],
+                  isError: true,
+                  meta: {
+                    gatewayId: gateway.id,
+                    gatewaySlug: gateway.slug,
+                    upstreamId: pluginToolMeta.deviceId,
+                    decision: "denied",
+                    reason: policyRes.reason,
+                  },
+                },
+              });
+              return;
+            }
+            if (policyRes.decision === "approval-required") {
+              const approval = backend.queueGatewayApprovalRequest
+                ? await backend.queueGatewayApprovalRequest(userUid, {
+                    deviceId: pluginToolMeta.deviceId,
+                    deviceName: `${gateway.name} · ${pluginToolMeta.pluginName}`,
+                    toolName,
+                    risk: policyRes.effectiveRisk,
+                    requestedBy: verifiedToken.name,
+                    reason: `Gateway approval gate (${policyRes.reason})`,
+                    argsSummary: argsPreview,
+                  })
+                : undefined;
+              const waitText = `Gateway Approval Required (${policyRes.reason}) before invoking ${pluginToolMeta.toolName}.${approval ? ` Approve request ${approval.id} in MyShell Approvals.` : ""}`;
+              if (backend.appendMcpGatewayLog) {
+                await backend.appendMcpGatewayLog(userUid, {
+                  gatewayId: gateway.id,
+                  gatewaySlug: gateway.slug,
+                  gatewayName: gateway.name,
+                  tokenId: verifiedToken.id,
+                  tokenName: verifiedToken.name,
+                  tokenPrefix: verifiedToken.prefix,
+                  clientAgent,
+                  rpcMethod: "tools/call",
+                  upstreamType: "device-group",
+                  upstreamId: pluginToolMeta.deviceId,
+                  upstreamName: pluginToolMeta.pluginName,
+                  toolName,
+                  originalToolName: pluginToolMeta.toolName,
+                  risk: policyRes.effectiveRisk,
+                  decision: "approval-required",
+                  policyReason: policyRes.reason,
+                  status: "approval-required",
+                  httpStatus: 202,
+                  latencyMs: Date.now() - callStartedAt,
+                  redactedCount: 0,
+                  argsPreview,
+                  resultPreview: waitText,
+                });
+              }
+              res.status(200).json({
+                jsonrpc: "2.0",
+                id,
+                result: {
+                  content: [{ type: "text", text: waitText }],
+                  isError: true,
+                  meta: {
+                    gatewayId: gateway.id,
+                    gatewaySlug: gateway.slug,
+                    upstreamId: pluginToolMeta.deviceId,
+                    decision: "approval-required",
+                    reason: policyRes.reason,
+                    ...(approval ? { approvalId: approval.id } : {}),
+                  },
+                },
+              });
+              return;
+            }
+          }
+
           const safeArgs: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(args)) {
             if (k !== "approvalGranted") safeArgs[k] = v;
@@ -956,6 +1139,32 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               ? `Approval required (${pluginRes.approvalRequestId ?? "pending"}). Approve in MyShell Console to execute.`
               : `Plugin Error (${pluginRes.reason})`;
           const redacted = redactSensitiveOutput(text);
+          if (gateway && backend.appendMcpGatewayLog) {
+            await backend.appendMcpGatewayLog(userUid, {
+              gatewayId: gateway.id,
+              gatewaySlug: gateway.slug,
+              gatewayName: gateway.name,
+              tokenId: verifiedToken.id,
+              tokenName: verifiedToken.name,
+              tokenPrefix: verifiedToken.prefix,
+              clientAgent,
+              rpcMethod: "tools/call",
+              upstreamType: "device-group",
+              upstreamId: pluginToolMeta.deviceId,
+              upstreamName: pluginToolMeta.pluginName,
+              toolName,
+              originalToolName: pluginToolMeta.toolName,
+              risk: pluginToolMeta.risk,
+              decision: pluginRes.allowed ? "permitted" : pluginRes.approvalRequired ? "approval-required" : "denied",
+              policyReason: pluginRes.reason,
+              status: pluginRes.allowed ? "success" : pluginRes.approvalRequired ? "approval-required" : "error",
+              httpStatus: pluginRes.allowed ? 200 : pluginRes.approvalRequired ? 202 : 400,
+              latencyMs: Date.now() - callStartedAt,
+              redactedCount: pluginRes.redactedCount + redacted.redactedCount,
+              argsPreview,
+              resultPreview: redacted.text.slice(0, 400),
+            });
+          }
           res.status(200).json({
             jsonrpc: "2.0",
             id,

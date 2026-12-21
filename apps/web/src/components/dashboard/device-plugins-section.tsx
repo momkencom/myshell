@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import type {
   ApprovalRequestRecord,
+  DeviceLocalDiscoveryReport,
   DevicePluginAuthMode,
   DevicePluginInstallStep,
   DevicePluginPrerequisiteReport,
@@ -14,6 +15,7 @@ import type {
   DevicePluginToolRecord,
   DevicePluginTransport,
   DeviceRecord,
+  DiscoveredLocalService,
   OperationRisk,
   SecretVaultRecord,
 } from "@myshell/contracts";
@@ -29,6 +31,7 @@ import {
   Play,
   Plug,
   Plus,
+  Radar,
   RefreshCw,
   RotateCw,
   Search,
@@ -191,6 +194,66 @@ function formFromRecipe(recipe: DevicePluginRecipe): PluginFormState {
   };
 }
 
+function formFromDiscoveredService(item: DiscoveredLocalService): PluginFormState {
+  const customHeaders: CustomHeaderDraft[] = item.headerNames
+    .filter((name) => {
+      const lower = name.toLowerCase();
+      if (item.detectedAuthMode === "bearer" && lower === "authorization") return false;
+      if (item.detectedAuthMode === "api-key" && (lower === "x-api-key" || lower === "api-key")) return false;
+      return true;
+    })
+    .map((name) => ({
+      name,
+      value: "",
+      vaultSecretId: "",
+      keepExisting: false,
+    }));
+
+  return {
+    editingId: null,
+    ...(item.matchedRecipeId ? { recipeId: item.matchedRecipeId } : {}),
+    name: item.name,
+    slug: item.slug,
+    description: item.summary ?? `Auto-discovered from ${item.sourceLabel}`,
+    sourceType: "local",
+    sourceUrl: "",
+    sourceRef: "main",
+    packageSpec: "",
+    localPath: "",
+    transport: item.transport,
+    installSteps: [],
+    command: item.command ?? "",
+    argsText: item.args.join("\n"),
+    workingSubdir: "",
+    httpHost: item.httpHost || "127.0.0.1",
+    httpPort: item.httpPort ? String(item.httpPort) : "",
+    healthPath: item.healthPath || "/health",
+    mcpCommand: "",
+    mcpArgsText: "",
+    mcpEndpointPath: item.mcpEndpointPath || "/mcp",
+    defaultRisk: item.matchedRecipeId === "hexstrike-ai" ? "privileged" : "read",
+    exposeViaMcp: true,
+    authMode: item.detectedAuthMode,
+    bearerToken: "",
+    bearerVaultSecretId: "",
+    apiKeyName: "X-API-Key",
+    apiKeyIn: "header",
+    apiKey: "",
+    apiKeyVaultSecretId: "",
+    basicUsername: "",
+    basicPassword: "",
+    basicVaultSecretId: "",
+    customHeaders,
+    envEntries: item.suggestedEnvKeys.map((key) => ({
+      key,
+      value: "",
+      isSecret: /key|token|secret|pass/i.test(key),
+      vaultSecretId: "",
+      keepExisting: false,
+    })),
+  };
+}
+
 function formFromPlugin(plugin: DevicePluginRecord): PluginFormState {
   return {
     editingId: plugin.id,
@@ -256,7 +319,10 @@ function StatusDisplay({ status, ar }: { status: DevicePluginStatus; ar: boolean
     case "running":
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
-          <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="relative flex size-2.5 shrink-0 items-center justify-center" aria-hidden="true">
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-success/75 motion-reduce:animate-none" />
+            <span className="relative inline-flex size-2 rounded-full bg-success" />
+          </span>
           <span>{ar ? "يعمل" : "Running"}</span>
         </span>
       );
@@ -323,6 +389,10 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [showRecipes, setShowRecipes] = React.useState(false);
+  const [showDiscovery, setShowDiscovery] = React.useState(false);
+  const [discovering, setDiscovering] = React.useState(false);
+  const [discoveryReport, setDiscoveryReport] = React.useState<DeviceLocalDiscoveryReport | null>(null);
+  const [discoveryError, setDiscoveryError] = React.useState("");
   const [showEditor, setShowEditor] = React.useState(false);
   const [form, setForm] = React.useState<PluginFormState>(emptyFormState);
   const [saving, setSaving] = React.useState(false);
@@ -419,6 +489,188 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
     setShowEditor(true);
   };
 
+  const handleDiscoverLocal = async () => {
+    setShowDiscovery(true);
+    setDiscovering(true);
+    setDiscoveryError("");
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/discover`,
+        { method: "POST" },
+      );
+      const data = (await res.json()) as {
+        allowed?: boolean;
+        reason?: string;
+        report?: DeviceLocalDiscoveryReport;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || (ar ? "تعذر فحص الجهاز المحلي." : "Failed to scan local device."));
+      }
+      if (!data.allowed || !data.report) {
+        const msg =
+          data.reason === "device-offline" || data.reason === "live-tunnel-required"
+            ? ar
+              ? "الجهاز غير متصل حالياً عبر نفق الوكيل. شغّل موصل الجهاز أولاً ثم أعد المحاولة."
+              : "Device agent tunnel is offline. Start the connector agent on the device, then rescan."
+            : data.reason || (ar ? "تعذر إكمال الاكتشاف." : "Discovery could not complete.");
+        setDiscoveryError(msg);
+        setDiscoveryReport(null);
+        return;
+      }
+      setDiscoveryReport(data.report);
+    } catch (err) {
+      setDiscoveryError(
+        err instanceof Error ? err.message : ar ? "تعذر فحص الجهاز المحلي." : "Local discovery failed.",
+      );
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const openDiscoveredSetup = (item: DiscoveredLocalService) => {
+    setForm(formFromDiscoveredService(item));
+    setShowDiscovery(false);
+    setShowEditor(true);
+    if (item.detectedAuthMode !== "none" || item.suggestedEnvKeys.length > 0 || item.headerNames.length > 0) {
+      toast.info(
+        ar
+          ? "تمت تعبئة الإعدادات المكتشفة — أدخل مفاتيح أو رموز المصادقة المطلوبة ثم احفظ."
+          : "Pre-filled discovered settings — enter any required auth tokens or env values and save.",
+      );
+    }
+  };
+
+  const handleQuickAttachDiscovered = async (item: DiscoveredLocalService) => {
+    const needsSecret =
+      item.detectedAuthMode !== "none" ||
+      item.suggestedEnvKeys.some((k) => /key|token|secret|pass/i.test(k));
+    if (needsSecret) {
+      openDiscoveredSetup(item);
+      return;
+    }
+    if (item.matchedRecipeId === "hexstrike-ai") {
+      setShowDiscovery(false);
+      await handleOneClickInstallRecipe("hexstrike-ai", "HexStrike-AI");
+      return;
+    }
+    setActionBusy(`attach:${item.id}`);
+    try {
+      const payload = {
+        name: item.name,
+        slug: item.slug,
+        description: item.summary ?? `Auto-discovered from ${item.sourceLabel}`,
+        sourceType: "local" as const,
+        transport: item.transport,
+        ...(item.command ? { command: item.command } : {}),
+        args: item.args,
+        httpHost: item.httpHost || "127.0.0.1",
+        ...(item.httpPort ? { httpPort: item.httpPort } : {}),
+        healthPath: item.healthPath || "/health",
+        mcpEndpointPath: item.mcpEndpointPath || "/mcp",
+        defaultRisk: "read" as const,
+        exposeViaMcp: true,
+        auth: { mode: "none" as const },
+        env: item.suggestedEnvKeys.map((key) => ({
+          key,
+          isSecret: /key|token|secret|pass/i.test(key),
+          keepExisting: false,
+        })),
+      };
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/plugins`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { plugin?: DevicePluginRecord; error?: string };
+      if (!res.ok || !data.plugin) {
+        throw new Error(data.error || (ar ? "تعذر ربط الخدمة." : "Failed to attach service."));
+      }
+      toast.success(
+        ar
+          ? `تم ربط ${data.plugin.name} وتجهيز أدوات MCP.`
+          : `Attached ${data.plugin.name} with MCP gateway exposure enabled.`,
+      );
+      setDiscoveryReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              discovered: prev.discovered.map((entry) =>
+                entry.id === item.id ? { ...entry, alreadyConfigured: true } : entry,
+              ),
+            }
+          : prev,
+      );
+      await loadData();
+      setSelectedId(data.plugin.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : ar ? "تعذر ربط الخدمة." : "Attach failed.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const hasHexStrikeInstalled = React.useMemo(
+    () => plugins.some((p) => p.recipeId === "hexstrike-ai" || p.slug === "hexstrike-ai"),
+    [plugins],
+  );
+
+  const handleOneClickInstallRecipe = async (recipeId: string, label?: string) => {
+    setActionBusy(`recipe:${recipeId}`);
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/install-recipe`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ recipeId, autoInstall: true }),
+        },
+      );
+      const data = (await res.json()) as {
+        plugin?: DevicePluginRecord;
+        install?: {
+          status?: string;
+          approvalRequired?: boolean;
+          approvalRequestId?: string;
+          reason?: string;
+        };
+        error?: string;
+      };
+      if (!res.ok || !data.plugin) {
+        throw new Error(
+          data.error || (ar ? "تعذر تثبيت الوصفة." : "Failed to install plugin recipe."),
+        );
+      }
+      const pluginName = label || data.plugin.name;
+      if (data.install?.approvalRequired) {
+        toast.info(
+          ar
+            ? `تمت إضافة ${pluginName} مع الأدوات المسبقة — بانتظار موافقة التثبيت أدناه.`
+            : `${pluginName} added with preset tools — approve installation inline below.`,
+        );
+      } else if (data.install?.status === "error" || data.install?.reason === "device-offline") {
+        toast.info(
+          ar
+            ? `تمت إضافة ${pluginName} وتسمية أدواته. شغّل موصل الجهاز لإكمال التثبيت.`
+            : `${pluginName} configured with namespaced tools. Bring the device online to finish installing.`,
+        );
+      } else {
+        toast.success(
+          ar
+            ? `تم تثبيت ${pluginName} وتفعيل أدواته في بوابة MCP.`
+            : `${pluginName} installed with namespaced MCP tools.`,
+        );
+      }
+      setShowRecipes(false);
+      await loadData();
+      setSelectedId(data.plugin.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : ar ? "تعذر تثبيت الوصفة." : "Install failed.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!form.name.trim()) {
@@ -473,18 +725,14 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                 ...(form.basicVaultSecretId ? { basicPasswordVaultSecretId: form.basicVaultSecretId } : {}),
               }
             : {}),
-          ...(form.authMode === "custom-headers"
-            ? {
-                customHeaders: form.customHeaders
-                  .filter((h) => h.name.trim())
-                  .map((h) => ({
-                    name: h.name.trim(),
-                    ...(h.value ? { value: h.value } : {}),
-                    ...(h.vaultSecretId ? { vaultSecretId: h.vaultSecretId } : {}),
-                    keepExisting: h.keepExisting && !h.value && !h.vaultSecretId,
-                  })),
-              }
-            : {}),
+          customHeaders: form.customHeaders
+            .filter((h) => h.name.trim())
+            .map((h) => ({
+              name: h.name.trim(),
+              ...(h.value ? { value: h.value } : {}),
+              ...(h.vaultSecretId ? { vaultSecretId: h.vaultSecretId } : {}),
+              keepExisting: h.keepExisting && !h.value && !h.vaultSecretId,
+            })),
         },
         env: form.envEntries
           .filter((e) => e.key.trim())
@@ -799,7 +1047,33 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={discovering}
+            onClick={() => void handleDiscoverLocal()}
+          >
+            <Radar className={`size-4 ${discovering ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span>{ar ? "اكتشاف محلي" : "Discover local"}</span>
+          </Button>
+          {!hasHexStrikeInstalled && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={actionBusy === "recipe:hexstrike-ai"}
+              onClick={() => void handleOneClickInstallRecipe("hexstrike-ai", "HexStrike-AI")}
+            >
+              <Download className="size-4" aria-hidden="true" />
+              <span>
+                {actionBusy === "recipe:hexstrike-ai"
+                  ? ar ? "جارٍ التثبيت..." : "Installing..."
+                  : ar ? "تثبيت HexStrike-AI" : "Install HexStrike-AI"}
+              </span>
+            </Button>
+          )}
           <Button type="button" variant="outline" size="sm" onClick={() => setShowRecipes(true)}>
             <Server className="size-4" aria-hidden="true" />
             <span>{ar ? "تصفح الوصفات" : "Browse recipes"}</span>
@@ -847,9 +1121,30 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <Button type="button" onClick={() => setShowRecipes(true)}>
+            <Button
+              type="button"
+              disabled={discovering}
+              onClick={() => void handleDiscoverLocal()}
+            >
+              <Radar className={`size-4 ${discovering ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>{ar ? "اكتشاف الخدمات و MCP تلقائياً" : "Auto-discover local services & MCP"}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={actionBusy === "recipe:hexstrike-ai"}
+              onClick={() => void handleOneClickInstallRecipe("hexstrike-ai", "HexStrike-AI")}
+            >
+              <Download className="size-4" aria-hidden="true" />
+              <span>
+                {actionBusy === "recipe:hexstrike-ai"
+                  ? ar ? "جارٍ التثبيت..." : "Installing..."
+                  : ar ? "تثبيت HexStrike-AI بنقرة واحدة" : "One-click install HexStrike-AI"}
+              </span>
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setShowRecipes(true)}>
               <Server className="size-4" aria-hidden="true" />
-              <span>{ar ? "تصفح الوصفات (HexStrike-AI)" : "Browse recipes (HexStrike-AI)"}</span>
+              <span>{ar ? "تصفح الوصفات" : "Browse recipes"}</span>
             </Button>
             <Button type="button" variant="outline" onClick={openCustomEditor}>
               <Plus className="size-4" aria-hidden="true" />
@@ -1333,6 +1628,201 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
         </div>
       )}
 
+      {/* Local MCP & Service Auto-Discovery Modal */}
+      {showDiscovery && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-card">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/80 bg-card px-6 py-4">
+              <div>
+                <h3 className="text-lg font-bold tracking-tight flex items-center gap-2">
+                  <Radar className="size-5 text-primary" aria-hidden="true" />
+                  <span>{ar ? "الاكتشاف التلقائي للخدمات وخوادم MCP" : "Local MCP & service discovery"}</span>
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {ar
+                    ? "يفحص إعدادات عملاء MCP المحلية والمنافذ الداخلية (127.0.0.1 فقط) دون قراءة قيم الأسرار."
+                    : "Scans local MCP client configs and loopback ports (127.0.0.1 only) without exposing secret values."}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={discovering}
+                  onClick={() => void handleDiscoverLocal()}
+                >
+                  <RefreshCw className={`size-3.5 ${discovering ? "animate-spin" : ""}`} aria-hidden="true" />
+                  <span>{ar ? "إعادة الفحص" : "Rescan"}</span>
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setShowDiscovery(false)}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {discovering && (
+                <div className="flex items-center justify-center gap-2.5 py-10 text-sm text-muted-foreground">
+                  <RefreshCw className="size-4 animate-spin text-primary" aria-hidden="true" />
+                  <span>{ar ? "جارٍ فحص الجهاز المحلي..." : "Scanning local MCP configs, loopback ports, and runtimes..."}</span>
+                </div>
+              )}
+
+              {!discovering && discoveryError && (
+                <div className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm text-foreground space-y-2">
+                  <p className="font-medium flex items-center gap-2 text-warning">
+                    <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+                    <span>{discoveryError}</span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {ar
+                      ? "يمكنك أيضاً إضافة إضافة مخصصة يدوياً أو استخدام الوصفات الجاهزة مثل HexStrike-AI."
+                      : "You can also add a plugin manually or start from a built-in recipe like HexStrike-AI."}
+                  </p>
+                </div>
+              )}
+
+              {!discovering && discoveryReport && (
+                <>
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {ar ? "الخدمات والخوادم المكتشفة" : "Discovered services & MCP servers"}
+                      </h4>
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {discoveryReport.discovered.length}
+                      </span>
+                    </div>
+
+                    {discoveryReport.discovered.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-border bg-surface-sunken/50 px-4 py-8 text-center text-sm text-muted-foreground">
+                        {ar
+                          ? "لم يُعثر على خوادم MCP محلية أو خدمات تعمل على 127.0.0.1 في هذا الفحص."
+                          : "No local MCP config entries or responding loopback services were found on this scan."}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-border/80 rounded-xl border border-border overflow-hidden">
+                        {discoveryReport.discovered.map((item) => (
+                          <div key={item.id} className="p-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between bg-card">
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {item.statusHint === "running" && (
+                                  <span className="relative flex size-2.5 shrink-0 items-center justify-center" aria-hidden="true">
+                                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-success/75 motion-reduce:animate-none" />
+                                    <span className="relative inline-flex size-2 rounded-full bg-success" />
+                                  </span>
+                                )}
+                                <span className="font-semibold text-sm text-foreground">{item.name}</span>
+                                <span className="text-[11px] font-mono text-muted-foreground" dir="ltr">
+                                  {item.source === "loopback-port" ? "running" : item.sourceLabel} · {item.transport}
+                                </span>
+                                {item.alreadyConfigured && (
+                                  <span className="rounded bg-success/10 border border-success/30 px-1.5 py-0.5 text-[10px] font-medium text-success">
+                                    {ar ? "مُضاف" : "Added"}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-muted-foreground font-mono break-all" dir="ltr">
+                                {item.httpPort
+                                  ? `http://${item.httpHost || "127.0.0.1"}:${item.httpPort}${item.mcpEndpointPath || item.healthPath || ""}`
+                                  : `${item.command ?? ""} ${item.args.join(" ")}`.trim()}
+                              </p>
+                              {(item.detectedAuthMode !== "none" || item.suggestedEnvKeys.length > 0 || item.headerNames.length > 0) && (
+                                <p className="text-[11px] text-muted-foreground" dir="ltr">
+                                  {item.detectedAuthMode !== "none" ? `Auth: ${item.detectedAuthMode}` : "Auth: env/optional"}
+                                  {item.headerNames.length > 0 ? ` · headers: ${item.headerNames.join(", ")}` : ""}
+                                  {item.suggestedEnvKeys.length > 0 ? ` · env keys: ${item.suggestedEnvKeys.join(", ")}` : ""}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={item.alreadyConfigured || actionBusy === `attach:${item.id}`}
+                                onClick={() => void handleQuickAttachDiscovered(item)}
+                              >
+                                {actionBusy === `attach:${item.id}`
+                                  ? ar ? "جارٍ الربط..." : "Attaching..."
+                                  : item.alreadyConfigured
+                                    ? ar ? "متصل" : "Configured"
+                                    : item.detectedAuthMode !== "none" ||
+                                        item.suggestedEnvKeys.some((k) => /key|token|secret|pass/i.test(k))
+                                      ? ar ? "إكمال الاتصال" : "Set up auth"
+                                      : ar ? "ربط سريع" : "Quick attach"}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => openDiscoveredSetup(item)}
+                              >
+                                {ar ? "تخصيص" : "Set up connection"}
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Detected Runtimes & Tools */}
+                  <div className="space-y-2 border-t border-border/80 pt-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {ar ? "الأدوات وبيئات التشغيل المثبتة" : "Detected runtimes & binaries"}
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5" dir="ltr">
+                      {discoveryReport.runtimes
+                        .filter((r) => r.found)
+                        .map((r) => (
+                          <span
+                            key={r.name}
+                            title={r.path ?? r.name}
+                            className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-2 py-0.5 font-mono text-[11px] text-success"
+                          >
+                            <CheckCircle2 className="size-3" aria-hidden="true" />
+                            <span>{r.name}</span>
+                          </span>
+                        ))}
+                      {discoveryReport.runtimes.every((r) => !r.found) && (
+                        <span className="text-xs text-muted-foreground">
+                          {ar ? "لا توجد بيئات معروفة في PATH." : "No known runtimes detected on PATH."}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {discoveryReport.warnings.length > 0 && (
+                    <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning space-y-1">
+                      {discoveryReport.warnings.map((w, i) => (
+                        <p key={i} dir="ltr">{w}</p>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-3">
+                    <span>
+                      {ar
+                        ? `تم فحص ${discoveryReport.configSourcesChecked.length} مسارات إعداد MCP محلية.`
+                        : `Checked ${discoveryReport.configSourcesChecked.length} local MCP config paths (${discoveryReport.configSourcesChecked.filter((c) => c.exists).length} found).`}
+                    </span>
+                    <span className="font-mono" dir="ltr">
+                      {new Date(discoveryReport.scannedAt).toLocaleTimeString()}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Recipe Picker Overlay */}
       {showRecipes && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
@@ -1371,6 +1861,12 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                     {(ar ? recipe.warningAr : recipe.warningEn) && (
                       <p className="text-[11px] text-warning">{ar ? recipe.warningAr : recipe.warningEn}</p>
                     )}
+                    {recipe.presetTools && recipe.presetTools.length > 0 && (
+                      <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">
+                        Preset MCP tools: {recipe.presetTools.length} ({recipe.presetTools.slice(0, 4).map((t) => t.toolName).join(", ")}
+                        {recipe.presetTools.length > 4 ? ", ..." : ""})
+                      </p>
+                    )}
                     {recipe.docsUrl && (
                       <a
                         href={recipe.docsUrl}
@@ -1383,9 +1879,24 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                       </a>
                     )}
                   </div>
-                  <Button type="button" size="sm" onClick={() => openRecipe(recipe)} className="shrink-0">
-                    {ar ? "استخدام الوصفة" : "Use recipe"}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={actionBusy === `recipe:${recipe.id}`}
+                      onClick={() => void handleOneClickInstallRecipe(recipe.id, recipe.name)}
+                    >
+                      <Download className="size-3.5" aria-hidden="true" />
+                      <span>
+                        {actionBusy === `recipe:${recipe.id}`
+                          ? ar ? "جارٍ التثبيت..." : "Installing..."
+                          : ar ? "تثبيت سريع" : "One-click install"}
+                      </span>
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" onClick={() => openRecipe(recipe)}>
+                      {ar ? "تخصيص" : "Customize"}
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1769,54 +2280,20 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                   </div>
                 )}
 
-                {form.authMode === "custom-headers" && (
-                  <div className="space-y-2">
-                    {form.customHeaders.map((h, idx) => (
-                      <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                        <Input
-                          dir="ltr"
-                          className="font-mono"
-                          placeholder="X-Custom-Auth"
-                          value={h.name}
-                          onChange={(e) =>
-                            setForm((f) => ({
-                              ...f,
-                              customHeaders: f.customHeaders.map((item, i) =>
-                                i === idx ? { ...item, name: e.target.value } : item,
-                              ),
-                            }))
-                          }
-                        />
-                        <Input
-                          type="password"
-                          dir="ltr"
-                          className="font-mono"
-                          placeholder={h.maskedHint || "Header value"}
-                          value={h.value}
-                          onChange={(e) =>
-                            setForm((f) => ({
-                              ...f,
-                              customHeaders: f.customHeaders.map((item, i) =>
-                                i === idx ? { ...item, value: e.target.value, keepExisting: false } : item,
-                              ),
-                            }))
-                          }
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon"
-                          onClick={() =>
-                            setForm((f) => ({
-                              ...f,
-                              customHeaders: f.customHeaders.filter((_, i) => i !== idx),
-                            }))
-                          }
-                        >
-                          <Trash2 className="size-4" />
-                        </Button>
-                      </div>
-                    ))}
+                <div className="space-y-2.5 border-t border-border/60 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <Label className="text-xs font-medium">
+                        {form.authMode === "custom-headers"
+                          ? ar ? "ترويسات HTTP المخصصة" : "Custom HTTP headers"
+                          : ar ? "ترويسات مخصصة إضافية (اختياري)" : "Additional custom headers (optional)"}
+                      </Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        {ar
+                          ? "تُحقن الترويسات المخصصة مع أي وضع مصادقة مثل Bearer token أو API key."
+                          : "Custom headers are injected alongside any primary auth mode (including Bearer token)."}
+                      </p>
+                    </div>
                     <Button
                       type="button"
                       variant="outline"
@@ -1835,7 +2312,74 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                       <span>{ar ? "إضافة ترويسة" : "Add header"}</span>
                     </Button>
                   </div>
-                )}
+                  {form.customHeaders.length > 0 && (
+                    <div className="space-y-2">
+                      {form.customHeaders.map((h, idx) => (
+                        <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_180px_auto]">
+                          <Input
+                            dir="ltr"
+                            className="font-mono"
+                            placeholder="X-Custom-Auth"
+                            value={h.name}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                customHeaders: f.customHeaders.map((item, i) =>
+                                  i === idx ? { ...item, name: e.target.value } : item,
+                                ),
+                              }))
+                            }
+                          />
+                          <Input
+                            type="password"
+                            dir="ltr"
+                            className="font-mono"
+                            placeholder={h.maskedHint || "Header value"}
+                            value={h.value}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                customHeaders: f.customHeaders.map((item, i) =>
+                                  i === idx ? { ...item, value: e.target.value, keepExisting: false } : item,
+                                ),
+                              }))
+                            }
+                          />
+                          <select
+                            value={h.vaultSecretId}
+                            onChange={(e) =>
+                              setForm((f) => ({
+                                ...f,
+                                customHeaders: f.customHeaders.map((item, i) =>
+                                  i === idx ? { ...item, vaultSecretId: e.target.value, keepExisting: false } : item,
+                                ),
+                              }))
+                            }
+                            className="h-10 w-full rounded-md border border-input bg-background px-2 text-xs"
+                          >
+                            <option value="">{ar ? "— من الخزنة —" : "— Vault secret —"}</option>
+                            {vaultSecrets.map((s) => (
+                              <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                          </select>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            onClick={() =>
+                              setForm((f) => ({
+                                ...f,
+                                customHeaders: f.customHeaders.filter((_, i) => i !== idx),
+                              }))
+                            }
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Environment variables */}

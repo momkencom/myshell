@@ -8,7 +8,17 @@ import WebSocket from "ws";
 import { executeLocalOsOperation } from "./runtime.js";
 import { isValidExecuteEnvelope } from "./client.js";
 import { collectHostMetrics } from "./metrics.js";
-import { mergeDevicePolicies } from "@myshell/security";
+import {
+  controlAgentService,
+  getAgentServiceStatus,
+  installAgentService,
+  uninstallAgentService,
+} from "./service.js";
+import {
+  hashAgentTokenForApproval,
+  mergeDevicePolicies,
+  verifyApprovalToken,
+} from "@myshell/security";
 
 interface SavedCredentials {
   serverUrl: string;
@@ -138,7 +148,7 @@ async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePo
   return mergeDevicePolicies(local, cloudPolicy);
 }
 
-const AGENT_VERSION = "0.4.2";
+const AGENT_VERSION = "0.5.1";
 
 function printHelp(): void {
   console.log(`
@@ -147,15 +157,22 @@ Connects client devices to the MyShell platform via an outbound TLS WebSocket tu
 
 Usage:
   node ~/.myshell/agent.mjs --server <URL> --code <PAIRING_CODE> [options]
-  npx tsx apps/agent/src/cli.ts --server <URL> --code <PAIRING_CODE> [options]
+  node ~/.myshell/agent.mjs --install-service [options]
 
 Options:
   -c, --code <CODE>      Pairing code generated from the MyShell dashboard (e.g. MSH-6667-MJ3QZ8Z2BQ)
   -s, --server <URL>     MyShell platform server URL (defaults to MYSHELL_SERVER or http://127.0.0.1:3000)
   -n, --name <NAME>      Custom friendly display name for this device (defaults to system hostname)
+  --install-service      Install and start the connector as a persistent OS background service
+  --uninstall-service    Stop and remove the installed OS background service
+  --service-status       Show background service status (systemd / launchd / Windows Task)
+  --start-service        Start the installed background service
+  --stop-service         Stop the installed background service
+  --restart-service      Restart the installed background service
   --status               Show enrollment credentials, local policy, and config directory
   --replace-token        Securely prompt for a rotated token and save it locally
-  --reset                Remove saved credentials from the agent config directory  -v, --version          Print agent version
+  --reset                Remove saved credentials from the agent config directory
+  -v, --version          Print agent version
   -h, --help             Show this help message
 
 Environment Variables:
@@ -226,12 +243,20 @@ async function main(): Promise<void> {
       await temporaryHandle?.close().catch(() => undefined);
       await fs.unlink(temporaryFile).catch(() => undefined);
     }
-    console.log("[myshell-agent] Updated credential securely in " + credFile + ". Restart the agent service to reconnect.");
+    console.log("[myshell-agent] Updated credential securely in " + credFile + ".");
+    const svc = await getAgentServiceStatus();
+    if (svc.status === "running" || svc.status === "installed") {
+      const restarted = await controlAgentService("restart");
+      console.log(`[myshell-agent] ${restarted.message}`);
+    } else {
+      console.log("[myshell-agent] Start or restart the agent service to reconnect.");
+    }
     return;
   }
 
   if (hasFlag("--status", "--status")) {
     const policy = await ensureLocalPolicyFile(configDir);
+    const svc = await getAgentServiceStatus();
     if (!creds) {
       console.log("[myshell-agent] Status: Unpaired. Run with --code <CODE> to enroll this device.");
     } else {
@@ -242,6 +267,42 @@ async function main(): Promise<void> {
     console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
     console.log(`[myshell-agent] Config dir: ${configDir}`);
     console.log(`[myshell-agent] Local policy: mode=${policy.mode}, shellEnabled=${String(policy.shellEnabled)}`);
+    console.log(`[myshell-agent] Background service (${svc.manager}): ${svc.status} — ${svc.message}`);
+    return;
+  }
+
+  if (hasFlag("--service-status", "--service-status")) {
+    const svc = await getAgentServiceStatus();
+    console.log(`[myshell-agent] Service (${svc.manager}): ${svc.status}`);
+    console.log(`[myshell-agent] ${svc.message}`);
+    return;
+  }
+
+  if (hasFlag("--uninstall-service", "--uninstall-service")) {
+    const svc = await uninstallAgentService();
+    console.log(`[myshell-agent] ${svc.message}`);
+    if (!svc.ok) process.exit(1);
+    return;
+  }
+
+  if (hasFlag("--start-service", "--start-service")) {
+    const svc = await controlAgentService("start");
+    console.log(`[myshell-agent] ${svc.message}`);
+    if (!svc.ok) process.exit(1);
+    return;
+  }
+
+  if (hasFlag("--stop-service", "--stop-service")) {
+    const svc = await controlAgentService("stop");
+    console.log(`[myshell-agent] ${svc.message}`);
+    if (!svc.ok) process.exit(1);
+    return;
+  }
+
+  if (hasFlag("--restart-service", "--restart-service")) {
+    const svc = await controlAgentService("restart");
+    console.log(`[myshell-agent] ${svc.message}`);
+    if (!svc.ok) process.exit(1);
     return;
   }
 
@@ -301,13 +362,26 @@ async function main(): Promise<void> {
 
   if (!creds) {
     console.error("[myshell-agent] Error: No pairing code or existing credentials found.");
-    console.error("Run: node ~/.myshell/agent.mjs --server <URL> --code <MSH-XXXX-YYYY>");
+    console.error("Run: node ~/.myshell/agent.mjs --server <URL> --code <MSH-XXXX-YYYY> [--install-service]");
     console.error("Or run with --help for full options.");
     process.exit(1);
   }
 
   await ensureLocalPolicyFile(configDir);
 
+  if (hasFlag("--install-service", "--install-service")) {
+    const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : path.join(configDir, "agent.mjs");
+    const svc = await installAgentService({
+      nodePath: process.execPath,
+      agentScriptPath: scriptPath,
+      configDir,
+    });
+    console.log(`[myshell-agent] ${svc.message}`);
+    if (!svc.ok) process.exit(1);
+    return;
+  }
+
+  const consumedApprovalNonces = new Set<string>();
   const connect = (credsRef: SavedCredentials) => {
     const wsBase = credsRef.serverUrl.replace(/^http/i, "ws");
     const wsUrl = `${wsBase}/ws/agent`;
@@ -359,9 +433,33 @@ async function main(): Promise<void> {
         console.log(`[myshell-agent] Received task: ${msg.envelope.payload.toolName} (risk: ${msg.envelope.payload.risk})`);
 
         const effectivePolicy = await loadEffectiveLocalPolicy(configDir, msg.envelope.payload.policy);
+        let verifiedApproval = false;
+        if (msg.envelope.payload.approvalToken) {
+          const pluginAction = msg.envelope.payload.toolName.startsWith("plugin.")
+            ? msg.envelope.payload.toolName.slice("plugin.".length)
+            : undefined;
+          const check = verifyApprovalToken(
+            hashAgentTokenForApproval(credsRef.agentToken),
+            msg.envelope.payload.approvalToken,
+            {
+              deviceId: credsRef.deviceId,
+              toolName: msg.envelope.payload.toolName,
+              ...(msg.envelope.payload.pluginPayload?.pluginId !== undefined
+                ? { pluginId: msg.envelope.payload.pluginPayload.pluginId }
+                : {}),
+              ...(pluginAction !== undefined ? { pluginAction } : {}),
+              ...(msg.envelope.payload.pluginPayload?.toolName !== undefined
+                ? { pluginToolName: msg.envelope.payload.pluginPayload.toolName }
+                : {}),
+            },
+            consumedApprovalNonces,
+          );
+          verifiedApproval = check.valid;
+        }
         const result = await executeLocalOsOperation({
           ...msg.envelope.payload,
           policy: effectivePolicy,
+          approvalGranted: verifiedApproval,
         });
 
         console.log(`[myshell-agent] Task completed: allowed=${result.allowed}, reason=${result.reason}`);

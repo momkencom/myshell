@@ -4,6 +4,7 @@ import type { DeviceRecord, Platform } from "@myshell/contracts";
 import { Activity, Laptop, Server, ShieldAlert, ShieldCheck, Wifi } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
+import { AgentReleaseBanner } from "./agent-release-banner";
 import { DevicesSection } from "./devices-section";
 
 interface DevicesOverviewSectionProps {
@@ -61,6 +62,8 @@ export function DevicesOverviewSection({
 
   return (
     <div className="space-y-6">
+      <AgentReleaseBanner onlineDevices={online} />
+
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {metrics.map((metric) => {
           const Icon = metric.icon;

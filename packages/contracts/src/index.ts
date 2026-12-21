@@ -603,9 +603,17 @@ export interface DevicePluginRecipe {
   docsUrl?: string;
   warningEn?: string;
   warningAr?: string;
+  presetTools?: DevicePluginPresetTool[];
   enabled?: boolean;
   isBuiltin?: boolean;
   updatedAt?: string;
+}
+
+export interface DevicePluginPresetTool {
+  toolName: string;
+  description: string;
+  risk: OperationRisk;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface DevicePluginPrerequisiteCheckItem {
@@ -618,6 +626,44 @@ export interface DevicePluginPrerequisiteReport {
   checkedAt: string;
   allFound: boolean;
   items: DevicePluginPrerequisiteCheckItem[];
+}
+
+export type DiscoveredLocalServiceSource = "mcp-config" | "loopback-port" | "runtime";
+
+export interface DiscoveredLocalService {
+  id: string;
+  name: string;
+  slug: string;
+  source: DiscoveredLocalServiceSource;
+  sourceLabel: string;
+  sourcePath?: string;
+  transport: DevicePluginTransport;
+  command?: string;
+  args: string[];
+  httpHost?: string;
+  httpPort?: number;
+  healthPath?: string;
+  mcpEndpointPath?: string;
+  detectedAuthMode: DevicePluginAuthMode;
+  suggestedEnvKeys: string[];
+  headerNames: string[];
+  matchedRecipeId?: string;
+  alreadyConfigured?: boolean;
+  statusHint?: "running" | "configured";
+  summary?: string;
+}
+
+export interface DeviceLocalDiscoveryReport {
+  scannedAt: string;
+  discovered: DiscoveredLocalService[];
+  runtimes: DevicePluginPrerequisiteCheckItem[];
+  configSourcesChecked: Array<{
+    label: string;
+    path: string;
+    exists: boolean;
+    serverCount: number;
+  }>;
+  warnings: string[];
 }
 
 export interface DevicePluginRuntimePayload {
@@ -650,3 +696,29 @@ export interface DevicePluginRuntimePayload {
   httpPath?: string;
   httpBody?: unknown;
 }
+
+export interface AgentReleaseFallbackTier {
+  id: "npm" | "github-release" | "server";
+  label: string;
+  configured: boolean;
+  target: string;
+  probeStatus: "ready" | "reachable" | "not-found" | "not-configured" | "error";
+  httpStatus?: number;
+  notes: string;
+}
+
+export interface AgentDistributionStatus {
+  version: string;
+  sha256: string;
+  sizeBytes: number;
+  generatedAt: string;
+  installerSha256: {
+    unix: string;
+    powershell: string;
+  };
+  fallbackChain: AgentReleaseFallbackTier[];
+  activeGithubRepo: string;
+  activeNpmPackage: string;
+  releaseTag: string;
+}
+

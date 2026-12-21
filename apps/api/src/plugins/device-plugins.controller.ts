@@ -19,6 +19,7 @@ import {
   createDevicePlugin,
   deleteDevicePlugin,
   type DevicePluginLifecycleAction,
+  discoverLocalDeviceServices,
   getDevicePlugin,
   invokeDevicePluginTool,
   listDevicePluginsForDevice,
@@ -27,7 +28,7 @@ import {
   updateDevicePluginToolSettings,
   type UpsertDevicePluginInput,
 } from "./device-plugins.service.js";
-import { listEffectivePluginRecipes } from "./plugin-recipes.js";
+import { getDevicePluginRecipe, listEffectivePluginRecipes } from "./plugin-recipes.js";
 
 const VALID_ACTIONS = new Set<DevicePluginLifecycleAction>([
   "install",
@@ -91,11 +92,89 @@ export class DevicePluginsController {
     const device = await this.store.getDevice(uid, deviceId);
     if (!device) throw new NotFoundException({ error: "device-not-found" });
     try {
-      const plugin = await createDevicePlugin(uid, deviceId, body);
+      const plugin = await createDevicePlugin(uid, deviceId, body, device.name || device.id);
       return { plugin };
     } catch (err) {
       mapPluginError(err);
     }
+  }
+
+  @Post("devices/:deviceId/plugins/discover")
+  async discoverLocal(@CurrentUid() uid: string, @Param("deviceId") deviceId: string) {
+    const result = await discoverLocalDeviceServices(this.store, uid, deviceId);
+    if (!result.allowed && result.reason === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found" });
+    }
+    return result;
+  }
+
+  @Post("devices/:deviceId/plugins/install-recipe")
+  async installFromRecipe(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body()
+    body: {
+      recipeId?: string;
+      slug?: string;
+      name?: string;
+      autoInstall?: boolean;
+      auth?: UpsertDevicePluginInput["auth"];
+    },
+  ) {
+    const device = await this.store.getDevice(uid, deviceId);
+    if (!device) throw new NotFoundException({ error: "device-not-found" });
+    const recipeId = body?.recipeId?.trim();
+    if (!recipeId) throw new BadRequestException({ error: "recipe-id-required" });
+
+    const existingList = await listDevicePluginsForDevice(uid, deviceId);
+    let plugin = existingList.find(
+      (item) => item.recipeId === recipeId || (body?.slug && item.slug === body.slug.trim()),
+    );
+    let createdNew = false;
+
+    if (!plugin) {
+      const recipe = getDevicePluginRecipe(recipeId);
+      if (!recipe) throw new NotFoundException({ error: "plugin-recipe-not-found" });
+      try {
+        plugin = await createDevicePlugin(
+          uid,
+          deviceId,
+          {
+            recipeId: recipe.id,
+            name: body?.name?.trim() || recipe.name,
+            sourceType: recipe.sourceType,
+            transport: recipe.transport,
+            ...(body?.slug ? { slug: body.slug.trim() } : {}),
+            ...(body?.auth ? { auth: body.auth } : {}),
+            exposeViaMcp: true,
+          },
+          device.name || device.id,
+        );
+        createdNew = true;
+      } catch (err) {
+        mapPluginError(err);
+      }
+    }
+
+    if (body?.autoInstall === false) {
+      return { plugin, createdNew, allowed: true, reason: "created" };
+    }
+
+    const installResult = await runDevicePluginAction(this.store, uid, deviceId, plugin.id, "install", {
+      actor: "workspace-owner",
+      source: "console",
+    });
+    return {
+      ...installResult,
+      install: {
+        status: installResult.plugin?.status,
+        approvalRequired: installResult.approvalRequired,
+        approvalRequestId: installResult.approvalRequestId,
+        reason: installResult.reason,
+      },
+      plugin: installResult.plugin ?? plugin,
+      createdNew,
+    };
   }
 
   @Patch("devices/:deviceId/plugins/:pluginId")

@@ -131,9 +131,9 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3000";
 
   const getCommands = (code: string) => ({
-    curl: `curl -fsSL ${origin}/install.sh | bash -s -- --code ${code}`,
-    npx: `mkdir -p ~/.myshell && curl -fsSL ${origin}/agent.mjs -o ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --server ${origin} --code ${code}`,
-    ps: `irm ${origin}/install.ps1 | iex; & "$env:USERPROFILE\\.myshell\\myshell-agent.cmd" -Code ${code}`,
+    curl: `curl -fsSL ${origin}/install.sh | bash -s -- --code ${code} --service`,
+    npx: `mkdir -p ~/.myshell && curl -fsSL ${origin}/agent.mjs -o ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --server ${origin} --code ${code} --install-service`,
+    ps: `irm ${origin}/install.ps1 | iex; & "$env:USERPROFILE\\.myshell\\myshell-agent.cmd" -Code ${code} -InstallService`,
     docker: `docker run -d --restart=unless-stopped --name myshell-agent node:20-alpine sh -c "apk add --no-cache curl && curl -fsSL ${origin}/agent.mjs -o /agent.mjs && node /agent.mjs --server ${origin} --code ${code}"`,
   });
 

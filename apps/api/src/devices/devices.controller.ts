@@ -20,6 +20,11 @@ import type { Request } from "express";
 import { resolveLocalSession } from "../auth/local-auth.js";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import {
+  getAgentDistributionStatus,
+  resolvePublicOrigin,
+  verifyAgentDistributionSources,
+} from "../agent-bundle.js";
 
 const enrollmentAttempts = new Map<string, { count: number; resetAt: number }>();
 const ENROLLMENT_WINDOW_MS = 15 * 60 * 1000;
@@ -198,5 +203,43 @@ export class DevicesController {
       throw new NotFoundException({ error: "device-not-found-or-revoked" });
     }
     return { ok: true, lastHeartbeatAt: device.lastHeartbeatAt };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Get("agents/distribution")
+  async getAgentDistribution(
+    @Req() req: Request,
+    @Query("npmPackage") npmPackage?: string,
+    @Query("githubRepo") githubRepo?: string,
+    @Query("releaseTag") releaseTag?: string,
+  ) {
+    const serverUrl = resolvePublicOrigin(req.headers);
+    const overrides = {
+      ...(npmPackage ? { npmPackage } : {}),
+      ...(githubRepo ? { githubRepo } : {}),
+      ...(releaseTag ? { releaseTag } : {}),
+    };
+    return await getAgentDistributionStatus(
+      serverUrl,
+      Object.keys(overrides).length ? overrides : undefined,
+    );
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("agents/distribution/verify")
+  async verifyAgentDistribution(
+    @Req() req: Request,
+    @Body() body?: { npmPackage?: string; githubRepo?: string; releaseTag?: string },
+  ) {
+    const serverUrl = resolvePublicOrigin(req.headers);
+    const overrides = {
+      ...(body?.npmPackage ? { npmPackage: body.npmPackage } : {}),
+      ...(body?.githubRepo ? { githubRepo: body.githubRepo } : {}),
+      ...(body?.releaseTag ? { releaseTag: body.releaseTag } : {}),
+    };
+    return await verifyAgentDistributionSources(
+      serverUrl,
+      Object.keys(overrides).length ? overrides : undefined,
+    );
   }
 }

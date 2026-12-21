@@ -8,6 +8,7 @@ import type {
   DevicePluginRuntimePayload,
 } from "@myshell/contracts";
 import { redactSensitiveOutput } from "@myshell/security";
+import { discoverLocalServicesAndMcp } from "./local-discovery.js";
 
 interface SupervisedPlugin {
   pluginId: string;
@@ -352,6 +353,11 @@ export async function executeDevicePluginOperation(
             ? [path.basename(payload.command)]
             : [];
       const report = checkBinaryPrerequisites(candidates);
+      return wrapOutput(JSON.stringify(report));
+    }
+
+    if (toolName === "plugin.discover-local") {
+      const report = await discoverLocalServicesAndMcp();
       return wrapOutput(JSON.stringify(report));
     }
 

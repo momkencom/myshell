@@ -36,6 +36,7 @@ const SUPPORTED_PLUGIN_TOOLS = new Set([
   "plugin.restart",
   "plugin.health",
   "plugin.check-prereqs",
+  "plugin.discover-local",
   "plugin.discover",
   "plugin.invoke",
   "plugin.logs",

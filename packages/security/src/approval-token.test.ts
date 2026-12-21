@@ -113,7 +113,10 @@ describe("short-lived signed approval tokens", () => {
     expect(verifyApprovalToken(otherKey, token, expected).reason).toBe(
       "approval-token-invalid-signature",
     );
-    const tampered = `${token.slice(0, -1)}${token.endsWith("a") ? "b" : "a"}`;
+    const [payloadSeg, sigSeg = ""] = token.split(".");
+    const flipIdx = Math.floor(sigSeg.length / 2);
+    const flippedChar = sigSeg[flipIdx] === "a" ? "b" : "a";
+    const tampered = `${payloadSeg}.${sigSeg.slice(0, flipIdx)}${flippedChar}${sigSeg.slice(flipIdx + 1)}`;
     expect(verifyApprovalToken(tokenHash, tampered, expected).reason).toBe(
       "approval-token-invalid-signature",
     );

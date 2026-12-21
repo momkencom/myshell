@@ -20,7 +20,7 @@ import {
 } from "./plugin-recipes.js";
 
 describe("device plugin recipes", () => {
-  it("exposes HexStrike-AI recipe with dual-http-mcp transport on port 8888", () => {
+  it("exposes HexStrike-AI recipe with dual-http-mcp transport on port 8888 and preset tools", () => {
     const recipes = listDevicePluginRecipes();
     expect(recipes.length).toBeGreaterThanOrEqual(4);
 
@@ -34,6 +34,13 @@ describe("device plugin recipes", () => {
     expect(hexstrike?.installSteps.length).toBe(2);
     expect(hexstrike?.installSteps[0]?.command).toBe("python3");
     expect(hexstrike?.mcpArgs).toContain("http://127.0.0.1:8888");
+    expect(hexstrike?.presetTools?.length).toBe(8);
+
+    const health = hexstrike?.presetTools?.find((t) => t.toolName === "server_health");
+    const nmap = hexstrike?.presetTools?.find((t) => t.toolName === "nmap_scan");
+    expect(health?.risk).toBe("read");
+    expect(nmap?.risk).toBe("privileged");
+    expect(nmap?.inputSchema).toBeDefined();
   });
 
   it("returns defensive copies from listDevicePluginRecipes", () => {

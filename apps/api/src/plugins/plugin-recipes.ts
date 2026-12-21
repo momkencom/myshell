@@ -52,6 +52,106 @@ export const DEVICE_PLUGIN_RECIPES: readonly DevicePluginRecipe[] = [
       "Intended strictly for authorized security research, CTFs, and penetration testing labs. Local device approvals remain enforced for installs and mutating actions.",
     warningAr:
       "مخصص حصرياً للأبحاث الأمنية المصرح بها وتحديات CTF واختبارات الاختراق. تبقى موافقات الجهاز المحلية إلزامية للتثبيت والعمليات الحساسة.",
+    presetTools: [
+      {
+        toolName: "server_health",
+        description: "Check HexStrike-AI Flask backend health and loaded security utility availability.",
+        risk: "read",
+        inputSchema: { type: "object", properties: {} },
+      },
+      {
+        toolName: "nmap_scan",
+        description: "Run an authorized Nmap port and service discovery scan against an in-scope target.",
+        risk: "privileged",
+        inputSchema: {
+          type: "object",
+          properties: {
+            target: { type: "string", description: "Authorized IP, CIDR, or hostname" },
+            scan_type: { type: "string", description: "Scan profile (e.g. -sV, -sC, -F)" },
+            ports: { type: "string", description: "Optional port list or range" },
+          },
+          required: ["target"],
+        },
+      },
+      {
+        toolName: "nuclei_scan",
+        description: "Run Nuclei template checks against an authorized HTTP target.",
+        risk: "privileged",
+        inputSchema: {
+          type: "object",
+          properties: {
+            target: { type: "string", description: "Target URL" },
+            severity: { type: "string", description: "Comma-separated severities (e.g. medium,high,critical)" },
+            tags: { type: "string", description: "Optional template tags" },
+          },
+          required: ["target"],
+        },
+      },
+      {
+        toolName: "ffuf_scan",
+        description: "Fuzz web paths or parameters on an authorized target using ffuf.",
+        risk: "privileged",
+        inputSchema: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "URL containing FUZZ keyword" },
+            wordlist: { type: "string", description: "Optional wordlist path on device" },
+          },
+          required: ["url"],
+        },
+      },
+      {
+        toolName: "gobuster_scan",
+        description: "Enumerate directories, DNS subdomains, or vhosts using gobuster.",
+        risk: "privileged",
+        inputSchema: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "Target URL" },
+            mode: { type: "string", enum: ["dir", "dns", "vhost"] },
+            wordlist: { type: "string", description: "Optional wordlist path on device" },
+          },
+          required: ["url"],
+        },
+      },
+      {
+        toolName: "sqlmap_scan",
+        description: "Assess an authorized endpoint for SQL injection vulnerabilities with sqlmap.",
+        risk: "privileged",
+        inputSchema: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "Target URL with parameter" },
+            data: { type: "string", description: "Optional POST body" },
+          },
+          required: ["url"],
+        },
+      },
+      {
+        toolName: "subfinder_enum",
+        description: "Passive subdomain discovery for an authorized domain.",
+        risk: "read",
+        inputSchema: {
+          type: "object",
+          properties: {
+            domain: { type: "string", description: "Authorized root domain" },
+          },
+          required: ["domain"],
+        },
+      },
+      {
+        toolName: "whatweb_fingerprint",
+        description: "Identify web server technologies and frameworks for an authorized URL.",
+        risk: "read",
+        inputSchema: {
+          type: "object",
+          properties: {
+            target: { type: "string", description: "Target URL or host" },
+          },
+          required: ["target"],
+        },
+      },
+    ],
   },
   {
     id: "local-mcp-stdio",
@@ -361,6 +461,7 @@ function mapRecipeRow(row: typeof devicePluginRecipes.$inferSelect, isBuiltin: b
   const transport = isValidPluginTransport(row.transport) ? row.transport : "stdio-mcp";
   const defaultRisk = isValidOperationRisk(row.defaultRisk) ? row.defaultRisk : "write";
   const defaultAuthMode = isValidPluginAuthMode(row.defaultAuthMode) ? row.defaultAuthMode : "none";
+  const builtinRef = isBuiltin ? getDevicePluginRecipe(row.id) : undefined;
   return {
     id: row.id,
     name: row.name,
@@ -388,6 +489,7 @@ function mapRecipeRow(row: typeof devicePluginRecipes.$inferSelect, isBuiltin: b
     ...(row.docsUrl ? { docsUrl: row.docsUrl } : {}),
     ...(row.warningEn ? { warningEn: row.warningEn } : {}),
     ...(row.warningAr ? { warningAr: row.warningAr } : {}),
+    ...(builtinRef?.presetTools ? { presetTools: builtinRef.presetTools.map((t) => ({ ...t })) } : {}),
     enabled: Boolean(row.enabled),
     isBuiltin,
     updatedAt: row.updatedAt,
@@ -402,6 +504,7 @@ function cloneBuiltinRecipe(recipe: DevicePluginRecipe): DevicePluginRecipe {
     args: [...recipe.args],
     mcpArgs: [...recipe.mcpArgs],
     suggestedEnvKeys: [...recipe.suggestedEnvKeys],
+    ...(recipe.presetTools ? { presetTools: recipe.presetTools.map((t) => ({ ...t })) } : {}),
     enabled: true,
     isBuiltin: true,
   };

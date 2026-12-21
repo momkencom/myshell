@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type {
+  DeviceLocalDiscoveryReport,
   DevicePluginAuthMode,
   DevicePluginAuthPublic,
   DevicePluginEnvPublic,
@@ -225,8 +226,10 @@ function toPublicAuth(
     if (authConfig.basicPasswordVaultSecretId) {
       publicAuth.basicPasswordVaultSecretId = authConfig.basicPasswordVaultSecretId;
     }
-  } else if (mode === "custom-headers") {
-    publicAuth.customHeaders = (authConfig.customHeaders ?? []).map((h) => {
+  }
+
+  if (authConfig.customHeaders && authConfig.customHeaders.length > 0) {
+    publicAuth.customHeaders = authConfig.customHeaders.map((h) => {
       const secretPayload = authSecrets.customHeaders?.[h.name];
       const hasValue = Boolean(secretPayload || h.vaultSecretId);
       const maskedHint = h.maskedHint ?? secretPayload?.maskedHint;
@@ -316,6 +319,60 @@ function mapPluginRow(
   };
 }
 
+function buildCustomHeadersStorage(
+  customHeadersInput: PluginAuthInput["customHeaders"] | undefined,
+  existingConfig: StoredAuthConfig,
+  existingSecrets: StoredAuthSecrets,
+): {
+  headers: Array<{ name: string; maskedHint?: string; vaultSecretId?: string }>;
+  secrets: Record<string, EncryptedSecretPayload>;
+} {
+  if (customHeadersInput === undefined) {
+    return {
+      headers: existingConfig.customHeaders ?? [],
+      secrets: existingSecrets.customHeaders ?? {},
+    };
+  }
+  const existingHeadersMap = new Map(
+    (existingConfig.customHeaders ?? []).map((item) => [item.name, item]),
+  );
+  const existingCustomSecrets = existingSecrets.customHeaders ?? {};
+  const nextHeaders: Array<{ name: string; maskedHint?: string; vaultSecretId?: string }> = [];
+  const nextCustomSecrets: Record<string, EncryptedSecretPayload> = {};
+
+  for (const h of customHeadersInput.slice(0, 16)) {
+    const rawName = h.name?.trim() ?? "";
+    if (!rawName) continue;
+    const name = validateHeaderName(rawName);
+    if (h.vaultSecretId && h.vaultSecretId.trim()) {
+      nextHeaders.push({
+        name,
+        vaultSecretId: h.vaultSecretId.trim(),
+        maskedHint: "Vault secret",
+      });
+    } else if (h.value !== undefined && h.value.length > 0) {
+      if (/[\r\n\0]/.test(h.value)) throw new Error("invalid-header-value");
+      const enc = encryptSecretValue(h.value);
+      nextCustomSecrets[name] = enc;
+      nextHeaders.push({ name, maskedHint: enc.maskedHint });
+    } else if (h.keepExisting) {
+      const prevMeta = existingHeadersMap.get(name);
+      const prevSec = existingCustomSecrets[name];
+      if (prevSec) {
+        nextCustomSecrets[name] = prevSec;
+        nextHeaders.push({ name, maskedHint: prevSec.maskedHint });
+      } else if (prevMeta?.vaultSecretId) {
+        nextHeaders.push({
+          name,
+          vaultSecretId: prevMeta.vaultSecretId,
+          maskedHint: prevMeta.maskedHint ?? "Vault secret",
+        });
+      }
+    }
+  }
+  return { headers: nextHeaders, secrets: nextCustomSecrets };
+}
+
 function buildAuthStorage(
   input: PluginAuthInput | undefined,
   existingConfig: StoredAuthConfig,
@@ -326,8 +383,26 @@ function buildAuthStorage(
     throw new Error("invalid-plugin-auth-mode");
   }
 
+  const customHeaders = buildCustomHeadersStorage(
+    input?.customHeaders,
+    existingConfig,
+    existingSecrets,
+  );
+  const attachCustomHeaders = (
+    config: StoredAuthConfig,
+    secrets: StoredAuthSecrets,
+  ): { mode: DevicePluginAuthMode; config: StoredAuthConfig; secrets: StoredAuthSecrets } => {
+    if (customHeaders.headers.length > 0) {
+      config.customHeaders = customHeaders.headers;
+    }
+    if (Object.keys(customHeaders.secrets).length > 0) {
+      secrets.customHeaders = customHeaders.secrets;
+    }
+    return { mode, config, secrets };
+  };
+
   if (mode === "none") {
-    return { mode, config: { mode }, secrets: {} };
+    return attachCustomHeaders({ mode }, {});
   }
 
   if (mode === "bearer") {
@@ -349,7 +424,7 @@ function buildAuthStorage(
       }
       if (existingConfig.tokenMasked) config.tokenMasked = existingConfig.tokenMasked;
     }
-    return { mode, config, secrets };
+    return attachCustomHeaders(config, secrets);
   }
 
   if (mode === "api-key") {
@@ -377,7 +452,7 @@ function buildAuthStorage(
       }
       if (existingConfig.apiKeyMasked) config.apiKeyMasked = existingConfig.apiKeyMasked;
     }
-    return { mode, config, secrets };
+    return attachCustomHeaders(config, secrets);
   }
 
   if (mode === "basic") {
@@ -402,52 +477,11 @@ function buildAuthStorage(
         config.basicPasswordMasked = existingConfig.basicPasswordMasked;
       }
     }
-    return { mode, config, secrets };
+    return attachCustomHeaders(config, secrets);
   }
 
   // custom-headers
-  const customHeadersInput = input?.customHeaders ?? [];
-  const existingHeadersMap = new Map(
-    (existingConfig.customHeaders ?? []).map((item) => [item.name, item]),
-  );
-  const existingCustomSecrets = existingSecrets.customHeaders ?? {};
-  const nextHeaders: Array<{ name: string; maskedHint?: string; vaultSecretId?: string }> = [];
-  const nextCustomSecrets: Record<string, EncryptedSecretPayload> = {};
-
-  for (const h of customHeadersInput.slice(0, 16)) {
-    const name = validateHeaderName(h.name);
-    if (h.vaultSecretId && h.vaultSecretId.trim()) {
-      nextHeaders.push({
-        name,
-        vaultSecretId: h.vaultSecretId.trim(),
-        maskedHint: "Vault secret",
-      });
-    } else if (h.value !== undefined && h.value.length > 0) {
-      if (/[\r\n\0]/.test(h.value)) throw new Error("invalid-header-value");
-      const enc = encryptSecretValue(h.value);
-      nextCustomSecrets[name] = enc;
-      nextHeaders.push({ name, maskedHint: enc.maskedHint });
-    } else if (h.keepExisting) {
-      const prevMeta = existingHeadersMap.get(name);
-      const prevSec = existingCustomSecrets[name];
-      if (prevSec) {
-        nextCustomSecrets[name] = prevSec;
-        nextHeaders.push({ name, maskedHint: prevSec.maskedHint });
-      } else if (prevMeta?.vaultSecretId) {
-        nextHeaders.push({
-          name,
-          vaultSecretId: prevMeta.vaultSecretId,
-          maskedHint: prevMeta.maskedHint ?? "Vault secret",
-        });
-      }
-    }
-  }
-
-  return {
-    mode,
-    config: { mode, customHeaders: nextHeaders },
-    secrets: { customHeaders: nextCustomSecrets },
-  };
+  return attachCustomHeaders({ mode }, {});
 }
 
 function buildEnvStorage(
@@ -621,6 +655,7 @@ export async function createDevicePlugin(
   userUid: string,
   deviceId: string,
   rawInput: UpsertDevicePluginInput,
+  deviceLabelForNamespace?: string,
 ): Promise<DevicePluginRecord> {
   const recipe = rawInput.recipeId ? getDevicePluginRecipe(rawInput.recipeId) : undefined;
   const name = rawInput.name?.trim().slice(0, 80);
@@ -723,6 +758,31 @@ export async function createDevicePlugin(
       throw new Error("plugin-slug-already-exists");
     }
     throw err;
+  }
+
+  // Auto-seed preset tool definitions from recipe with collision-safe MCP namespacing
+  if (recipe?.presetTools && recipe.presetTools.length > 0) {
+    const deviceSegment = deviceLabelForNamespace || deviceId;
+    for (const preset of recipe.presetTools) {
+      const tName = preset.toolName.trim().slice(0, 120);
+      if (!tName) continue;
+      const namespaced = buildPluginToolNamespace(deviceSegment, slug, tName);
+      db.insert(devicePluginTools)
+        .values({
+          id: `ptool_${crypto.randomUUID()}`,
+          pluginId: id,
+          userUid,
+          deviceId,
+          toolName: tName,
+          namespacedName: namespaced,
+          description: (preset.description ?? "").slice(0, 500),
+          inputSchemaJson: preset.inputSchema ? JSON.stringify(preset.inputSchema) : null,
+          risk: isValidOperationRisk(preset.risk) ? preset.risk : defaultRisk,
+          enabled: true,
+          lastDiscoveredAt: now,
+        })
+        .run();
+    }
   }
 
   const created = await getDevicePlugin(userUid, deviceId, id);
@@ -950,14 +1010,21 @@ async function resolvePluginCredentials(
     if (username || password) {
       headers["Authorization"] = `Basic ${Buffer.from(`${username}:${password}`, "utf8").toString("base64")}`;
     }
-  } else if (row.authMode === "custom-headers") {
-    for (const h of authConfig.customHeaders ?? []) {
-      const value =
-        (await resolveVaultSecret(store, userUid, h.vaultSecretId)) ??
-        (authSecrets.customHeaders?.[h.name]
-          ? decryptSecretValue(authSecrets.customHeaders[h.name]!)
-          : undefined);
-      if (value !== undefined) headers[h.name] = value;
+  }
+
+  // Always inject configured custom headers alongside any auth mode (e.g. Bearer + X-Tenant-Id).
+  const reservedLowerHeaders = new Set(Object.keys(headers).map((k) => k.toLowerCase()));
+  for (const h of authConfig.customHeaders ?? []) {
+    const safeName = validateHeaderName(h.name);
+    if (reservedLowerHeaders.has(safeName.toLowerCase())) continue;
+    const value =
+      (await resolveVaultSecret(store, userUid, h.vaultSecretId)) ??
+      (authSecrets.customHeaders?.[h.name]
+        ? decryptSecretValue(authSecrets.customHeaders[h.name]!)
+        : undefined);
+    if (value !== undefined && !/[\r\n\0]/.test(value)) {
+      headers[safeName] = value;
+      reservedLowerHeaders.add(safeName.toLowerCase());
     }
   }
 
@@ -1417,5 +1484,83 @@ export async function invokeDevicePluginTool(
     reason: dispatchRes.reason,
     ...(redacted?.text !== undefined ? { output: redacted.text } : {}),
     redactedCount: dispatchRes.redactedCount + (redacted?.redactedCount ?? 0),
+  };
+}
+
+export async function discoverLocalDeviceServices(
+  store: MyShellStore,
+  userUid: string,
+  deviceId: string,
+): Promise<{
+  allowed: boolean;
+  reason: string;
+  report?: DeviceLocalDiscoveryReport;
+}> {
+  const device = await store.getDevice(userUid, deviceId);
+  if (!device) {
+    return { allowed: false, reason: "device-not-found" };
+  }
+  if (device.status !== "online" || !store.hasLiveAgent(device.id)) {
+    return {
+      allowed: false,
+      reason:
+        device.status === "revoked"
+          ? "device-revoked"
+          : device.status !== "online"
+            ? "device-offline"
+            : "live-tunnel-required",
+    };
+  }
+
+  const dispatchRes = await store.dispatchPluginCommand(userUid, {
+    deviceId: device.id,
+    toolName: "plugin.discover-local",
+    risk: "read",
+    actor: "workspace-owner",
+    source: "console",
+    pluginPayload: {
+      pluginId: "__discover__",
+      slug: "local-discovery",
+      sourceType: "local",
+      transport: "stdio-mcp",
+      authMode: "none",
+    },
+  });
+
+  if (!dispatchRes.allowed) {
+    return { allowed: false, reason: dispatchRes.reason };
+  }
+
+  const parsed = dispatchRes.output
+    ? safeParseJson<DeviceLocalDiscoveryReport | null>(dispatchRes.output, null)
+    : null;
+  if (!parsed || !Array.isArray(parsed.discovered)) {
+    return { allowed: false, reason: "invalid-discovery-report" };
+  }
+
+  const existing = await listDevicePluginsForDevice(userUid, deviceId);
+  const annotated = parsed.discovered.map((item) => {
+    const matched = existing.some((p) => {
+      if (p.slug === item.slug) return true;
+      if (item.matchedRecipeId && p.recipeId === item.matchedRecipeId) return true;
+      if (item.httpPort && p.httpPort === item.httpPort) return true;
+      if (item.command && p.command === item.command && p.args.join(" ") === item.args.join(" ")) {
+        return true;
+      }
+      return false;
+    });
+    return {
+      ...item,
+      alreadyConfigured: matched,
+    };
+  });
+
+  return {
+    allowed: true,
+    reason: "discovered",
+    report: {
+      ...parsed,
+      discovered: annotated,
+    },
   };
 }

@@ -123,12 +123,39 @@ export function DeviceManagementActions({ device, onUpdated }: DeviceManagementA
           <div className="space-y-2 rounded-lg border border-dashed p-3">
             <p className="text-xs font-medium">
               {ar
-                ? "على الجهاز نفسه، شغّل الأمر التالي، ثم الصق الرمز عند الطلب. بعد الحفظ أعد تشغيل خدمة الوكيل."
-                : "On the device itself, run this command and paste the credential when prompted. Restart the agent service after it is saved."}
+                ? "على الجهاز نفسه، حدّث الحزمة وشغّل الأمر التالي ثم الصق الرمز عند الطلب (تُعاد تشغيل الخدمة تلقائياً إذا كانت مثبتة):"
+                : "On the device itself, run this command and paste the credential when prompted (auto-restarts the service if installed):"}
             </p>
-            <code dir="ltr" className="block break-all rounded bg-muted p-2 text-xs">
-              npx @myshell/agent --replace-token
-            </code>
+            <div className="flex items-start gap-2">
+              <code dir="ltr" className="block flex-1 break-all rounded bg-muted p-2 text-xs font-mono">
+                {typeof window !== "undefined"
+                  ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
+                  : "node ~/.myshell/agent.mjs --replace-token"}
+              </code>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={async () => {
+                  const cmd =
+                    typeof window !== "undefined"
+                      ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
+                      : "node ~/.myshell/agent.mjs --replace-token";
+                  try {
+                    await navigator.clipboard.writeText(cmd);
+                    toast.success(ar ? "تم نسخ الأمر" : "Command copied");
+                  } catch {
+                    toast.error(ar ? "تعذر نسخ الأمر" : "Copy failed");
+                  }
+                }}
+              >
+                <Copy className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground" dir="ltr">
+              Windows (PowerShell): <code>node &quot;$env:USERPROFILE\.myshell\agent.mjs&quot; --replace-token</code>
+            </p>
             <p className="text-xs text-muted-foreground">
               {ar
                 ? "يُحدّث الأمر ملف الاعتماد المحلي بصلاحيات 0600 دون تمرير الرمز في سجل الأوامر أو وسائط العملية."

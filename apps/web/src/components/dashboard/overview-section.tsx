@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
+import { AgentReleaseBanner } from "./agent-release-banner";
 import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
 
@@ -84,6 +85,8 @@ export function OverviewSection({
         totalServices={overview.totalServices ?? 0}
         onOpenPairing={onOpenPairing}
       />
+
+      <AgentReleaseBanner onlineDevices={overview.onlineDevices} />
 
       {overview.pendingApprovals > 0 && (
         <div className="flex flex-col gap-3 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">

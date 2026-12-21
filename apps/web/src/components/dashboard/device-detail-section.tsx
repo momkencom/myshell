@@ -616,6 +616,16 @@ export function DeviceDetailSection({
                   {copiedAgentToken ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الاعتماد" : "Copy credential")}
                 </Button>
               </div>
+              <div className="rounded-md border border-dashed bg-muted/40 p-2.5 space-y-1">
+                <p className="text-xs font-medium text-foreground">
+                  {ar ? "أمر تحديث الاعتماد على الجهاز:" : "Run on the device:"}
+                </p>
+                <code dir="ltr" className="block break-all text-xs font-mono text-muted-foreground">
+                  {typeof window !== "undefined"
+                    ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
+                    : "node ~/.myshell/agent.mjs --replace-token"}
+                </code>
+              </div>
               <p className="text-xs text-muted-foreground">
                 {ar
                   ? "مهم: لا تغلق هذه النافذة قبل نقل الاعتماد. لا تشارك الاعتماد أو تضعه في سجل الأوامر."
