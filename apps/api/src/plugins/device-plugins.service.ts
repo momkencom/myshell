@@ -1378,7 +1378,10 @@ export async function invokeDevicePluginTool(
       ),
     )
     .get();
-  if (toolRow && !toolRow.enabled) {
+  if (!toolRow) {
+    return { allowed: false, reason: "plugin-tool-not-found", redactedCount: 0 };
+  }
+  if (!toolRow.enabled) {
     return { allowed: false, reason: "plugin-tool-disabled", redactedCount: 0 };
   }
   const device = await store.getDevice(userUid, deviceId);
