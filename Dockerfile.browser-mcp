@@ -1,0 +1,16 @@
+FROM mcr.microsoft.com/playwright:v1.56.1-noble
+
+ENV NODE_ENV=production
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+WORKDIR /opt/playwright-mcp
+
+# Pin the MCP server package at build time rather than downloading it at container startup.
+ARG PLAYWRIGHT_MCP_VERSION=latest
+RUN npm install --global "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
+    && npm cache clean --force
+
+EXPOSE 8931
+
+# This service is intended for private Docker-network access only.
+CMD ["mcp-server", "--browser", "chromium", "--host", "0.0.0.0", "--port", "8931"]
