@@ -512,6 +512,8 @@ export class AdminPlatformController {
       code === "invalid-tool-path" ||
       code === "invalid-icon-url" ||
       code === "too-many-tools" ||
+      code === "mcp-auth-token-too-long" ||
+      code === "mcp-static-token-not-supported-for-auth-type" ||
       code === "oauth-not-configured-before-publish"
     ) {
       throw new BadRequestException({ error: code });
