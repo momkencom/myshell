@@ -2679,7 +2679,7 @@ export class MyShellStore {
       }
 
       // Per-account MCP permissions & approval gates
-      if (source === "mcp") {
+      if (source === "mcp" || Boolean(built.mcpToolName)) {
         if (!appAccount.mcpEnabled) {
           await this.repo.appendAppExecutionLog(userUid, {
             appId,
@@ -2764,7 +2764,7 @@ export class MyShellStore {
         }
       }
 
-      if (appAccount.requireApprovalFor.includes(built.action.risk) && !input.approvalGranted && source === "mcp") {
+      if (appAccount.requireApprovalFor.includes(built.action.risk) && !input.approvalGranted && (source === "mcp" || Boolean(built.mcpToolName))) {
         const approvalId = `appr-${crypto.randomUUID().slice(0, 10)}`;
         await this.repo.insertApprovalRequest(userUid, {
           id: approvalId,
