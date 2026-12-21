@@ -858,13 +858,13 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
       }
       const listed = await send({
         jsonrpc: "2.0",
-        id: 2 + page,
+        id: 1 + page,
         method: "tools/list",
         params: cursor ? { cursor } : {},
       }, sessionId, protocolVersion);
       const listResponse = listed.parsed as Record<string, unknown> | undefined;
       const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
-      if (!listResponse || listResponse["id"] !== 2 + page || listResponse["error"] ||
+      if (!listResponse || listResponse["id"] !== 1 + page || listResponse["error"] ||
           !Array.isArray(listResult?.["tools"])) {
         return fail("mcp-tools-list-failed");
       }
@@ -888,7 +888,7 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
       const tool = item as Record<string, unknown>;
       const name = typeof tool["name"] === "string" ? tool["name"].trim() : "";
-      if (!name || name.length > 128 || /[\\u0000-\\u001f\\u007f]/.test(name)) return [];
+      if (!name || name.length > 128 || /[\u0000-\u001f\u007f]/.test(name)) return [];
       const inputSchema = tool["inputSchema"];
       const schema = inputSchema && typeof inputSchema === "object" && !Array.isArray(inputSchema)
         ? inputSchema as Record<string, unknown>
