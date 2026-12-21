@@ -58,12 +58,14 @@ describe("agent-bundle", () => {
     expect(ps).not.toMatch(/\/v1\/agents\/enroll/);
     expect(ps).toMatch(/Try-InstallFromNpm/);
     expect(ps).toMatch(/Try-InstallFromGitHubRelease/);
+    expect(ps).toMatch(/agent\\.mjs\\.sha256/);
   });
 
   it("falls back to GitHub Releases with SHA-256 verification when npm fails with E404", async () => {
     const ghScript = "console.log('GITHUB_RELEASE_AGENT_OK:' + process.argv.slice(2).join(','));\n";
     const ghSha = crypto.createHash("sha256").update(ghScript, "utf8").digest("hex");
     const srvScript = "console.log('SERVER_FALLBACK_AGENT_OK:' + process.argv.slice(2).join(','));\n";
+    const srvSha = crypto.createHash("sha256").update(srvScript, "utf8").digest("hex");
 
     const server = http.createServer((req, res) => {
       if (req.url === "/acme/myshell/releases/latest/download/agent.mjs") {
@@ -89,6 +91,11 @@ describe("agent-bundle", () => {
       if (req.url === "/agent.mjs") {
         res.writeHead(200, { "Content-Type": "application/javascript" });
         res.end(srvScript);
+        return;
+      }
+      if (req.url === "/agent.mjs.sha256") {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end(`${srvSha}  agent.mjs\\n`);
         return;
       }
       res.writeHead(404);
