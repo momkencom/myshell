@@ -16,6 +16,7 @@ const { ensureOfficialMarketplaceCatalogSeeded } = await import("./services/mark
 const { APP_MARKETPLACE } = await import("./services/apps-marketplace.catalog.js");
 const {
   collectMcpToolsPages,
+  performMcpToolsHandshake,
   deletePrivateCustomApp,
   discoverAdminMarketplaceMcpTools,
   getUnifiedAppActions,
@@ -61,6 +62,79 @@ describe("Dynamic Marketplace & Per-User Private Custom Apps", () => {
       .set({ isPublished: true })
       .where(eq(marketplaceAppCatalog.slug, "sentry"))
       .run();
+  });
+
+  describe("MCP initialize-to-tools/list handshake", () => {
+    it("sends initialized notification and preserves session/protocol headers across paginated tools/list", async () => {
+      const calls: Array<{ method: string; id?: number; cursor?: string; sessionId?: string; protocolVersion?: string }> = [];
+      const notifications: Array<{ sessionId: string | undefined; protocolVersion: string }> = [];
+      const result = await performMcpToolsHandshake(async (payload, sessionId, protocolVersion) => {
+        const method = String(payload["method"]);
+        const params = payload["params"] as Record<string, unknown> | undefined;
+        calls.push({
+          method,
+          ...(typeof payload["id"] === "number" ? { id: payload["id"] as number } : {}),
+          ...(typeof params?.["cursor"] === "string" ? { cursor: params["cursor"] as string } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(protocolVersion ? { protocolVersion } : {}),
+        });
+        if (method === "initialize") {
+          expect(payload["params"]).toMatchObject({
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "MyShell Marketplace", version: "1.0.0" },
+          });
+          return { parsed: { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26", capabilities: {} } }, sessionId: "session-test-1" };
+        }
+        return payload["id"] === 2
+          ? { parsed: { jsonrpc: "2.0", id: 2, result: { tools: [{ name: "alpha" }], nextCursor: "next-page" } } }
+          : { parsed: { jsonrpc: "2.0", id: 3, result: { tools: [{ name: "beta" }] } } };
+      }, async (sessionId, protocolVersion) => {
+        notifications.push({ sessionId, protocolVersion });
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        tools: [{ name: "alpha" }, { name: "beta" }],
+        sessionId: "session-test-1",
+        protocolVersion: "2025-03-26",
+      });
+      expect(notifications).toEqual([{ sessionId: "session-test-1", protocolVersion: "2025-03-26" }]);
+      expect(calls).toEqual([
+        { method: "initialize", id: 1 },
+        { method: "tools/list", id: 2, sessionId: "session-test-1", protocolVersion: "2025-03-26" },
+        { method: "tools/list", id: 3, cursor: "next-page", sessionId: "session-test-1", protocolVersion: "2025-03-26" },
+      ]);
+    });
+
+    it("stops before notification when initialize response is invalid", async () => {
+      let notified = false;
+      const result = await performMcpToolsHandshake(async () => ({
+        parsed: { jsonrpc: "2.0", id: 99, result: { protocolVersion: "2025-03-26" } },
+      }), async () => { notified = true; });
+      expect(result).toEqual({ ok: false, error: "mcp-initialize-failed" });
+      expect(notified).toBe(false);
+    });
+
+    it("does not request tools when initialized notification fails", async () => {
+      const methods: string[] = [];
+      const result = await performMcpToolsHandshake(async (payload) => {
+        methods.push(String(payload["method"]));
+        return { parsed: { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } }, sessionId: "session-test-2" };
+      }, async () => { throw new Error("notification-rejected"); });
+      expect(result).toEqual({ ok: false, error: "notification-rejected" });
+      expect(methods).toEqual(["initialize"]);
+    });
+
+    it("returns a failed result rather than partial tools when a tools/list page fails", async () => {
+      const result = await performMcpToolsHandshake(async (payload) => {
+        if (payload["method"] === "initialize") {
+          return { parsed: { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } } };
+        }
+        return { parsed: { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "failed" } } };
+      }, async () => {});
+      expect(result).toEqual({ ok: false, error: "mcp-tools-list-failed" });
+    });
   });
 
   describe("MCP tools/list pagination", () => {
