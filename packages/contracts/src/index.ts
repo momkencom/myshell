@@ -603,6 +603,21 @@ export interface DevicePluginRecipe {
   docsUrl?: string;
   warningEn?: string;
   warningAr?: string;
+  enabled?: boolean;
+  isBuiltin?: boolean;
+  updatedAt?: string;
+}
+
+export interface DevicePluginPrerequisiteCheckItem {
+  name: string;
+  found: boolean;
+  path?: string;
+}
+
+export interface DevicePluginPrerequisiteReport {
+  checkedAt: string;
+  allFound: boolean;
+  items: DevicePluginPrerequisiteCheckItem[];
 }
 
 export interface DevicePluginRuntimePayload {
@@ -614,6 +629,7 @@ export interface DevicePluginRuntimePayload {
   packageSpec?: string;
   localPath?: string;
   transport: DevicePluginTransport;
+  prerequisites?: string[];
   installSteps?: DevicePluginInstallStep[];
   command?: string;
   args?: string[];
@@ -634,5 +650,3 @@ export interface DevicePluginRuntimePayload {
   httpPath?: string;
   httpBody?: unknown;
 }
-
-

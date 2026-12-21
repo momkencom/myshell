@@ -3,8 +3,10 @@
 import * as React from "react";
 import Link from "next/link";
 import type {
+  ApprovalRequestRecord,
   DevicePluginAuthMode,
   DevicePluginInstallStep,
+  DevicePluginPrerequisiteReport,
   DevicePluginRecipe,
   DevicePluginRecord,
   DevicePluginSourceType,
@@ -310,6 +312,8 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
   const [plugins, setPlugins] = React.useState<DevicePluginRecord[]>([]);
   const [recipes, setRecipes] = React.useState<DevicePluginRecipe[]>([]);
   const [vaultSecrets, setVaultSecrets] = React.useState<SecretVaultRecord[]>([]);
+  const [pendingApprovals, setPendingApprovals] = React.useState<ApprovalRequestRecord[]>([]);
+  const [prereqReports, setPrereqReports] = React.useState<Record<string, DevicePluginPrerequisiteReport>>({});
   const [liveTunnel, setLiveTunnel] = React.useState<boolean>(Boolean(device.liveTunnelConnected));
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -334,10 +338,11 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
     setLoading(true);
     setError("");
     try {
-      const [pluginsRes, recipesRes, vaultRes] = await Promise.all([
+      const [pluginsRes, recipesRes, vaultRes, approvalsRes] = await Promise.all([
         authFetch(`/v1/devices/${encodeURIComponent(device.id)}/plugins`, { cache: "no-store" }),
         authFetch("/v1/plugin-recipes", { cache: "no-store" }),
         authFetch("/v1/vault", { cache: "no-store" }),
+        authFetch("/v1/approvals?status=pending", { cache: "no-store" }),
       ]);
       if (!pluginsRes.ok) throw new Error(ar ? "تعذر تحميل الإضافات." : "Failed to load device plugins.");
       const pData = (await pluginsRes.json()) as {
@@ -356,6 +361,10 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
       if (vaultRes.ok) {
         const vData = (await vaultRes.json()) as { secrets?: SecretVaultRecord[] };
         setVaultSecrets(Array.isArray(vData.secrets) ? vData.secrets : []);
+      }
+      if (approvalsRes.ok) {
+        const aData = (await approvalsRes.json()) as { approvals?: ApprovalRequestRecord[] };
+        setPendingApprovals(Array.isArray(aData.approvals) ? aData.approvals : []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : ar ? "تعذر تحميل الإضافات." : "Failed to load plugins.");
@@ -515,9 +524,58 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
     }
   };
 
+  const refreshApprovals = React.useCallback(async () => {
+    try {
+      const res = await authFetch("/v1/approvals?status=pending", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as { approvals?: ApprovalRequestRecord[] };
+        setPendingApprovals(Array.isArray(data.approvals) ? data.approvals : []);
+      }
+    } catch {
+      // Non-blocking refresh.
+    }
+  }, []);
+
+  const handleResolveApproval = async (approvalId: string, decision: "approve" | "reject") => {
+    setActionBusy(`approval:${approvalId}:${decision}`);
+    try {
+      const res = await authFetch(
+        `/v1/approvals/${encodeURIComponent(approvalId)}/${decision}`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? (ar ? "تعذر تحديث الموافقة." : "Failed to resolve approval."));
+      }
+      toast.success(
+        decision === "approve"
+          ? ar
+            ? "تمت الموافقة وإرسال أمر التنفيذ الموقّع للجهاز."
+            : "Approved and dispatched with a short-lived signed token."
+          : ar
+            ? "تم رفض الطلب."
+            : "Approval request rejected.",
+      );
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : ar ? "تعذر تحديث الموافقة." : "Request failed.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
   const handleAction = async (
     plugin: DevicePluginRecord,
-    action: "install" | "start" | "stop" | "restart" | "health" | "discover" | "logs" | "uninstall",
+    action:
+      | "install"
+      | "start"
+      | "stop"
+      | "restart"
+      | "health"
+      | "check-prereqs"
+      | "discover"
+      | "logs"
+      | "uninstall",
   ) => {
     setActionBusy(`${plugin.id}:${action}`);
     try {
@@ -531,17 +589,22 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
         approvalRequired?: boolean;
         approvalRequestId?: string;
         plugin?: DevicePluginRecord;
+        prerequisites?: DevicePluginPrerequisiteReport;
         toolsDiscovered?: number;
         error?: string;
       };
       if (data.plugin) {
         setPlugins((prev) => prev.map((p) => (p.id === data.plugin!.id ? data.plugin! : p)));
       }
+      if (data.prerequisites) {
+        setPrereqReports((prev) => ({ ...prev, [plugin.id]: data.prerequisites! }));
+      }
       if (data.approvalRequired) {
+        await refreshApprovals();
         toast.info(
           ar
-            ? `يتطلب الأمر موافقة أمنية (${data.approvalRequestId ?? "قيد الانتظار"}).`
-            : `Approval required (${data.approvalRequestId ?? "pending"}). Review in Approvals.`,
+            ? `يتطلب الأمر موافقة أمنية (${data.approvalRequestId ?? "قيد الانتظار"}). يمكنك الموافقة أدناه.`
+            : `Approval required (${data.approvalRequestId ?? "pending"}). Approve or deny below.`,
         );
       } else if (data.allowed) {
         toast.success(
@@ -549,9 +612,17 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
             ? ar
               ? `تم اكتشاف ${data.toolsDiscovered ?? 0} أداة.`
               : `Discovered ${data.toolsDiscovered ?? 0} tools.`
-            : ar
-              ? "اكتمل الإجراء بنجاح."
-              : `Action ${action} completed.`,
+            : action === "check-prereqs" && data.prerequisites
+              ? data.prerequisites.allFound
+                ? ar
+                  ? "جميع المتطلبات متوفرة على الجهاز."
+                  : "All prerequisite binaries found on device."
+                : ar
+                  ? "توجد متطلبات مفقودة — راجع القائمة أدناه."
+                  : "Some prerequisites are missing — review below."
+              : ar
+                ? "اكتمل الإجراء بنجاح."
+                : `Action ${action} completed.`,
         );
       } else {
         toast.error(
@@ -926,6 +997,16 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                     variant="outline"
                     size="sm"
                     disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "check-prereqs")}
+                  >
+                    <ShieldAlert className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "فحص المتطلبات" : "Check prereqs"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
                     onClick={() => void handleAction(selectedPlugin, "discover")}
                   >
                     <Search className="size-3.5" aria-hidden="true" />
@@ -933,20 +1014,120 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                   </Button>
                 </div>
 
-                {/* Notices: Pending approval / Last error / Last health */}
+                {/* Notices: Inline Pending Approvals / Prerequisites / Last error */}
                 <div className="space-y-4 p-5">
-                  {selectedPlugin.status === "pending-approval" && (
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/10 px-4 py-2.5 text-xs text-warning">
-                      <span>
-                        {ar
-                          ? "هذا الإجراء بانتظار موافقتك في قائمة الموافقات قبل التنفيذ على الجهاز."
-                          : "Waiting for approval in the Approvals queue before executing on the device."}
-                      </span>
-                      <Link href="/audit" className="font-semibold underline underline-offset-4 whitespace-nowrap">
-                        {ar ? "فتح الموافقات" : "Open approvals"}
-                      </Link>
+                  {(() => {
+                    const pluginApprovals = pendingApprovals.filter(
+                      (a) =>
+                        a.deviceId === device.id &&
+                        a.payload?.pluginId === selectedPlugin.id &&
+                        a.status === "pending",
+                    );
+                    if (pluginApprovals.length > 0) {
+                      return (
+                        <div className="space-y-2">
+                          {pluginApprovals.map((apr) => (
+                            <div
+                              key={apr.id}
+                              className="flex flex-col gap-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2 font-medium text-warning">
+                                  <Clock className="size-3.5" aria-hidden="true" />
+                                  <span dir="ltr" className="font-mono">{apr.toolName}</span>
+                                  <span>·</span>
+                                  <span>{apr.risk}</span>
+                                </div>
+                                <p className="text-foreground/85">{apr.reason}</p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={Boolean(actionBusy)}
+                                  onClick={() => void handleResolveApproval(apr.id, "approve")}
+                                >
+                                  <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                                  <span>{ar ? "موافقة وتنفيذ" : "Approve"}</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={Boolean(actionBusy)}
+                                  onClick={() => void handleResolveApproval(apr.id, "reject")}
+                                >
+                                  <X className="size-3.5" aria-hidden="true" />
+                                  <span>{ar ? "رفض" : "Deny"}</span>
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+                    if (selectedPlugin.status === "pending-approval") {
+                      return (
+                        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/10 px-4 py-2.5 text-xs text-warning">
+                          <span>
+                            {ar
+                              ? "هذا الإجراء بانتظار موافقتك قبل التنفيذ على الجهاز."
+                              : "Waiting for approval before executing on the device."}
+                          </span>
+                          <Link href="/audit" className="font-semibold underline underline-offset-4 whitespace-nowrap">
+                            {ar ? "فتح الموافقات" : "Open approvals"}
+                          </Link>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+
+                  {prereqReports[selectedPlugin.id] && (
+                    <div className="rounded-lg border border-border bg-surface-sunken/40 p-3.5">
+                      <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground">
+                          {ar ? "نتيجة فحص المتطلبات الثنائية على الجهاز" : "Device prerequisite check"}
+                        </span>
+                        <span
+                          className={
+                            prereqReports[selectedPlugin.id]!.allFound
+                              ? "text-success font-medium"
+                              : "text-warning font-medium"
+                          }
+                        >
+                          {prereqReports[selectedPlugin.id]!.allFound
+                            ? ar
+                              ? "الكل متوفر"
+                              : "All found"
+                            : ar
+                              ? "توجد أدوات مفقودة"
+                              : "Missing binaries"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2" dir="ltr">
+                        {prereqReports[selectedPlugin.id]!.items.map((item) => (
+                          <div
+                            key={item.name}
+                            title={item.path ?? (item.found ? "found" : "not found in PATH")}
+                            className={
+                              item.found
+                                ? "inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2.5 py-1 font-mono text-xs text-success"
+                                : "inline-flex items-center gap-1.5 rounded-md border border-warning/35 bg-warning/10 px-2.5 py-1 font-mono text-xs text-warning"
+                            }
+                          >
+                            {item.found ? (
+                              <CheckCircle2 className="size-3" aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle className="size-3" aria-hidden="true" />
+                            )}
+                            <span>{item.name}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
+
                   {selectedPlugin.lastError && (
                     <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive font-mono" dir="ltr">
                       {selectedPlugin.lastError}

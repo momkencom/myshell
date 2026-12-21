@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import path from "node:path";
 import os from "node:os";
 import type { DevicePluginRuntimePayload } from "@myshell/contracts";
-import { executeDevicePluginOperation, resolveConfinedPluginDir } from "./plugins.js";
+import {
+  checkBinaryPrerequisites,
+  executeDevicePluginOperation,
+  resolveConfinedPluginDir,
+} from "./plugins.js";
 
 function basePayload(overrides: Partial<DevicePluginRuntimePayload> = {}): DevicePluginRuntimePayload {
   return {
@@ -113,5 +117,20 @@ describe("agent plugin runtime security guards", () => {
     );
     expect(res.allowed).toBe(false);
     expect(res.reason).toContain("plugin-repo-requires-https");
+  });
+
+  it("checks prerequisite binaries safely without shell execution", () => {
+    const report = checkBinaryPrerequisites([
+      "node",
+      "definitely_nonexistent_myshell_bin_xyz",
+      "../evil",
+      "git;rm",
+    ]);
+    expect(report.allFound).toBe(false);
+    expect(report.items.some((i) => i.name === "node" && i.found && Boolean(i.path))).toBe(true);
+    expect(
+      report.items.some((i) => i.name === "definitely_nonexistent_myshell_bin_xyz" && !i.found),
+    ).toBe(true);
+    expect(report.items.some((i) => i.name.includes("..") || i.name.includes(";"))).toBe(false);
   });
 });

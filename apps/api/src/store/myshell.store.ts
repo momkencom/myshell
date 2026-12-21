@@ -87,6 +87,7 @@ import {
   redactSensitiveOutput,
   sanitizeGatewaySlug,
   sanitizeToolPrefix,
+  signApprovalToken,
   type PolicyDecision,
 } from "@myshell/security";
 import {
@@ -680,6 +681,7 @@ export class MyShellStore {
       sessionId?: string;
       fullPage?: boolean;
       approvalGranted?: boolean;
+      approvalRequestId?: string;
       createJob?: boolean;
       existingJobId?: string;
       source?: "mcp" | "console" | "internal";
@@ -765,6 +767,7 @@ export class MyShellStore {
         sessionId?: string;
         fullPage?: boolean;
         approvalGranted?: boolean;
+        approvalToken?: string;
         source?: "mcp" | "console" | "internal";
         policy: DevicePolicyConfig;
       } = {
@@ -788,6 +791,16 @@ export class MyShellStore {
       if (input.sessionId !== undefined) livePayload.sessionId = input.sessionId;
       if (input.fullPage !== undefined) livePayload.fullPage = input.fullPage;
       if (input.approvalGranted !== undefined) livePayload.approvalGranted = input.approvalGranted;
+      if (input.approvalGranted && input.approvalRequestId) {
+        const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
+        if (tokenHash) {
+          livePayload.approvalToken = signApprovalToken(tokenHash, {
+            approvalId: input.approvalRequestId,
+            deviceId: device.id,
+            toolName: input.toolName,
+          });
+        }
+      }
 
       const envelope = this.relay.createEnvelope(device.id, livePayload);
       const liveRes = await this.relay.dispatchToLiveAgent(envelope);
@@ -1294,7 +1307,12 @@ export class MyShellStore {
               payload.pluginId,
               payload.pluginToolName,
               payload.pluginArguments ?? {},
-              { actor: resolved.requestedBy, approvalGranted: true, source: payload.source ?? "internal" },
+              {
+                actor: resolved.requestedBy,
+                approvalGranted: true,
+                approvalRequestId: resolved.id,
+                source: payload.source ?? "internal",
+              },
             );
           } else {
             await runDevicePluginAction(
@@ -1303,7 +1321,12 @@ export class MyShellStore {
               resolved.deviceId,
               payload.pluginId,
               payload.pluginAction as DevicePluginLifecycleAction,
-              { actor: resolved.requestedBy, approvalGranted: true, source: payload.source ?? "internal" },
+              {
+                actor: resolved.requestedBy,
+                approvalGranted: true,
+                approvalRequestId: resolved.id,
+                source: payload.source ?? "internal",
+              },
             );
           }
           if (resolved.jobId) {
@@ -1323,6 +1346,7 @@ export class MyShellStore {
           risk: resolved.risk,
           actor: resolved.requestedBy,
           approvalGranted: true,
+          approvalRequestId: resolved.id,
           createJob: !resolved.jobId,
           source: payload?.source ?? "internal",
         };
@@ -3984,6 +4008,7 @@ export class MyShellStore {
       actor: string;
       pluginPayload: DevicePluginRuntimePayload;
       approvalGranted?: boolean;
+      approvalRequestId?: string;
       source?: "mcp" | "console" | "internal";
     },
   ): Promise<{
@@ -4006,6 +4031,26 @@ export class MyShellStore {
       };
     }
 
+    let approvalToken: string | undefined;
+    if (input.approvalGranted && input.approvalRequestId) {
+      const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
+      if (tokenHash) {
+        const pluginAction = input.toolName.startsWith("plugin.")
+          ? input.toolName.slice("plugin.".length)
+          : undefined;
+        approvalToken = signApprovalToken(tokenHash, {
+          approvalId: input.approvalRequestId,
+          deviceId: device.id,
+          toolName: input.toolName,
+          pluginId: input.pluginPayload.pluginId,
+          ...(pluginAction !== undefined ? { pluginAction } : {}),
+          ...(input.pluginPayload.toolName !== undefined
+            ? { pluginToolName: input.pluginPayload.toolName }
+            : {}),
+        });
+      }
+    }
+
     const envelope = this.relay.createEnvelope(device.id, {
       toolName: input.toolName,
       toolGroup: "plugins",
@@ -4014,6 +4059,7 @@ export class MyShellStore {
       source: input.source ?? "console",
       policy: device.policy,
       ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+      ...(approvalToken !== undefined ? { approvalToken } : {}),
     });
     const liveRes = await this.relay.dispatchToLiveAgent(envelope);
     const allowed = Boolean(liveRes.result?.allowed);

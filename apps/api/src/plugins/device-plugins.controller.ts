@@ -27,7 +27,7 @@ import {
   updateDevicePluginToolSettings,
   type UpsertDevicePluginInput,
 } from "./device-plugins.service.js";
-import { listDevicePluginRecipes } from "./plugin-recipes.js";
+import { listEffectivePluginRecipes } from "./plugin-recipes.js";
 
 const VALID_ACTIONS = new Set<DevicePluginLifecycleAction>([
   "install",
@@ -35,6 +35,7 @@ const VALID_ACTIONS = new Set<DevicePluginLifecycleAction>([
   "stop",
   "restart",
   "health",
+  "check-prereqs",
   "discover",
   "logs",
   "uninstall",
@@ -55,7 +56,7 @@ export class DevicePluginsController {
 
   @Get("plugin-recipes")
   listRecipes() {
-    return { recipes: listDevicePluginRecipes() };
+    return { recipes: listEffectivePluginRecipes() };
   }
 
   @Get("devices/:deviceId/plugins")

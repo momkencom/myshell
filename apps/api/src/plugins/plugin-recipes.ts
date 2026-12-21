@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import type {
   DevicePluginAuthMode,
   DevicePluginInstallStep,
@@ -6,6 +7,7 @@ import type {
   DevicePluginTransport,
   OperationRisk,
 } from "@myshell/contracts";
+import { db, devicePluginRecipes } from "@myshell/database";
 
 export const DEVICE_PLUGIN_RECIPES: readonly DevicePluginRecipe[] = [
   {
@@ -311,3 +313,326 @@ export function validateRelativeSubpath(value: string | undefined, fallback = "/
 export function isValidEnvKey(key: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key.trim());
 }
+
+const SAFE_PREREQ_NAME = /^[a-zA-Z0-9._+-]{1,64}$/;
+
+export interface UpsertPluginRecipeInput {
+  id: string;
+  name: string;
+  category?: string;
+  descriptionEn: string;
+  descriptionAr?: string;
+  repoUrl?: string | null;
+  defaultBranch?: string | null;
+  sourceType?: string;
+  transport?: string;
+  prerequisites?: string[];
+  installSteps?: DevicePluginInstallStep[];
+  command?: string | null;
+  args?: string[];
+  workingSubdir?: string | null;
+  httpHost?: string;
+  httpPort?: number | null;
+  healthPath?: string;
+  mcpCommand?: string | null;
+  mcpArgs?: string[];
+  mcpEndpointPath?: string;
+  defaultRisk?: string;
+  defaultAuthMode?: string;
+  suggestedEnvKeys?: string[];
+  docsUrl?: string | null;
+  warningEn?: string | null;
+  warningAr?: string | null;
+  enabled?: boolean;
+}
+
+function safeJsonArray<T>(raw: string | null | undefined): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapRecipeRow(row: typeof devicePluginRecipes.$inferSelect, isBuiltin: boolean): DevicePluginRecipe {
+  const sourceType = isValidPluginSource(row.sourceType) ? row.sourceType : "recipe";
+  const transport = isValidPluginTransport(row.transport) ? row.transport : "stdio-mcp";
+  const defaultRisk = isValidOperationRisk(row.defaultRisk) ? row.defaultRisk : "write";
+  const defaultAuthMode = isValidPluginAuthMode(row.defaultAuthMode) ? row.defaultAuthMode : "none";
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    descriptionEn: row.descriptionEn,
+    descriptionAr: row.descriptionAr,
+    ...(row.repoUrl ? { repoUrl: row.repoUrl } : {}),
+    ...(row.defaultBranch ? { defaultBranch: row.defaultBranch } : {}),
+    sourceType,
+    transport,
+    prerequisites: safeJsonArray<string>(row.prerequisitesJson),
+    installSteps: safeJsonArray<DevicePluginInstallStep>(row.installStepsJson),
+    ...(row.command ? { command: row.command } : {}),
+    args: safeJsonArray<string>(row.argsJson),
+    ...(row.workingSubdir ? { workingSubdir: row.workingSubdir } : {}),
+    httpHost: row.httpHost || "127.0.0.1",
+    ...(row.httpPort ? { httpPort: row.httpPort } : {}),
+    healthPath: row.healthPath || "/health",
+    ...(row.mcpCommand ? { mcpCommand: row.mcpCommand } : {}),
+    mcpArgs: safeJsonArray<string>(row.mcpArgsJson),
+    mcpEndpointPath: row.mcpEndpointPath || "/mcp",
+    defaultRisk,
+    defaultAuthMode,
+    suggestedEnvKeys: safeJsonArray<string>(row.suggestedEnvKeysJson),
+    ...(row.docsUrl ? { docsUrl: row.docsUrl } : {}),
+    ...(row.warningEn ? { warningEn: row.warningEn } : {}),
+    ...(row.warningAr ? { warningAr: row.warningAr } : {}),
+    enabled: Boolean(row.enabled),
+    isBuiltin,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function cloneBuiltinRecipe(recipe: DevicePluginRecipe): DevicePluginRecipe {
+  return {
+    ...recipe,
+    prerequisites: [...recipe.prerequisites],
+    installSteps: recipe.installSteps.map((s) => ({ ...s, args: [...s.args] })),
+    args: [...recipe.args],
+    mcpArgs: [...recipe.mcpArgs],
+    suggestedEnvKeys: [...recipe.suggestedEnvKeys],
+    enabled: true,
+    isBuiltin: true,
+  };
+}
+
+function validateDocsUrl(raw: string | null | undefined): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new Error("invalid-recipe-docs-url");
+  }
+  if (parsed.protocol !== "https:") throw new Error("invalid-recipe-docs-url");
+  return parsed.toString();
+}
+
+export function validatePluginRecipeInput(raw: UpsertPluginRecipeInput): Omit<DevicePluginRecipe, "isBuiltin" | "updatedAt"> & { enabled: boolean } {
+  const id = normalizePluginSlug(raw.id);
+  if (!id || id.length < 2) throw new Error("invalid-recipe-id");
+  const name = raw.name?.trim().slice(0, 80) ?? "";
+  if (!name) throw new Error("recipe-name-required");
+  const category = (raw.category?.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-") || "mcp").slice(0, 40);
+  const descriptionEn = raw.descriptionEn?.trim().slice(0, 500) ?? "";
+  if (!descriptionEn) throw new Error("recipe-description-required");
+  const descriptionAr = raw.descriptionAr?.trim().slice(0, 500) || descriptionEn;
+
+  const sourceType: DevicePluginSourceType = raw.sourceType && isValidPluginSource(raw.sourceType)
+    ? raw.sourceType
+    : raw.sourceType
+      ? (() => { throw new Error("invalid-plugin-source"); })()
+      : "recipe";
+  const transport: DevicePluginTransport = raw.transport && isValidPluginTransport(raw.transport)
+    ? raw.transport
+    : raw.transport
+      ? (() => { throw new Error("invalid-plugin-transport"); })()
+      : "stdio-mcp";
+  const defaultRisk: OperationRisk = raw.defaultRisk && isValidOperationRisk(raw.defaultRisk)
+    ? raw.defaultRisk
+    : raw.defaultRisk
+      ? (() => { throw new Error("invalid-operation-risk"); })()
+      : "write";
+  const defaultAuthMode: DevicePluginAuthMode = raw.defaultAuthMode && isValidPluginAuthMode(raw.defaultAuthMode)
+    ? raw.defaultAuthMode
+    : raw.defaultAuthMode
+      ? (() => { throw new Error("invalid-plugin-auth-mode"); })()
+      : "none";
+
+  const repoUrl = raw.repoUrl && raw.repoUrl.trim() ? validateGitRepoUrl(raw.repoUrl) : undefined;
+  const defaultBranch = raw.defaultBranch?.trim()
+    ? (() => {
+        const b = raw.defaultBranch.trim().slice(0, 64);
+        if (b.startsWith("-") || /[\r\n\0]/.test(b)) throw new Error("invalid-plugin-source-ref");
+        return b;
+      })()
+    : undefined;
+
+  const prerequisites = Array.from(
+    new Set(
+      (Array.isArray(raw.prerequisites) ? raw.prerequisites : [])
+        .map((p) => String(p).trim())
+        .filter((p) => SAFE_PREREQ_NAME.test(p)),
+    ),
+  ).slice(0, 24);
+
+  const installSteps = validateInstallSteps(raw.installSteps);
+  const command = raw.command && raw.command.trim() ? validateStructuredCommand(raw.command) : undefined;
+  const args = validateStructuredArgs(raw.args);
+  const workingSubdir = raw.workingSubdir?.trim()
+    ? (() => {
+        const sub = raw.workingSubdir.trim().slice(0, 120);
+        if (sub.includes("..") || sub.startsWith("/") || /[\r\n\0]/.test(sub)) {
+          throw new Error("invalid-plugin-subdir");
+        }
+        return sub;
+      })()
+    : undefined;
+
+  const httpHost = raw.httpHost?.trim() || "127.0.0.1";
+  if (!isAllowedLoopbackHost(httpHost)) throw new Error("plugin-http-host-must-be-loopback");
+  const httpPort = validateHttpPort(raw.httpPort ?? undefined);
+  const healthPath = validateRelativeSubpath(raw.healthPath, "/health");
+  const mcpCommand = raw.mcpCommand && raw.mcpCommand.trim() ? validateStructuredCommand(raw.mcpCommand) : undefined;
+  const mcpArgs = validateStructuredArgs(raw.mcpArgs);
+  const mcpEndpointPath = validateRelativeSubpath(raw.mcpEndpointPath, "/mcp");
+
+  const suggestedEnvKeys = Array.from(
+    new Set(
+      (Array.isArray(raw.suggestedEnvKeys) ? raw.suggestedEnvKeys : [])
+        .map((k) => String(k).trim())
+        .filter((k) => isValidEnvKey(k)),
+    ),
+  ).slice(0, 24);
+
+  const docsUrl = validateDocsUrl(raw.docsUrl);
+  const warningEn = raw.warningEn?.trim().slice(0, 500) || undefined;
+  const warningAr = raw.warningAr?.trim().slice(0, 500) || undefined;
+  const enabled = typeof raw.enabled === "boolean" ? raw.enabled : true;
+
+  return {
+    id,
+    name,
+    category,
+    descriptionEn,
+    descriptionAr,
+    ...(repoUrl ? { repoUrl } : {}),
+    ...(defaultBranch ? { defaultBranch } : {}),
+    sourceType,
+    transport,
+    prerequisites,
+    installSteps,
+    ...(command ? { command } : {}),
+    args,
+    ...(workingSubdir ? { workingSubdir } : {}),
+    httpHost,
+    ...(httpPort !== undefined ? { httpPort } : {}),
+    healthPath,
+    ...(mcpCommand ? { mcpCommand } : {}),
+    mcpArgs,
+    mcpEndpointPath,
+    defaultRisk,
+    defaultAuthMode,
+    suggestedEnvKeys,
+    ...(docsUrl ? { docsUrl } : {}),
+    ...(warningEn ? { warningEn } : {}),
+    ...(warningAr ? { warningAr } : {}),
+    enabled,
+  };
+}
+
+const BUILTIN_RECIPE_IDS = new Set(DEVICE_PLUGIN_RECIPES.map((r) => r.id));
+
+/**
+ * Returns all recipes visible to the Admin console (built-in starters overlaid
+ * with any persisted SQLite overrides, plus custom admin-created recipes).
+ */
+export function listAllPluginRecipesForAdmin(): DevicePluginRecipe[] {
+  const byId = new Map<string, DevicePluginRecipe>();
+  for (const builtin of DEVICE_PLUGIN_RECIPES) {
+    byId.set(builtin.id, cloneBuiltinRecipe(builtin));
+  }
+  const rows = db.select().from(devicePluginRecipes).all();
+  for (const row of rows) {
+    byId.set(row.id, mapRecipeRow(row, BUILTIN_RECIPE_IDS.has(row.id)));
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * Returns only enabled recipes for end-user plugin installation.
+ */
+export function listEffectivePluginRecipes(): DevicePluginRecipe[] {
+  return listAllPluginRecipesForAdmin().filter((recipe) => recipe.enabled !== false);
+}
+
+export function getEffectivePluginRecipe(id: string): DevicePluginRecipe | undefined {
+  const normalized = id.trim();
+  const row = db
+    .select()
+    .from(devicePluginRecipes)
+    .where(eq(devicePluginRecipes.id, normalized))
+    .get();
+  if (row) return mapRecipeRow(row, BUILTIN_RECIPE_IDS.has(row.id));
+  const builtin = getDevicePluginRecipe(normalized);
+  return builtin ? cloneBuiltinRecipe(builtin) : undefined;
+}
+
+export function upsertAdminPluginRecipe(input: UpsertPluginRecipeInput): DevicePluginRecipe {
+  const validated = validatePluginRecipeInput(input);
+  const now = new Date().toISOString();
+  const existing = db
+    .select({ id: devicePluginRecipes.id, createdAt: devicePluginRecipes.createdAt })
+    .from(devicePluginRecipes)
+    .where(eq(devicePluginRecipes.id, validated.id))
+    .get();
+
+  const values = {
+    id: validated.id,
+    name: validated.name,
+    category: validated.category,
+    descriptionEn: validated.descriptionEn,
+    descriptionAr: validated.descriptionAr,
+    repoUrl: validated.repoUrl ?? null,
+    defaultBranch: validated.defaultBranch ?? null,
+    sourceType: validated.sourceType,
+    transport: validated.transport,
+    prerequisitesJson: JSON.stringify(validated.prerequisites),
+    installStepsJson: JSON.stringify(validated.installSteps),
+    command: validated.command ?? null,
+    argsJson: JSON.stringify(validated.args),
+    workingSubdir: validated.workingSubdir ?? null,
+    httpHost: validated.httpHost,
+    httpPort: validated.httpPort ?? null,
+    healthPath: validated.healthPath,
+    mcpCommand: validated.mcpCommand ?? null,
+    mcpArgsJson: JSON.stringify(validated.mcpArgs),
+    mcpEndpointPath: validated.mcpEndpointPath,
+    defaultRisk: validated.defaultRisk,
+    defaultAuthMode: validated.defaultAuthMode,
+    suggestedEnvKeysJson: JSON.stringify(validated.suggestedEnvKeys),
+    docsUrl: validated.docsUrl ?? null,
+    warningEn: validated.warningEn ?? null,
+    warningAr: validated.warningAr ?? null,
+    enabled: validated.enabled,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+
+  if (existing) {
+    db.update(devicePluginRecipes)
+      .set(values)
+      .where(eq(devicePluginRecipes.id, validated.id))
+      .run();
+  } else {
+    db.insert(devicePluginRecipes).values(values).run();
+  }
+
+  const saved = getEffectivePluginRecipe(validated.id);
+  if (!saved) throw new Error("recipe-save-failed");
+  return saved;
+}
+
+export function deleteAdminPluginRecipe(id: string): { deleted: boolean; resetToBuiltin: boolean } {
+  const normalized = id.trim();
+  const existing = db
+    .select({ id: devicePluginRecipes.id })
+    .from(devicePluginRecipes)
+    .where(eq(devicePluginRecipes.id, normalized))
+    .get();
+  if (!existing) return { deleted: false, resetToBuiltin: false };
+  db.delete(devicePluginRecipes).where(eq(devicePluginRecipes.id, normalized)).run();
+  return { deleted: true, resetToBuiltin: BUILTIN_RECIPE_IDS.has(normalized) };
+}
+

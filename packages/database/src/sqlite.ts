@@ -990,6 +990,25 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async getDeviceCredentialHash(deviceId: string): Promise<string | undefined> {
+    try {
+      const rows = await db
+        .select({
+          tokenHash: deviceCredentials.tokenHash,
+          status: devices.status,
+        })
+        .from(deviceCredentials)
+        .innerJoin(devices, eq(deviceCredentials.deviceId, devices.id))
+        .where(eq(deviceCredentials.deviceId, deviceId))
+        .limit(1);
+      const row = rows[0];
+      if (!row || row.status === "revoked") return undefined;
+      return row.tokenHash;
+    } catch (error) {
+      throwDbError("getDeviceCredentialHash failed", error);
+    }
+  }
+
   async registerOAuthClient(input: {
     clientId: string;
     clientName: string;

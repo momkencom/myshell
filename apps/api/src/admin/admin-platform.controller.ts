@@ -67,6 +67,12 @@ import {
   upsertAdminMarketplaceApp,
   deleteAdminMarketplaceApp,
 } from "./admin-platform.service.js";
+import {
+  deleteAdminPluginRecipe,
+  listAllPluginRecipesForAdmin,
+  upsertAdminPluginRecipe,
+  type UpsertPluginRecipeInput,
+} from "../plugins/plugin-recipes.js";
 
 @Controller("v1/admin")
 @UseGuards(AdminSessionGuard)
@@ -706,5 +712,38 @@ export class AdminPlatformController {
     if (!updated) throw new NotFoundException({ error: "user-not-found" });
     return { ok: true, subscription: updated };
   }
-}
 
+  @Get("plugin-recipes")
+  pluginRecipes() {
+    return { recipes: listAllPluginRecipesForAdmin() };
+  }
+
+  @Post("plugin-recipes")
+  createPluginRecipe(@Body() body: UpsertPluginRecipeInput) {
+    try {
+      const recipe = upsertAdminPluginRecipe(body);
+      return { ok: true, recipe };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "recipe-save-failed";
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Put("plugin-recipes/:id")
+  updatePluginRecipe(@Param("id") id: string, @Body() body: UpsertPluginRecipeInput) {
+    try {
+      const recipe = upsertAdminPluginRecipe({ ...body, id });
+      return { ok: true, recipe };
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "recipe-save-failed";
+      throw new BadRequestException({ error: code });
+    }
+  }
+
+  @Delete("plugin-recipes/:id")
+  deletePluginRecipe(@Param("id") id: string) {
+    const res = deleteAdminPluginRecipe(id);
+    if (!res.deleted) throw new NotFoundException({ error: "recipe-not-found" });
+    return { ok: true, ...res };
+  }
+}

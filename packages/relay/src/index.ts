@@ -37,6 +37,7 @@ export interface LiveAgentCommandPayload {
   fullPage?: boolean;
   pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
+  approvalToken?: string;
   source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;
 }

@@ -35,6 +35,7 @@ const SUPPORTED_PLUGIN_TOOLS = new Set([
   "plugin.stop",
   "plugin.restart",
   "plugin.health",
+  "plugin.check-prereqs",
   "plugin.discover",
   "plugin.invoke",
   "plugin.logs",

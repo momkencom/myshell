@@ -2,7 +2,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DevicePluginRuntimePayload } from "@myshell/contracts";
+import type {
+  DevicePluginPrerequisiteCheckItem,
+  DevicePluginPrerequisiteReport,
+  DevicePluginRuntimePayload,
+} from "@myshell/contracts";
 import { redactSensitiveOutput } from "@myshell/security";
 
 interface SupervisedPlugin {
@@ -291,6 +295,48 @@ function fail(reason: string): PluginExecutionResult {
   };
 }
 
+const SAFE_BINARY_NAME = /^[a-zA-Z0-9._+-]{1,64}$/;
+
+export function checkBinaryPrerequisites(names: string[]): DevicePluginPrerequisiteReport {
+  const pathEnv = process.env["PATH"] ?? "";
+  const searchDirs = pathEnv
+    .split(path.delimiter)
+    .map((dir) => dir.trim())
+    .filter((dir) => dir.length > 0);
+  const uniqueNames = Array.from(
+    new Set(names.map((n) => n.trim()).filter((n) => SAFE_BINARY_NAME.test(n))),
+  ).slice(0, 32);
+
+  const items: DevicePluginPrerequisiteCheckItem[] = uniqueNames.map((name) => {
+    const extList =
+      process.platform === "win32"
+        ? (process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)
+        : [""];
+    for (const dir of searchDirs) {
+      for (const ext of extList) {
+        const candidate = path.join(dir, `${name}${ext}`);
+        try {
+          const stat = fs.statSync(candidate);
+          if (!stat.isFile()) continue;
+          if (process.platform !== "win32") {
+            fs.accessSync(candidate, fs.constants.X_OK);
+          }
+          return { name, found: true, path: candidate };
+        } catch {
+          // Continue searching remaining PATH entries.
+        }
+      }
+    }
+    return { name, found: false };
+  });
+
+  return {
+    checkedAt: new Date().toISOString(),
+    allFound: items.every((item) => item.found),
+    items,
+  };
+}
+
 export async function executeDevicePluginOperation(
   toolName: string,
   payload: DevicePluginRuntimePayload,
@@ -298,6 +344,17 @@ export async function executeDevicePluginOperation(
   const env = buildSafeEnv(payload.resolvedEnv);
 
   try {
+    if (toolName === "plugin.check-prereqs") {
+      const candidates =
+        payload.prerequisites && payload.prerequisites.length > 0
+          ? payload.prerequisites
+          : payload.command
+            ? [path.basename(payload.command)]
+            : [];
+      const report = checkBinaryPrerequisites(candidates);
+      return wrapOutput(JSON.stringify(report));
+    }
+
     if (toolName === "plugin.install") {
       if (payload.sourceType === "local") {
         const cwd = resolvePluginCwd(payload);

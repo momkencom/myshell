@@ -13,6 +13,7 @@ import {
   validateHeaderName,
   validateHttpPort,
   validateInstallSteps,
+  validatePluginRecipeInput,
   validateRelativeSubpath,
   validateStructuredArgs,
   validateStructuredCommand,
@@ -124,5 +125,50 @@ describe("device plugin validation helpers", () => {
     expect(isValidEnvKey("HEXSTRIKE_API_KEY")).toBe(true);
     expect(isValidEnvKey("1INVALID")).toBe(false);
     expect(isValidEnvKey("BAD-KEY")).toBe(false);
+  });
+
+  it("validates admin-managed plugin recipe inputs strictly", () => {
+    const valid = validatePluginRecipeInput({
+      id: "My Security Tool!",
+      name: "My Security Tool",
+      descriptionEn: "Runs a local MCP server.",
+      repoUrl: "https://github.com/example/tool.git",
+      transport: "dual-http-mcp",
+      httpHost: "127.0.0.1",
+      httpPort: 9001,
+      prerequisites: ["git", "python3", "../bad"],
+      suggestedEnvKeys: ["API_KEY", "bad-key"],
+      docsUrl: "https://github.com/example/tool",
+    });
+    expect(valid.id).toBe("my-security-tool");
+    expect(valid.prerequisites).toEqual(["git", "python3"]);
+    expect(valid.suggestedEnvKeys).toEqual(["API_KEY"]);
+
+    expect(() =>
+      validatePluginRecipeInput({
+        id: "bad-host",
+        name: "Bad",
+        descriptionEn: "Bad host",
+        httpHost: "169.254.169.254",
+      }),
+    ).toThrow("plugin-http-host-must-be-loopback");
+
+    expect(() =>
+      validatePluginRecipeInput({
+        id: "bad-repo",
+        name: "Bad",
+        descriptionEn: "Bad repo",
+        repoUrl: "http://github.com/org/repo.git",
+      }),
+    ).toThrow("plugin-repo-requires-https");
+
+    expect(() =>
+      validatePluginRecipeInput({
+        id: "bad-docs",
+        name: "Bad",
+        descriptionEn: "Bad docs",
+        docsUrl: "javascript:alert(1)",
+      }),
+    ).toThrow("invalid-recipe-docs-url");
   });
 });

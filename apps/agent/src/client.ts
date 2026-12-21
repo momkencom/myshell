@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import type { AgentCredentialStore } from "./credentials.js";
 import type { DevicePluginRuntimePayload, DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
+import { hashAgentTokenForApproval, verifyApprovalToken } from "@myshell/security";
 import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
 import { collectHostMetrics } from "./metrics.js";
 
@@ -16,6 +17,7 @@ export interface AgentWireCommand {
   fullPage?: boolean;
   pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
+  approvalToken?: string;
   source?: "mcp" | "console" | "internal";
 }
 
@@ -38,6 +40,7 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "plugin.stop",
   "plugin.restart",
   "plugin.health",
+  "plugin.check-prereqs",
   "plugin.discover",
   "plugin.invoke",
   "plugin.logs",
@@ -84,6 +87,7 @@ export function isValidExecuteEnvelope(
     (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
     (payload.pluginPayload !== undefined &&
       (typeof payload.pluginPayload !== "object" || payload.pluginPayload === null)) ||
+    !boundedString(payload.approvalToken, 1_024) ||
     (payload.source !== undefined && !["mcp", "console", "internal"].includes(payload.source))
   ) return false;
 
@@ -132,6 +136,7 @@ export class AgentWebSocketClient {
   private connectionGeneration = 0;
   private reconnectAttempt = 0;
   private activeExecutions = 0;
+  private readonly consumedApprovalNonces = new Set<string>();
 
   constructor(private readonly options: AgentClientOptions) {
     validateUrl(options.url);
@@ -289,12 +294,38 @@ export class AgentWebSocketClient {
     let response: LocalAgentExecutionOutput;
     try {
       const localPolicy = await this.options.getPolicy();
+      let verifiedApproval = false;
+      if (payload.approvalToken) {
+        const agentToken = await this.readCredential();
+        if (agentToken) {
+          const pluginAction = payload.toolName.startsWith("plugin.")
+            ? payload.toolName.slice("plugin.".length)
+            : undefined;
+          const check = verifyApprovalToken(
+            hashAgentTokenForApproval(agentToken),
+            payload.approvalToken,
+            {
+              deviceId: this.options.deviceId,
+              toolName: payload.toolName,
+              ...(payload.pluginPayload?.pluginId !== undefined
+                ? { pluginId: payload.pluginPayload.pluginId }
+                : {}),
+              ...(pluginAction !== undefined ? { pluginAction } : {}),
+              ...(payload.pluginPayload?.toolName !== undefined
+                ? { pluginToolName: payload.pluginPayload.toolName }
+                : {}),
+            },
+            this.consumedApprovalNonces,
+          );
+          verifiedApproval = check.valid;
+        }
+      }
       const input: LocalAgentExecutionInput = {
         ...payload,
         policy: localPolicy,
-        // Approval booleans received over the relay are untrusted. Keep gated
-        // operations denied until a locally verifiable approval proof exists.
-        approvalGranted: false,
+        // Never trust a bare boolean over the relay; require a valid HMAC-signed,
+        // short-lived approval token bound to this device, tool, and plugin action.
+        approvalGranted: verifiedApproval,
       };
       response = await executeLocalOsOperation(input);
     } catch {

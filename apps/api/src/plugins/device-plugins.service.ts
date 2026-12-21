@@ -5,6 +5,7 @@ import type {
   DevicePluginAuthPublic,
   DevicePluginEnvPublic,
   DevicePluginInstallStep,
+  DevicePluginPrerequisiteReport,
   DevicePluginRecord,
   DevicePluginRuntimePayload,
   DevicePluginSourceType,
@@ -26,7 +27,7 @@ import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
 import type { MyShellStore } from "../store/myshell.store.js";
 import {
   buildPluginToolNamespace,
-  getDevicePluginRecipe,
+  getEffectivePluginRecipe as getDevicePluginRecipe,
   isAllowedLoopbackHost,
   isValidEnvKey,
   isValidOperationRisk,
@@ -141,6 +142,7 @@ export type DevicePluginLifecycleAction =
   | "stop"
   | "restart"
   | "health"
+  | "check-prereqs"
   | "discover"
   | "logs"
   | "uninstall";
@@ -979,6 +981,7 @@ function riskForLifecycleAction(
 ): OperationRisk {
   switch (action) {
     case "health":
+    case "check-prereqs":
     case "logs":
       return "read";
     case "discover":
@@ -1001,6 +1004,7 @@ export interface PluginActionResult {
   plugin?: DevicePluginRecord;
   output?: string;
   logs?: string[];
+  prerequisites?: DevicePluginPrerequisiteReport;
   toolsDiscovered?: number;
   redactedCount: number;
 }
@@ -1014,6 +1018,7 @@ export async function runDevicePluginAction(
   options?: {
     actor?: string;
     approvalGranted?: boolean;
+    approvalRequestId?: string;
     toolName?: string;
     toolArguments?: Record<string, unknown>;
     source?: "mcp" | "console" | "internal";
@@ -1103,6 +1108,7 @@ export async function runDevicePluginAction(
     return { allowed: false, reason: msg, redactedCount: 0 };
   }
 
+  const linkedRecipe = row.recipeId ? getDevicePluginRecipe(row.recipeId) : undefined;
   const pluginPayload: DevicePluginRuntimePayload = {
     pluginId: row.id,
     slug: row.slug,
@@ -1112,6 +1118,9 @@ export async function runDevicePluginAction(
     ...(row.packageSpec ? { packageSpec: row.packageSpec } : {}),
     ...(row.localPath ? { localPath: row.localPath } : {}),
     transport: isValidPluginTransport(row.transport) ? row.transport : "stdio-mcp",
+    ...(linkedRecipe?.prerequisites && linkedRecipe.prerequisites.length > 0
+      ? { prerequisites: linkedRecipe.prerequisites }
+      : {}),
     installSteps: safeParseJson<DevicePluginInstallStep[]>(row.installStepsJson, []),
     ...(row.command ? { command: row.command } : {}),
     args: safeParseJson<string[]>(row.argsJson, []),
@@ -1137,6 +1146,9 @@ export async function runDevicePluginAction(
     actor,
     pluginPayload,
     ...(options?.approvalGranted !== undefined ? { approvalGranted: options.approvalGranted } : {}),
+    ...(options?.approvalRequestId !== undefined
+      ? { approvalRequestId: options.approvalRequestId }
+      : {}),
     source: options?.source ?? "console",
   });
 
@@ -1145,6 +1157,7 @@ export async function runDevicePluginAction(
   const outputText = redacted?.text;
   let toolsDiscovered: number | undefined;
   let logs: string[] | undefined;
+  let prerequisites: DevicePluginPrerequisiteReport | undefined;
 
   if (dispatchRes.allowed) {
     if (action === "install") {
@@ -1172,6 +1185,11 @@ export async function runDevicePluginAction(
         .set({ lastHealthAt: now, lastHealthMessage: outputText ?? "ok", lastError: null, updatedAt: now })
         .where(eq(devicePlugins.id, row.id))
         .run();
+    } else if (action === "check-prereqs" && outputText) {
+      const parsed = safeParseJson<DevicePluginPrerequisiteReport | null>(outputText, null);
+      if (parsed && Array.isArray(parsed.items)) {
+        prerequisites = parsed;
+      }
     } else if (action === "logs" && outputText) {
       const parsed = safeParseJson<{ lines?: string[] }>(outputText, {});
       logs = Array.isArray(parsed.lines) ? parsed.lines.slice(-200) : outputText.split("\n").slice(-200);
@@ -1260,6 +1278,7 @@ export async function runDevicePluginAction(
     ...(plugin ? { plugin } : {}),
     ...(outputText !== undefined ? { output: outputText } : {}),
     ...(logs !== undefined ? { logs } : {}),
+    ...(prerequisites !== undefined ? { prerequisites } : {}),
     ...(toolsDiscovered !== undefined ? { toolsDiscovered } : {}),
     redactedCount: dispatchRes.redactedCount + (redacted?.redactedCount ?? 0),
   };
@@ -1275,6 +1294,7 @@ export async function invokeDevicePluginTool(
   options?: {
     actor?: string;
     approvalGranted?: boolean;
+    approvalRequestId?: string;
     source?: "mcp" | "console" | "internal";
   },
 ): Promise<PluginActionResult> {
@@ -1385,6 +1405,9 @@ export async function invokeDevicePluginTool(
     actor,
     pluginPayload,
     ...(options?.approvalGranted !== undefined ? { approvalGranted: options.approvalGranted } : {}),
+    ...(options?.approvalRequestId !== undefined
+      ? { approvalRequestId: options.approvalRequestId }
+      : {}),
     source: options?.source ?? "mcp",
   });
 
