@@ -874,7 +874,8 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
         mcpDiscoveryStatus: "ready",
         mcpDiscoveredAt: now,
         mcpDiscoveryError: null,
-        capabilitiesJson: discovered.length ? discovered.slice(0, 20).map((tool) => tool.name) : ["tools.list", "tools.call"],
+        // Capabilities describe protocol operations, not individual discovered tool names.
+        capabilitiesJson: ["tools.list", "tools.call"],
         updatedAt: now,
       }).where(eq(marketplaceAppCatalog.id, row.id)).run();
     });
