@@ -1,7 +1,7 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { and, eq, gt, inArray, lte } from "drizzle-orm";
-import { authSessions, db, DEMO_ACCOUNT_SEEDS, users } from "@myshell/database";
+import { and, eq, gt, lte } from "drizzle-orm";
+import { authSessions, db, users } from "@myshell/database";
 
 const scrypt = promisify(scryptCallback);
 const KEY_LENGTH = 64;
@@ -32,41 +32,6 @@ export interface LocalAuthUser {
   email: string;
   displayName: string | null;
   isAdmin: boolean;
-}
-
-export interface DemoLoginAccountInfo {
-  email: string;
-  displayName: string;
-  role: "admin" | "member";
-  password: string;
-}
-
-export async function getDemoLoginAccounts(): Promise<{
-  enabled: boolean;
-  accounts: DemoLoginAccountInfo[];
-}> {
-  if (process.env["MYSHELL_SEED_DEMO"] === "false") {
-    return { enabled: false, accounts: [] };
-  }
-  const demoEmails = DEMO_ACCOUNT_SEEDS.map((account) => account.email.toLowerCase());
-  const existingRows = await db
-    .select({ email: users.email, displayName: users.displayName, role: users.role })
-    .from(users)
-    .where(inArray(users.email, demoEmails));
-  const existingByEmail = new Map(existingRows.map((row) => [row.email.toLowerCase(), row]));
-
-  const accounts: DemoLoginAccountInfo[] = [];
-  for (const seed of DEMO_ACCOUNT_SEEDS) {
-    const row = existingByEmail.get(seed.email.toLowerCase());
-    if (!row) continue;
-    accounts.push({
-      email: seed.email,
-      displayName: row.displayName ?? seed.displayName,
-      role: row.role === "admin" ? "admin" : "member",
-      password: seed.password,
-    });
-  }
-  return { enabled: accounts.length > 0, accounts };
 }
 
 export async function getInitialSetupStatus(): Promise<{ needsSetup: boolean }> {

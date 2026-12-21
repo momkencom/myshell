@@ -32,14 +32,12 @@ setup.close();
 const {
   registerLocalUser,
   createInitialAdmin,
-  getDemoLoginAccounts,
   getInitialSetupStatus,
   loginLocalUser,
   resolveLocalSession,
   revokeLocalSession,
   changeLocalPassword,
 } = await import("./local-auth.js");
-const { seedDemoAccounts } = await import("@myshell/database");
 
 afterAll(() => {
   rmSync(directory, { recursive: true, force: true });
@@ -186,22 +184,5 @@ describe("local SQLite authentication", () => {
     })).rejects.toThrow("weak-password");
   });
 
-  it("seeds demo accounts that authenticate via loginLocalUser and can be disabled", async () => {
-    await seedDemoAccounts();
-    const demo = await getDemoLoginAccounts();
-    expect(demo.enabled).toBe(true);
-    expect(demo.accounts).toHaveLength(2);
 
-    const adminDemo = demo.accounts.find((a) => a.role === "admin");
-    expect(adminDemo).toBeDefined();
-    const session = await loginLocalUser(adminDemo!.email, adminDemo!.password);
-    expect(session.user.isAdmin).toBe(true);
-
-    process.env["MYSHELL_SEED_DEMO"] = "false";
-    try {
-      expect(await getDemoLoginAccounts()).toEqual({ enabled: false, accounts: [] });
-    } finally {
-      delete process.env["MYSHELL_SEED_DEMO"];
-    }
-  });
 });

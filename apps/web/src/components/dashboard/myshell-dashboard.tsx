@@ -170,14 +170,6 @@ export function MyShellDashboard() {
   const [authDisplayName, setAuthDisplayName] = React.useState("");
   const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
   const [needsSetup, setNeedsSetup] = React.useState(false);
-  const [demoAccounts, setDemoAccounts] = React.useState<
-    Array<{
-      email: string;
-      displayName: string;
-      role: "admin" | "member";
-      password: string;
-    }>
-  >([]);
   const [socialProviders, setSocialProviders] = React.useState<
     Array<{
       id: "github" | "google";
@@ -242,18 +234,6 @@ export function MyShellDashboard() {
     if (authLoading || user) return;
     let active = true;
     void Promise.all([
-      authFetch("/v1/auth/demo-accounts", { cache: "no-store" }).then(
-        (r) =>
-          r.json() as Promise<{
-            enabled?: boolean;
-            accounts?: Array<{
-              email: string;
-              displayName: string;
-              role: "admin" | "member";
-              password: string;
-            }>;
-          }>,
-      ),
       authFetch("/v1/auth/setup/status", { cache: "no-store" }).then(
         (r) => r.json() as Promise<{ needsSetup?: boolean }>,
       ),
@@ -271,9 +251,8 @@ export function MyShellDashboard() {
           }>,
       ),
     ])
-      .then(([demoData, setupData, socialData]) => {
+      .then(([setupData, socialData]) => {
         if (!active) return;
-        setDemoAccounts(demoData.enabled && Array.isArray(demoData.accounts) ? demoData.accounts : []);
         setNeedsSetup(Boolean(setupData.needsSetup));
         setSocialProviders(Array.isArray(socialData.providers) ? socialData.providers : []);
       })
@@ -476,17 +455,6 @@ export function MyShellDashboard() {
       }
     } finally {
       setPasskeyBusy(false);
-    }
-  };
-
-  const handleDemoSignIn = async (account: { email: string; password: string }) => {
-    setAuthMode("login");
-    setAuthEmail(account.email);
-    setAuthPassword(account.password);
-    try {
-      await signIn(account.email, account.password);
-    } catch {
-      toast.error(t.auth.signInError);
     }
   };
 
@@ -884,50 +852,6 @@ export function MyShellDashboard() {
                   )}
                 </div>
               </form>
-
-              {demoAccounts.length > 0 && (
-                <div
-                  className="max-w-md rounded-xl border bg-card p-4 space-y-3"
-                  data-testid="demo-accounts-card"
-                >
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-foreground">{t.auth.demoTitle}</div>
-                    <p className="text-xs text-muted-foreground">{t.auth.demoDesc}</p>
-                  </div>
-                  <div className="space-y-2">
-                    {demoAccounts.map((account) => (
-                      <div
-                        key={account.email}
-                        className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2.5"
-                      >
-                        <div className="min-w-0 space-y-0.5" dir="ltr">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold truncate">{account.displayName}</span>
-                            <span className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">                              {account.role === "admin" ? t.auth.demoRoleAdmin : t.auth.demoRoleMember}
-                            </span>
-                          </div>
-                          <div className="font-mono text-[11px] text-muted-foreground truncate">
-                            {account.email}
-                          </div>
-                          <div className="font-mono text-[11px] text-muted-foreground/80 truncate">
-                            {account.password}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={signingIn}
-                          onClick={() => void handleDemoSignIn(account)}
-                          className="shrink-0 min-h-[36px]"
-                        >
-                          {t.auth.demoSignIn}
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                 {features.map((feat) => {
