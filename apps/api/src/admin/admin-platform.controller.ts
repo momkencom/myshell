@@ -520,13 +520,10 @@ export class AdminPlatformController {
   }
 
   @Post("marketplace-catalog/:id/discover-tools")
-  async discoverMarketplaceTools(
-    @CurrentUid() actorUid: string,
-    @Param("id") appId: string,
-  ) {
+  async discoverMarketplaceTools(@Param("id") appId: string) {
     const result = await discoverAdminMarketplaceMcpTools(appId);
     if (result.message === "app-not-found") throw new NotFoundException({ error: result.message });
-    return { ...result, actorUid: undefined };
+    return result;
   }
 
   @Post("marketplace-catalog/sync-official")
