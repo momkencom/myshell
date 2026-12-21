@@ -853,7 +853,7 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
     if (discovered.length === 0 && (listResult["tools"] as unknown[]).length > 0) {
       return fail("mcp-tools-list-invalid-tools");
     }
-    const tx = db.transaction((trx) => {
+    db.transaction((trx) => {
       trx.delete(marketplaceAppToolDefinitions).where(eq(marketplaceAppToolDefinitions.appId, row.id)).run();
       for (const tool of discovered) {
         const actionKey = `${normalizeSlug(row.slug)}.${tool.name.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").slice(0, 48)}`;
@@ -878,7 +878,6 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
         updatedAt: now,
       }).where(eq(marketplaceAppCatalog.id, row.id)).run();
     });
-    tx();
     return { ok: true, message: `discovered-${discovered.length}-mcp-tools`, toolsCount: discovered.length, discoveredAt: now };
   } catch (error) {
     return fail(error instanceof Error ? error.message.slice(0, 240) : "mcp-discovery-failed");
