@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, IBM_Plex_Sans_Arabic, Inter } from "next/font/google";
+import { IBM_Plex_Mono, IBM_Plex_Sans_Arabic, Plus_Jakarta_Sans } from "next/font/google";
 import { AdminProviders } from "@/components/admin-providers";
 import { AdminShell } from "@/components/admin-shell";
 import "./globals.css";
@@ -11,7 +11,7 @@ const ibmPlexArabic = IBM_Plex_Sans_Arabic({
   display: "swap",
 });
 
-const inter = Inter({
+const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
   variable: "--font-admin-latin",
@@ -41,7 +41,7 @@ export default function RootLayout({
       lang="en"
       dir="ltr"
       suppressHydrationWarning
-      className={`${ibmPlexArabic.variable} ${inter.variable} ${ibmPlexMono.variable}`}
+      className={`${ibmPlexArabic.variable} ${plusJakarta.variable} ${ibmPlexMono.variable}`}
     >
       <body className="min-h-screen bg-background font-sans text-foreground">
         <AdminProviders>

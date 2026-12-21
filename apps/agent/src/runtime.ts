@@ -1,7 +1,8 @@
-import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
+import type { DevicePluginRuntimePayload, DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
 import { executePlaywrightOperation } from "./browser.js";
 import { collectHostMetrics } from "./metrics.js";
+import { executeDevicePluginOperation } from "./plugins.js";
 
 export interface LocalAgentExecutionInput {
   toolName: string;
@@ -12,8 +13,9 @@ export interface LocalAgentExecutionInput {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
-  source?: "mcp" | "internal";
+  source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;
 }
 
@@ -27,10 +29,21 @@ export interface LocalAgentExecutionOutput {
   truncated: boolean;
 }
 
+const SUPPORTED_PLUGIN_TOOLS = new Set([
+  "plugin.install",
+  "plugin.start",
+  "plugin.stop",
+  "plugin.restart",
+  "plugin.health",
+  "plugin.discover",
+  "plugin.invoke",
+  "plugin.logs",
+  "plugin.uninstall",
+]);
+
 /**
- * The Agent runtime is intentionally limited to browser automation and
- * read-only host metrics. Host file, shell, process, service, proxy and
- * environment administration are not part of the MyShell Agent surface.
+ * The Agent runtime supports browser automation, read-only host metrics, and
+ * policy-gated managed Device Plugins (local loopback HTTP / stdio MCP).
  */
 export async function executeLocalOsOperation(
   input: LocalAgentExecutionInput,
@@ -43,7 +56,8 @@ export async function executeLocalOsOperation(
     "browser.type",
   ]);
 
-  if (input.toolName !== "metrics.snapshot" && !supportedBrowserTools.has(input.toolName)) {
+  const isPluginTool = SUPPORTED_PLUGIN_TOOLS.has(input.toolName);
+  if (input.toolName !== "metrics.snapshot" && !supportedBrowserTools.has(input.toolName) && !isPluginTool) {
     return {
       allowed: false,
       reason: "unsupported-agent-tool",
@@ -66,6 +80,18 @@ export async function executeLocalOsOperation(
   }
 
   try {
+    if (isPluginTool) {
+      if (!input.pluginPayload) {
+        return {
+          allowed: false,
+          reason: "plugin-payload-missing",
+          redactedCount: 0,
+          truncated: false,
+        };
+      }
+      return await executeDevicePluginOperation(input.toolName, input.pluginPayload);
+    }
+
     if (input.toolName === "metrics.snapshot") {
       const redacted = redactSensitiveOutput(JSON.stringify(await collectHostMetrics()));
       return {

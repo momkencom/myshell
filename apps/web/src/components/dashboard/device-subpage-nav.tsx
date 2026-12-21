@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   History,
   LayoutDashboard,
+  Plug,
   Settings,
   ShieldCheck,
 } from "lucide-react";
@@ -12,12 +13,14 @@ import { useLocale } from "@/components/providers";
 export type DeviceSubPage =
   | "overview"
   | "policy"
+  | "plugins"
   | "activity"
   | "settings";
 
 export const DEVICE_SUBPAGES: DeviceSubPage[] = [
   "overview",
   "policy",
+  "plugins",
   "activity",
   "settings",
 ];
@@ -55,6 +58,13 @@ export function getDeviceSubPageMeta(
           ? "اضبط وضع الحماية والمسارات المسموحة وقواعد الموافقة واختبر القرارات مباشرة."
           : "Configure execution mode, allowed paths, approval rules, and simulate policy decisions.",
       };
+    case "plugins":
+      return {
+        label: ar ? "الإضافات والخدمات" : "Plugins",
+        desc: ar
+          ? "تثبيت وتشغيل وربط الخدمات المحلية وخوادم MCP مثل HexStrike-AI بأي نوع مصادقة."
+          : "Install, supervise, authenticate, and expose local services and MCP servers like HexStrike-AI.",
+      };
     case "activity":
       return {
         label: ar ? "النشاط والسجل" : "Activity",
@@ -75,6 +85,7 @@ export function getDeviceSubPageMeta(
 const SUBPAGE_ICONS: Record<DeviceSubPage, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
   policy: ShieldCheck,
+  plugins: Plug,
   activity: History,
   settings: Settings,
 };

@@ -1,5 +1,11 @@
 import crypto from "node:crypto";
-import type { CorrelationEnvelope, DevicePolicyConfig, LifecycleState, OperationRisk } from "@myshell/contracts";
+import type {
+  CorrelationEnvelope,
+  DevicePluginRuntimePayload,
+  DevicePolicyConfig,
+  LifecycleState,
+  OperationRisk,
+} from "@myshell/contracts";
 import type WebSocket from "ws";
 
 export const RELAY_TRANSPORT = "outbound-tls-websocket" as const;
@@ -29,6 +35,7 @@ export interface LiveAgentCommandPayload {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
   source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;

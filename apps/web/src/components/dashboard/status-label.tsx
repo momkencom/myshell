@@ -13,9 +13,9 @@ import {
 type SemanticTone = "success" | "warning" | "danger" | "neutral";
 
 const toneTextClass: Record<SemanticTone, string> = {
-  success: "text-emerald-700 dark:text-emerald-400",
-  warning: "text-amber-700 dark:text-amber-400",
-  danger: "text-red-700 dark:text-red-400",
+  success: "text-success",
+  warning: "text-warning",
+  danger: "text-destructive",
   neutral: "text-muted-foreground",
 };
 

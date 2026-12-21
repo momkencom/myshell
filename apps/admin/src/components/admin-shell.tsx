@@ -111,20 +111,25 @@ function AdminLoginGate() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-10">
-      <div className="absolute end-4 top-4 flex items-center gap-2">
+    <div className="relative flex min-h-screen flex-col items-center justify-center bg-background px-4 py-10">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 surface-grid opacity-55 [mask-image:radial-gradient(ellipse_at_top,black_30%,transparent_78%)]"
+      />
+      <div className="relative z-10 w-full flex flex-col items-center">
+      <div className="fixed end-4 top-4 flex items-center gap-2">
         <button
           type="button"
           onClick={toggleLocale}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent transition-colors"
         >
-          <Globe className="h-3.5 w-3.5" />
+          <Globe className="h-3.5 w-3.5 text-muted-foreground" />
           <span>{ar ? "EN" : "عربي"}</span>
         </button>
         <button
           type="button"
           onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:text-foreground"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card text-foreground hover:bg-accent transition-colors"
           aria-label="Toggle theme"
         >
           <Sun className="h-3.5 w-3.5 dark:hidden" />
@@ -133,10 +138,10 @@ function AdminLoginGate() {
       </div>
 
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.25 }}
-        className="w-full max-w-sm rounded-xl border border-border bg-card p-6"
+        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+        className="w-full max-w-sm rounded-xl border border-border bg-card p-6 sm:p-7"
       >
         <div className="flex items-center gap-3 border-b border-border/70 pb-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/15 text-primary">
@@ -226,6 +231,7 @@ function AdminLoginGate() {
           </a>
         </div>
       </motion.div>
+      </div>
     </div>
   );
 }
@@ -444,9 +450,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <Menu className="h-4 w-4" />
             </button>
             <div className="flex items-center gap-2 min-w-0">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
               <span className="truncate text-xs font-medium text-muted-foreground">
-                {ar ? "بيانات حية من قاعدة البيانات" : "Live SQLite control plane"}
+                {ar ? "لوحة التحكم المركزية · MyShell" : "MyShell Control Plane"}
               </span>
             </div>
           </div>

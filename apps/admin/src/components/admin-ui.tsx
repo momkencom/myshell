@@ -18,7 +18,7 @@ export function PageHeader({
     <div className="flex flex-col gap-3 border-b border-border/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0">
         {eyebrow ? (
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
+          <p className="text-xs font-medium text-primary">
             {eyebrow}
           </p>
         ) : null}
@@ -49,20 +49,20 @@ export function KpiTile({
 }) {
   const valueTone =
     tone === "positive"
-      ? "text-emerald-600 dark:text-emerald-400"
+      ? "text-success"
       : tone === "warning"
-        ? "text-amber-600 dark:text-amber-400"
+        ? "text-warning"
         : tone === "danger"
-          ? "text-rose-600 dark:text-rose-400"
+          ? "text-destructive"
           : "text-foreground";
 
   return (
-    <div className="rounded-lg border border-border/80 bg-card p-4 transition-colors hover:border-border">
+    <div className="rounded-xl border border-border bg-card p-4 transition-colors duration-150 hover:border-foreground/20">
       <div className="flex items-center justify-between gap-2 text-muted-foreground">
         <span className="text-xs font-medium">{label}</span>
         {icon ? <span className="opacity-80">{icon}</span> : null}
       </div>
-      <div className={cn("mt-2 text-2xl font-semibold tracking-tight tabular-nums", valueTone)}>
+      <div className={cn("mt-2.5 text-2xl font-semibold tracking-tight tabular-nums", valueTone)}>
         {value}
       </div>
       {meta ? <p className="mt-1 text-xs text-muted-foreground tabular-nums">{meta}</p> : null}
@@ -81,21 +81,21 @@ export function StatusDot({
 }) {
   const dotColor =
     tone === "positive"
-      ? "bg-emerald-500"
+      ? "bg-success"
       : tone === "warning"
-        ? "bg-amber-500"
+        ? "bg-warning"
         : tone === "danger"
-          ? "bg-rose-500"
+          ? "bg-destructive"
           : tone === "info"
             ? "bg-primary"
             : "bg-muted-foreground/60";
   const textColor =
     tone === "positive"
-      ? "text-emerald-700 dark:text-emerald-400"
+      ? "text-success"
       : tone === "warning"
-        ? "text-amber-700 dark:text-amber-400"
+        ? "text-warning"
         : tone === "danger"
-          ? "text-rose-700 dark:text-rose-400"
+          ? "text-destructive"
           : tone === "info"
             ? "text-primary"
             : "text-muted-foreground";
@@ -122,9 +122,9 @@ export function SurfaceCard({
   className?: string;
 }) {
   return (
-    <section className={cn("rounded-lg border border-border/80 bg-card", className)}>
+    <section className={cn("rounded-xl border border-border bg-card", className)}>
       {title || actions ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 px-5 py-3.5">
           <div className="min-w-0">
             {title ? <h2 className="text-sm font-semibold text-foreground">{title}</h2> : null}
             {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
@@ -182,13 +182,13 @@ export function InlineConfirmButton({
       onClick={handleClick}
       disabled={disabled || busy}
       className={cn(
-        "inline-flex items-center justify-center rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50",
+        "inline-flex items-center justify-center rounded-md border px-3 py-1.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap disabled:opacity-50",
         armed
           ? destructive
             ? "border-destructive bg-destructive text-destructive-foreground"
             : "border-primary bg-primary text-primary-foreground"
           : destructive
-            ? "border-border bg-background text-rose-600 hover:border-rose-500/50 hover:bg-rose-500/10 dark:text-rose-400"
+            ? "border-border bg-background text-destructive hover:border-destructive/50 hover:bg-destructive/10"
             : "border-border bg-background text-foreground hover:bg-accent",
         className,
       )}

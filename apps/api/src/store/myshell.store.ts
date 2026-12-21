@@ -14,6 +14,7 @@ import type {
   AuditEventRecord,
   DeviceMetricsRecord,
   DeviceMode,
+  DevicePluginRuntimePayload,
   DevicePolicyConfig,
   DeviceRecord,
   EnvScope,
@@ -71,6 +72,13 @@ import {
   exchangeGitHubInstallationToken,
   fetchGitHubInstallationProfile,
 } from "../services/github-app.js";
+import {
+  findDevicePluginToolByNamespacedName,
+  invokeDevicePluginTool,
+  listEnabledDevicePluginToolsForUser,
+  runDevicePluginAction,
+  type DevicePluginLifecycleAction,
+} from "../plugins/device-plugins.service.js";
 import { RelayCoordinator } from "@myshell/relay";
 import {
   evaluateDevicePolicy,
@@ -1277,6 +1285,37 @@ export class MyShellStore {
           );
         }
         const payload = resolved.payload;
+        if (payload?.pluginId && payload?.pluginAction) {
+          if (payload.pluginAction === "invoke" && payload.pluginToolName) {
+            await invokeDevicePluginTool(
+              this,
+              userUid,
+              resolved.deviceId,
+              payload.pluginId,
+              payload.pluginToolName,
+              payload.pluginArguments ?? {},
+              { actor: resolved.requestedBy, approvalGranted: true, source: payload.source ?? "internal" },
+            );
+          } else {
+            await runDevicePluginAction(
+              this,
+              userUid,
+              resolved.deviceId,
+              payload.pluginId,
+              payload.pluginAction as DevicePluginLifecycleAction,
+              { actor: resolved.requestedBy, approvalGranted: true, source: payload.source ?? "internal" },
+            );
+          }
+          if (resolved.jobId) {
+            job = await this.repo.updateJobStatus(
+              userUid,
+              resolved.jobId,
+              "completed",
+              `Approved plugin action ${payload.pluginAction} executed.`,
+            );
+          }
+          return job ? { approval: resolved, job } : { approval: resolved };
+        }
         const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
           deviceId: resolved.deviceId,
           toolName: resolved.toolName,
@@ -3898,6 +3937,138 @@ export class MyShellStore {
       latencyMs,
       redactedCount: 0,
     };
+  }
+
+  hasLiveAgent(deviceId: string): boolean {
+    return this.relay.hasLiveAgent(deviceId);
+  }
+
+  async getDecryptedVaultSecret(userUid: string, secretId: string): Promise<string | undefined> {
+    return this.repo.resolveVaultSecretPlaintext(userUid, secretId);
+  }
+
+  async createPluginApprovalRequest(
+    userUid: string,
+    input: {
+      deviceId: string;
+      deviceName: string;
+      toolName: string;
+      risk: OperationRisk;
+      requestedBy: string;
+      reason: string;
+      payload: ApprovalExecutionPayload;
+    },
+  ): Promise<ApprovalRequestRecord> {
+    const reqRecord: ApprovalRequestRecord = {
+      id: `apr-plg-${crypto.randomBytes(4).toString("hex")}`,
+      createdAt: new Date().toISOString(),
+      deviceId: input.deviceId,
+      deviceName: input.deviceName,
+      toolName: input.toolName,
+      risk: input.risk,
+      payload: input.payload,
+      requestedBy: input.requestedBy,
+      status: "pending",
+      reason: input.reason,
+    };
+    await this.repo.insertApprovalRequest(userUid, reqRecord);
+    return reqRecord;
+  }
+
+  async dispatchPluginCommand(
+    userUid: string,
+    input: {
+      deviceId: string;
+      toolName: string;
+      risk: OperationRisk;
+      actor: string;
+      pluginPayload: DevicePluginRuntimePayload;
+      approvalGranted?: boolean;
+      source?: "mcp" | "console" | "internal";
+    },
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    output?: string;
+    redactedCount: number;
+    lifecycleState: string;
+  }> {
+    const device = await this.repo.getDevice(userUid, input.deviceId);
+    if (!device) {
+      return { allowed: false, reason: "device-not-found", redactedCount: 0, lifecycleState: "rejected" };
+    }
+    if (!this.relay.hasLiveAgent(device.id)) {
+      return {
+        allowed: false,
+        reason: device.status === "offline" ? "device-offline" : "live-tunnel-required",
+        redactedCount: 0,
+        lifecycleState: "rejected",
+      };
+    }
+
+    const envelope = this.relay.createEnvelope(device.id, {
+      toolName: input.toolName,
+      toolGroup: "plugins",
+      risk: input.risk,
+      pluginPayload: input.pluginPayload,
+      source: input.source ?? "console",
+      policy: device.policy,
+      ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+    });
+    const liveRes = await this.relay.dispatchToLiveAgent(envelope);
+    const allowed = Boolean(liveRes.result?.allowed);
+    const reason = liveRes.result?.reason ?? liveRes.error ?? "live-agent-dispatch-failed";
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "plugins",
+      action: input.toolName,
+      risk: input.risk,
+      decision: allowed ? "permitted" : "denied",
+      reason,
+      actor: input.actor,
+      lifecycleState: liveRes.lifecycleState,
+    });
+    return {
+      allowed,
+      reason,
+      ...(liveRes.result?.output !== undefined ? { output: liveRes.result.output } : {}),
+      redactedCount: liveRes.result?.redactedCount ?? 0,
+      lifecycleState: liveRes.lifecycleState,
+    };
+  }
+
+  listDevicePluginToolsForMcp(userUid: string) {
+    return listEnabledDevicePluginToolsForUser(userUid).map(({ plugin, tool }) => ({
+      namespacedName: tool.namespacedName,
+      pluginName: plugin.name,
+      deviceId: plugin.deviceId,
+      toolName: tool.toolName,
+      description: tool.description,
+      ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
+      risk: tool.risk,
+    }));
+  }
+
+  async invokeDevicePluginToolForMcp(
+    userUid: string,
+    namespacedName: string,
+    args: Record<string, unknown>,
+    actor: string,
+  ) {
+    const match = findDevicePluginToolByNamespacedName(userUid, namespacedName);
+    if (!match) {
+      return { allowed: false, reason: "plugin-tool-not-found", redactedCount: 0 };
+    }
+    return invokeDevicePluginTool(
+      this,
+      userUid,
+      match.plugin.deviceId,
+      match.plugin.id,
+      match.tool.toolName,
+      args,
+      { actor, source: "mcp" },
+    );
   }
 }
 

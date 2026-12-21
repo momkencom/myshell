@@ -110,6 +110,10 @@ export interface ApprovalExecutionPayload {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  pluginId?: string;
+  pluginAction?: string;
+  pluginToolName?: string;
+  pluginArguments?: Record<string, unknown>;
 }
 
 export interface ApprovalRequestRecord {
@@ -469,4 +473,166 @@ export interface PlatformOverviewResponse {
   mcpTokens: McpClientTokenRecord[];
   jobs: JobRecord[];
 }
+
+export type DevicePluginSourceType = "recipe" | "github" | "package" | "local";
+export type DevicePluginTransport = "stdio-mcp" | "http-mcp" | "local-http" | "dual-http-mcp";
+export type DevicePluginAuthMode = "none" | "bearer" | "api-key" | "basic" | "custom-headers";
+export type DevicePluginStatus =
+  | "not-installed"
+  | "pending-approval"
+  | "installing"
+  | "installed"
+  | "running"
+  | "stopped"
+  | "error";
+
+export interface DevicePluginInstallStep {
+  label: string;
+  command: string;
+  args: string[];
+  workingSubdir?: string;
+}
+
+export interface DevicePluginCustomHeaderPublic {
+  name: string;
+  hasValue: boolean;
+  maskedHint?: string;
+  vaultSecretId?: string;
+}
+
+export interface DevicePluginAuthPublic {
+  mode: DevicePluginAuthMode;
+  hasToken?: boolean;
+  tokenMasked?: string;
+  tokenVaultSecretId?: string;
+  apiKeyName?: string;
+  apiKeyIn?: "header" | "query";
+  hasApiKey?: boolean;
+  apiKeyMasked?: string;
+  apiKeyVaultSecretId?: string;
+  basicUsername?: string;
+  hasBasicPassword?: boolean;
+  basicPasswordMasked?: string;
+  basicPasswordVaultSecretId?: string;
+  customHeaders?: DevicePluginCustomHeaderPublic[];
+}
+
+export interface DevicePluginEnvPublic {
+  key: string;
+  isSecret: boolean;
+  value?: string;
+  hasValue: boolean;
+  maskedHint?: string;
+  vaultSecretId?: string;
+}
+
+export interface DevicePluginToolRecord {
+  id: string;
+  pluginId: string;
+  deviceId: string;
+  toolName: string;
+  namespacedName: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  risk: OperationRisk;
+  enabled: boolean;
+  lastDiscoveredAt: string;
+}
+
+export interface DevicePluginRecord {
+  id: string;
+  deviceId: string;
+  slug: string;
+  name: string;
+  description: string;
+  recipeId?: string;
+  sourceType: DevicePluginSourceType;
+  sourceUrl?: string;
+  sourceRef?: string;
+  packageSpec?: string;
+  localPath?: string;
+  transport: DevicePluginTransport;
+  installSteps: DevicePluginInstallStep[];
+  command?: string;
+  args: string[];
+  workingSubdir?: string;
+  httpHost: string;
+  httpPort?: number;
+  healthPath: string;
+  mcpCommand?: string;
+  mcpArgs: string[];
+  mcpEndpointPath: string;
+  auth: DevicePluginAuthPublic;
+  env: DevicePluginEnvPublic[];
+  defaultRisk: OperationRisk;
+  exposeViaMcp: boolean;
+  status: DevicePluginStatus;
+  lastHealthAt?: string;
+  lastHealthMessage?: string;
+  lastError?: string;
+  lastLogs: string[];
+  tools: DevicePluginToolRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DevicePluginRecipe {
+  id: string;
+  name: string;
+  category: string;
+  descriptionEn: string;
+  descriptionAr: string;
+  repoUrl?: string;
+  defaultBranch?: string;
+  sourceType: DevicePluginSourceType;
+  transport: DevicePluginTransport;
+  prerequisites: string[];
+  installSteps: DevicePluginInstallStep[];
+  command?: string;
+  args: string[];
+  workingSubdir?: string;
+  httpHost: string;
+  httpPort?: number;
+  healthPath: string;
+  mcpCommand?: string;
+  mcpArgs: string[];
+  mcpEndpointPath: string;
+  defaultRisk: OperationRisk;
+  defaultAuthMode: DevicePluginAuthMode;
+  suggestedEnvKeys: string[];
+  docsUrl?: string;
+  warningEn?: string;
+  warningAr?: string;
+}
+
+export interface DevicePluginRuntimePayload {
+  pluginId: string;
+  slug: string;
+  sourceType: DevicePluginSourceType;
+  sourceUrl?: string;
+  sourceRef?: string;
+  packageSpec?: string;
+  localPath?: string;
+  transport: DevicePluginTransport;
+  installSteps?: DevicePluginInstallStep[];
+  command?: string;
+  args?: string[];
+  workingSubdir?: string;
+  httpHost?: string;
+  httpPort?: number;
+  healthPath?: string;
+  mcpCommand?: string;
+  mcpArgs?: string[];
+  mcpEndpointPath?: string;
+  authMode: DevicePluginAuthMode;
+  resolvedHeaders?: Record<string, string>;
+  resolvedQueryParams?: Record<string, string>;
+  resolvedEnv?: Record<string, string>;
+  toolName?: string;
+  toolArguments?: Record<string, unknown>;
+  httpMethod?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  httpPath?: string;
+  httpBody?: unknown;
+}
+
 

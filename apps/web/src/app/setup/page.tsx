@@ -2,96 +2,428 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { ShieldCheck, CheckCircle2 } from "lucide-react";
+import { useTheme } from "next-themes";
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Globe,
+  Moon,
+  RefreshCw,
+  Shield,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { authFetch } from "@/components/providers";
-import { useAuth, useLocale } from "@/components/providers";
+import { Input } from "@/components/ui/input";
+import { authFetch, useAuth, useLocale } from "@/components/providers";
 
 export default function SetupPage() {
   const router = useRouter();
   const { user, authLoading, refreshUser } = useAuth();
   const { locale, toggleLocale, t } = useLocale();
+  const { resolvedTheme, setTheme } = useTheme();
   const isAr = locale === "ar";
+  const [mounted, setMounted] = React.useState(false);
+
   const [needsSetup, setNeedsSetup] = React.useState<boolean | null>(null);
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [showConfirm, setShowConfirm] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
 
   React.useEffect(() => {
     let active = true;
     void authFetch("/v1/auth/setup/status", { cache: "no-store" })
       .then(async (res) => {
-        const data = await res.json() as { needsSetup?: boolean };
+        const data = (await res.json()) as { needsSetup?: boolean };
         if (active) setNeedsSetup(Boolean(data.needsSetup));
       })
-      .catch(() => { if (active) setError(isAr ? "تعذر التحقق من حالة الإعداد. حدّث الصفحة وحاول مرة أخرى." : "Unable to check setup status. Refresh and try again."); });
-    return () => { active = false; };
+      .catch(() => {
+        if (active) {
+          setError(
+            isAr
+              ? "تعذر التحقق من حالة الإعداد. حدّث الصفحة وحاول مرة أخرى."
+              : "Unable to check setup status. Refresh and try again.",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [isAr]);
 
   React.useEffect(() => {
     if (!authLoading && user?.isAdmin) router.replace("/console");
   }, [authLoading, user, router]);
 
+  const isDark = mounted && resolvedTheme === "dark";
+  const passwordTooShort = password.length > 0 && password.length < 12;
+  const passwordsMismatch = confirm.length > 0 && password !== confirm;
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (password !== confirm) { setError(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match."); return; }
+    if (password.length < 12) {
+      setError(
+        isAr
+          ? "يجب أن تتكون كلمة المرور من 12 حرفاً على الأقل."
+          : "Password must be at least 12 characters long.",
+      );
+      return;
+    }
+    if (password !== confirm) {
+      setError(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
+      return;
+    }
     setBusy(true);
     try {
       const response = await authFetch("/v1/auth/setup", {
         method: "POST",
         body: JSON.stringify({ displayName: name, email, password }),
       });
-      const data = await response.json() as { user?: { isAdmin?: boolean }; error?: string; message?: string };
+      const data = (await response.json()) as {
+        user?: { isAdmin?: boolean };
+        error?: string;
+        message?: string;
+      };
       if (!response.ok || !data.user?.isAdmin) {
         if (response.status === 409) setNeedsSetup(false);
-        throw new Error(data.error ?? data.message ?? (isAr ? "تعذر إعداد حساب المسؤول." : "Administrator setup failed."));
+        throw new Error(
+          data.error ??
+            data.message ??
+            (isAr ? "تعذر إعداد حساب المسؤول." : "Administrator setup failed."),
+        );
       }
       await refreshUser();
       router.replace("/console");
       router.refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : (isAr ? "تعذر إعداد حساب المسؤول." : "Administrator setup failed."));
-    } finally { setBusy(false); }
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : isAr
+            ? "تعذر إعداد حساب المسؤول."
+            : "Administrator setup failed.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
+  const principles = [
+    {
+      index: "01",
+      title: isAr ? "إعداد لمرة واحدة فقط" : "One-time workspace claim",
+      desc: isAr
+        ? "تُغلق هذه الصفحة تلقائياً ونهائياً بمجرد إنشاء أول حساب مسؤول."
+        : "This route closes permanently as soon as the first administrator account is saved.",
+    },
+    {
+      index: "02",
+      title: isAr ? "سياسة أمان محلية أولاً" : "Local-first policy authority",
+      desc: isAr
+        ? "تبدأ الأجهزة المرتبطة بوضع القراءة فقط ولا يمكن للسحابة تجاوز حدود الجهاز."
+        : "Paired devices start read-only, and cloud rules can never weaken local guardrails.",
+    },
+    {
+      index: "03",
+      title: isAr ? "وصول موحد للوحة والتحكم" : "Unified console & control plane",
+      desc: isAr
+        ? "يدير حسابك كلاً من مساحة عمل الأجهزة ومتجر التطبيقات ولوحة المشرف العام."
+        : "Your administrator account unlocks the tenant console, marketplace, and admin plane.",
+    },
+  ];
+
   return (
-    <main dir={locale === "ar" ? "rtl" : "ltr"} className="min-h-screen bg-background text-foreground flex items-center justify-center p-5">
-      <section aria-labelledby="setup-title" className="w-full max-w-md space-y-6 rounded-2xl border bg-card p-6 sm:p-8 shadow-sm">
-        <div className="flex items-center justify-between gap-3"><div className="flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary"><ShieldCheck className="size-6" aria-hidden="true" /></div><Button type="button" variant="outline" size="sm" onClick={toggleLocale} className="min-h-[40px]">{isAr ? "English" : "العربية"}</Button></div>
-        <div className="space-y-2">
-          <p className="text-xs font-semibold uppercase tracking-widest text-primary">MyShell · {isAr ? "الإعداد الأولي" : "First run"}</p>
-          <h1 id="setup-title" className="text-2xl font-bold tracking-tight">{isAr ? "إنشاء حساب المسؤول" : "Create administrator"}</h1>
-          <p className="text-sm leading-relaxed text-muted-foreground">{isAr ? "أنشئ حساب المالك الأول لتأمين مساحة عمل MyShell وإدارتها." : "Create the first owner account to secure and manage this MyShell workspace."}</p>
+    <div dir={isAr ? "rtl" : "ltr"} className="relative min-h-screen bg-background text-foreground flex flex-col">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 surface-grid opacity-55 [mask-image:radial-gradient(ellipse_at_top,black_30%,transparent_78%)]"
+      />
+
+      <header className="relative z-10 flex h-16 items-center justify-between gap-4 border-b border-border/80 bg-background/85 px-4 sm:px-6 lg:px-10 backdrop-blur-md">
+        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+          <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Shield className="size-4" aria-hidden="true" />
+          </span>
+          <span className="text-base font-bold tracking-tight">MyShell</span>
         </div>
-        {needsSetup === null ? <div role="status" aria-live="polite" className="space-y-2 text-sm text-muted-foreground"><p>{isAr ? "جارٍ التحقق من إمكانية الإعداد…" : "Checking setup availability…"}</p>{error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-destructive">{error}</p>}</div> : needsSetup ? (
-          <form onSubmit={(event) => void submit(event)} className="space-y-3">
-            <label htmlFor="setup-name" className="block space-y-1.5 text-sm font-medium">{isAr ? "اسم المسؤول" : "Administrator name"}
-              <input id="setup-name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} autoComplete="name" className="h-11 w-full rounded-lg border bg-background px-3 font-normal" placeholder={t.auth.displayNamePlaceholder} />
-            </label>
-            <label htmlFor="setup-email" className="block space-y-1.5 text-sm font-medium">{t.auth.emailPlaceholder}
-              <input id="setup-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" className="h-11 w-full rounded-lg border bg-background px-3 font-normal" placeholder="admin@example.com" dir="ltr" />
-            </label>
-            <label htmlFor="setup-password" className="block space-y-1.5 text-sm font-medium">{t.auth.passwordPlaceholder}
-              <input id="setup-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={256} autoComplete="new-password" className="h-11 w-full rounded-lg border bg-background px-3 font-normal" placeholder={isAr ? "12 حرفاً على الأقل" : "At least 12 characters"} />
-            </label>
-            <label htmlFor="setup-confirm" className="block space-y-1.5 text-sm font-medium">{isAr ? "تأكيد كلمة المرور" : "Confirm password"}
-              <input id="setup-confirm" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={12} maxLength={256} autoComplete="new-password" className="h-11 w-full rounded-lg border bg-background px-3 font-normal" placeholder={isAr ? "أعد إدخال كلمة المرور" : "Repeat your password"} />
-            </label>
-            {error && <p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={busy} aria-busy={busy} className="h-11 w-full">{busy ? (isAr ? "جارٍ إنشاء حساب المسؤول…" : "Creating administrator…") : (isAr ? "إنشاء حساب المسؤول" : "Create administrator account")}</Button>
-          </form>
-        ) : (
-          <div className="space-y-4">
-            <div role="status" className="flex items-start gap-2 rounded-lg border p-3 text-sm"><CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-600" aria-hidden="true" /><p>{isAr ? "اكتمل الإعداد الأولي بالفعل. تم إغلاق تسجيل حساب المسؤول نهائياً." : "Initial setup is already complete. Administrator registration is permanently closed."}</p></div>
-            <Button className="w-full min-h-[44px]" onClick={() => router.replace("/console")}>{isAr ? "الانتقال إلى تسجيل الدخول" : "Go to sign in"}</Button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={toggleLocale}
+            className="min-h-[38px] gap-1.5"
+          >
+            <Globe className="size-3.5" aria-hidden="true" />
+            <span>{isAr ? "English" : "العربية"}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => setTheme(isDark ? "light" : "dark")}
+            aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+            className="size-[38px]"
+          >
+            {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          </Button>
+        </div>
+      </header>
+
+      <main className="relative z-10 flex-1 mx-auto flex w-full max-w-5xl items-center px-4 py-10 sm:px-6 lg:py-16">
+        <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center lg:gap-14">
+          <div className="hidden lg:block lg:col-span-6 space-y-8">
+            <div className="space-y-4">
+              <p className="text-xs font-medium text-primary">
+                MyShell · {isAr ? "الإعداد الأولي" : "Initial setup"}
+              </p>
+              <h1 className="text-4xl font-bold tracking-tight leading-[1.15] text-foreground">
+                {isAr
+                  ? "أمّن مساحة عملك وابدأ إدارة أجهزتك."
+                  : "Claim your workspace and secure your fleet."}
+              </h1>
+              <p className="max-w-lg text-base leading-7 text-muted-foreground">
+                {isAr
+                  ? "أنشئ حساب المالك الأول للوصول إلى وحدة التحكم المركزية، وربط الأجهزة عبر وكلاء مشفرين، وتفعيل بوابة MCP."
+                  : "Create the first administrator account to manage paired devices, marketplace integrations, and the governed MCP gateway."}
+              </p>
+            </div>
+
+            <div className="divide-y divide-border/80 border-t border-border/80">
+              {principles.map((item) => (
+                <div key={item.index} className="flex gap-4 py-4">
+                  <span dir="ltr" className="font-mono text-xs font-semibold text-primary tabular-nums pt-0.5 shrink-0">
+                    {item.index}.
+                  </span>
+                  <div className="space-y-1">
+                    <h2 className="text-sm font-semibold text-foreground">{item.title}</h2>
+                    <p className="text-xs leading-6 text-muted-foreground">{item.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
-        )}
-        <p className="text-center text-xs text-muted-foreground">{isAr ? "تتوفر هذه الصفحة قبل إنشاء الحساب الأول فقط." : "This page is available only before the first account is created."}</p>
-      </section>
-    </main>
+
+          <section
+            aria-labelledby="setup-title"
+            className="w-full max-w-md mx-auto lg:max-w-none lg:col-span-6 rounded-xl border border-border bg-card p-6 sm:p-8 space-y-6"
+          >
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-primary lg:hidden">
+                <ShieldCheck className="size-4" aria-hidden="true" />
+                <span>MyShell · {isAr ? "الإعداد الأولي" : "Initial setup"}</span>
+              </div>
+              <h2 id="setup-title" className="text-xl sm:text-2xl font-bold tracking-tight">
+                {isAr ? "إنشاء حساب المسؤول" : "Create administrator"}
+              </h2>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {isAr
+                  ? "تتوفر هذه الخطوة مرة واحدة فقط قبل إنشاء الحساب الأول."
+                  : "Available once before the first administrator account is created."}
+              </p>
+            </div>
+
+            {needsSetup === null ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-col items-center justify-center gap-3 py-10 text-sm text-muted-foreground"
+              >
+                <RefreshCw className="size-5 animate-spin text-primary" aria-hidden="true" />
+                <p>{isAr ? "جارٍ التحقق من حالة الإعداد..." : "Checking setup availability..."}</p>
+                {error ? (
+                  <p
+                    role="alert"
+                    className="w-full rounded-md border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+              </div>
+            ) : needsSetup ? (
+              <form onSubmit={(event) => void submit(event)} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="setup-name" className="block text-xs font-medium text-foreground">
+                    {isAr ? "اسم المسؤول" : "Administrator name"}
+                  </label>
+                  <Input
+                    id="setup-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                    maxLength={100}
+                    autoComplete="name"
+                    className="h-11"
+                    placeholder={t.auth.displayNamePlaceholder}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="setup-email" className="block text-xs font-medium text-foreground">
+                    {t.auth.emailPlaceholder}
+                  </label>
+                  <Input
+                    id="setup-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    autoComplete="email"
+                    className="h-11"
+                    placeholder="admin@company.com"
+                    dir="ltr"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="setup-password" className="block text-xs font-medium text-foreground">
+                    {t.auth.passwordPlaceholder}
+                  </label>
+                  <div className="relative">
+                    <Input
+                      id="setup-password"
+                      type={showPassword ? "text" : "password"}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                      minLength={12}
+                      maxLength={256}
+                      autoComplete="new-password"
+                      aria-invalid={passwordTooShort || undefined}
+                      className="h-11 pe-11"
+                      placeholder={isAr ? "12 حرفاً على الأقل" : "At least 12 characters"}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={
+                        showPassword
+                          ? isAr
+                            ? "إخفاء كلمة المرور"
+                            : "Hide password"
+                          : isAr
+                            ? "إظهار كلمة المرور"
+                            : "Show password"
+                      }
+                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                    >
+                      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                  <p className={`text-[11px] tabular-nums ${passwordTooShort ? "text-destructive" : "text-muted-foreground"}`}>
+                    {passwordTooShort
+                      ? isAr
+                        ? `متبقٍ ${12 - password.length} حرفاً`
+                        : `${12 - password.length} more characters required`
+                      : isAr
+                        ? "استخدم 12 حرفاً على الأقل لحماية حساب المالك."
+                        : "Use at least 12 characters to protect the owner account."}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="setup-confirm" className="block text-xs font-medium text-foreground">
+                    {isAr ? "تأكيد كلمة المرور" : "Confirm password"}
+                  </label>
+                  <div className="relative">
+                    <Input
+                      id="setup-confirm"
+                      type={showConfirm ? "text" : "password"}
+                      value={confirm}
+                      onChange={(e) => setConfirm(e.target.value)}
+                      required
+                      minLength={12}
+                      maxLength={256}
+                      autoComplete="new-password"
+                      aria-invalid={passwordsMismatch || undefined}
+                      className="h-11 pe-11"
+                      placeholder={isAr ? "أعد إدخال كلمة المرور" : "Repeat your password"}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirm((prev) => !prev)}
+                      aria-label={
+                        showConfirm
+                          ? isAr
+                            ? "إخفاء تأكيد كلمة المرور"
+                            : "Hide confirmation password"
+                          : isAr
+                            ? "إظهار تأكيد كلمة المرور"
+                            : "Show confirmation password"
+                      }
+                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                    >
+                      {showConfirm ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
+                  {passwordsMismatch ? (
+                    <p className="text-[11px] text-destructive">
+                      {isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match."}
+                    </p>
+                  ) : null}
+                </div>
+
+                {error ? (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+                  >
+                    {error}
+                  </p>
+                ) : null}
+
+                <Button
+                  type="submit"
+                  size="lg"
+                  disabled={busy}
+                  aria-busy={busy}
+                  className="h-11 w-full font-semibold"
+                >
+                  {busy ? (
+                    <>
+                      <RefreshCw className="size-4 animate-spin" aria-hidden="true" />
+                      <span>{isAr ? "جارٍ إنشاء حساب المسؤول..." : "Creating administrator..."}</span>
+                    </>
+                  ) : isAr ? (
+                    "إنشاء حساب المسؤول"
+                  ) : (
+                    "Create administrator account"
+                  )}
+                </Button>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div
+                  role="status"
+                  className="flex items-start gap-3 rounded-lg border border-border bg-surface-sunken/70 p-4 text-sm"
+                >
+                  <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" aria-hidden="true" />
+                  <p className="leading-relaxed text-foreground">
+                    {isAr
+                      ? "اكتمل الإعداد الأولي بالفعل. تم إغلاق تسجيل حساب المسؤول نهائياً."
+                      : "Initial setup is already complete. Administrator registration is permanently closed."}
+                  </p>
+                </div>
+                <Button className="w-full h-11 font-semibold" onClick={() => router.replace("/console")}>
+                  {isAr ? "الانتقال إلى تسجيل الدخول" : "Go to sign in"}
+                </Button>
+              </div>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
   );
 }

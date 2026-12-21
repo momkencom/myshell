@@ -86,9 +86,9 @@ export function OverviewSection({
       />
 
       {overview.pendingApprovals > 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-amber-900/60 dark:bg-amber-950/25">
-          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-amber-900 dark:text-amber-200">
-            <ShieldAlert className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+        <div className="flex flex-col gap-3 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-foreground">
+            <ShieldAlert className="size-4 shrink-0 text-warning" aria-hidden="true" />
             <span className="tabular-nums">
               {overview.pendingApprovals} {t.approvals.pendingBanner}
             </span>

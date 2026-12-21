@@ -1,0 +1,1788 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import type {
+  DevicePluginAuthMode,
+  DevicePluginInstallStep,
+  DevicePluginRecipe,
+  DevicePluginRecord,
+  DevicePluginSourceType,
+  DevicePluginStatus,
+  DevicePluginToolRecord,
+  DevicePluginTransport,
+  DeviceRecord,
+  OperationRisk,
+  SecretVaultRecord,
+} from "@myshell/contracts";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  ExternalLink,
+  KeyRound,
+  Play,
+  Plug,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Server,
+  ShieldAlert,
+  Square,
+  Terminal,
+  Trash2,
+  Wrench,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { authFetch, useLocale } from "@/components/providers";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+
+interface DevicePluginsSectionProps {
+  device: DeviceRecord;
+}
+
+interface CustomHeaderDraft {
+  name: string;
+  value: string;
+  vaultSecretId: string;
+  keepExisting: boolean;
+  maskedHint?: string;
+}
+
+interface EnvDraft {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  vaultSecretId: string;
+  keepExisting: boolean;
+  maskedHint?: string;
+}
+
+interface PluginFormState {
+  editingId: string | null;
+  recipeId?: string;
+  name: string;
+  slug: string;
+  description: string;
+  sourceType: DevicePluginSourceType;
+  sourceUrl: string;
+  sourceRef: string;
+  packageSpec: string;
+  localPath: string;
+  transport: DevicePluginTransport;
+  installSteps: DevicePluginInstallStep[];
+  command: string;
+  argsText: string;
+  workingSubdir: string;
+  httpHost: string;
+  httpPort: string;
+  healthPath: string;
+  mcpCommand: string;
+  mcpArgsText: string;
+  mcpEndpointPath: string;
+  defaultRisk: OperationRisk;
+  exposeViaMcp: boolean;
+  authMode: DevicePluginAuthMode;
+  bearerToken: string;
+  bearerVaultSecretId: string;
+  apiKeyName: string;
+  apiKeyIn: "header" | "query";
+  apiKey: string;
+  apiKeyVaultSecretId: string;
+  basicUsername: string;
+  basicPassword: string;
+  basicVaultSecretId: string;
+  customHeaders: CustomHeaderDraft[];
+  envEntries: EnvDraft[];
+}
+
+function emptyFormState(): PluginFormState {
+  return {
+    editingId: null,
+    name: "",
+    slug: "",
+    description: "",
+    sourceType: "local",
+    sourceUrl: "",
+    sourceRef: "main",
+    packageSpec: "",
+    localPath: "",
+    transport: "stdio-mcp",
+    installSteps: [],
+    command: "",
+    argsText: "",
+    workingSubdir: "",
+    httpHost: "127.0.0.1",
+    httpPort: "",
+    healthPath: "/health",
+    mcpCommand: "",
+    mcpArgsText: "",
+    mcpEndpointPath: "/mcp",
+    defaultRisk: "write",
+    exposeViaMcp: true,
+    authMode: "none",
+    bearerToken: "",
+    bearerVaultSecretId: "",
+    apiKeyName: "X-API-Key",
+    apiKeyIn: "header",
+    apiKey: "",
+    apiKeyVaultSecretId: "",
+    basicUsername: "",
+    basicPassword: "",
+    basicVaultSecretId: "",
+    customHeaders: [],
+    envEntries: [],
+  };
+}
+
+function formFromRecipe(recipe: DevicePluginRecipe): PluginFormState {
+  return {
+    editingId: null,
+    recipeId: recipe.id,
+    name: recipe.name,
+    slug: recipe.id,
+    description: recipe.descriptionEn,
+    sourceType: recipe.sourceType,
+    sourceUrl: recipe.repoUrl ?? "",
+    sourceRef: recipe.defaultBranch ?? "main",
+    packageSpec: "",
+    localPath: "",
+    transport: recipe.transport,
+    installSteps: recipe.installSteps.map((s) => ({ ...s, args: [...s.args] })),
+    command: recipe.command ?? "",
+    argsText: recipe.args.join("\n"),
+    workingSubdir: recipe.workingSubdir ?? "",
+    httpHost: recipe.httpHost || "127.0.0.1",
+    httpPort: recipe.httpPort ? String(recipe.httpPort) : "",
+    healthPath: recipe.healthPath || "/health",
+    mcpCommand: recipe.mcpCommand ?? "",
+    mcpArgsText: recipe.mcpArgs.join("\n"),
+    mcpEndpointPath: recipe.mcpEndpointPath || "/mcp",
+    defaultRisk: recipe.defaultRisk,
+    exposeViaMcp: true,
+    authMode: recipe.defaultAuthMode,
+    bearerToken: "",
+    bearerVaultSecretId: "",
+    apiKeyName: "X-API-Key",
+    apiKeyIn: "header",
+    apiKey: "",
+    apiKeyVaultSecretId: "",
+    basicUsername: "",
+    basicPassword: "",
+    basicVaultSecretId: "",
+    customHeaders: [],
+    envEntries: recipe.suggestedEnvKeys.map((key) => ({
+      key,
+      value: "",
+      isSecret: /key|token|secret|pass/i.test(key),
+      vaultSecretId: "",
+      keepExisting: false,
+    })),
+  };
+}
+
+function formFromPlugin(plugin: DevicePluginRecord): PluginFormState {
+  return {
+    editingId: plugin.id,
+    ...(plugin.recipeId ? { recipeId: plugin.recipeId } : {}),
+    name: plugin.name,
+    slug: plugin.slug,
+    description: plugin.description,
+    sourceType: plugin.sourceType,
+    sourceUrl: plugin.sourceUrl ?? "",
+    sourceRef: plugin.sourceRef ?? "main",
+    packageSpec: plugin.packageSpec ?? "",
+    localPath: plugin.localPath ?? "",
+    transport: plugin.transport,
+    installSteps: plugin.installSteps.map((s) => ({ ...s, args: [...s.args] })),
+    command: plugin.command ?? "",
+    argsText: plugin.args.join("\n"),
+    workingSubdir: plugin.workingSubdir ?? "",
+    httpHost: plugin.httpHost || "127.0.0.1",
+    httpPort: plugin.httpPort ? String(plugin.httpPort) : "",
+    healthPath: plugin.healthPath || "/health",
+    mcpCommand: plugin.mcpCommand ?? "",
+    mcpArgsText: plugin.mcpArgs.join("\n"),
+    mcpEndpointPath: plugin.mcpEndpointPath || "/mcp",
+    defaultRisk: plugin.defaultRisk,
+    exposeViaMcp: plugin.exposeViaMcp,
+    authMode: plugin.auth.mode,
+    bearerToken: "",
+    bearerVaultSecretId: plugin.auth.tokenVaultSecretId ?? "",
+    apiKeyName: plugin.auth.apiKeyName ?? "X-API-Key",
+    apiKeyIn: plugin.auth.apiKeyIn ?? "header",
+    apiKey: "",
+    apiKeyVaultSecretId: plugin.auth.apiKeyVaultSecretId ?? "",
+    basicUsername: plugin.auth.basicUsername ?? "",
+    basicPassword: "",
+    basicVaultSecretId: plugin.auth.basicPasswordVaultSecretId ?? "",
+    customHeaders: (plugin.auth.customHeaders ?? []).map((h) => ({
+      name: h.name,
+      value: "",
+      vaultSecretId: h.vaultSecretId ?? "",
+      keepExisting: h.hasValue,
+      ...(h.maskedHint ? { maskedHint: h.maskedHint } : {}),
+    })),
+    envEntries: plugin.env.map((e) => ({
+      key: e.key,
+      value: e.isSecret ? "" : (e.value ?? ""),
+      isSecret: e.isSecret,
+      vaultSecretId: e.vaultSecretId ?? "",
+      keepExisting: e.isSecret && e.hasValue,
+      ...(e.maskedHint ? { maskedHint: e.maskedHint } : {}),
+    })),
+  };
+}
+
+function splitArgsLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+function StatusDisplay({ status, ar }: { status: DevicePluginStatus; ar: boolean }) {
+  switch (status) {
+    case "running":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+          <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{ar ? "يعمل" : "Running"}</span>
+        </span>
+      );
+    case "installed":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-info">
+          <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{ar ? "مثبّت" : "Installed"}</span>
+        </span>
+      );
+    case "pending-approval":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-warning">
+          <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{ar ? "بانتظار الموافقة" : "Pending approval"}</span>
+        </span>
+      );
+    case "installing":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-info">
+          <RefreshCw className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+          <span>{ar ? "جارٍ التثبيت" : "Installing"}</span>
+        </span>
+      );
+    case "error":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-destructive">
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{ar ? "خطأ" : "Error"}</span>
+        </span>
+      );
+    case "stopped":
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Square className="size-3 shrink-0" aria-hidden="true" />
+          <span>{ar ? "متوقف" : "Stopped"}</span>
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Plug className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{ar ? "غير مثبّت" : "Not installed"}</span>
+        </span>
+      );
+  }
+}
+
+export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
+  const { locale } = useLocale();
+  const ar = locale === "ar";
+
+  const [plugins, setPlugins] = React.useState<DevicePluginRecord[]>([]);
+  const [recipes, setRecipes] = React.useState<DevicePluginRecipe[]>([]);
+  const [vaultSecrets, setVaultSecrets] = React.useState<SecretVaultRecord[]>([]);
+  const [liveTunnel, setLiveTunnel] = React.useState<boolean>(Boolean(device.liveTunnelConnected));
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
+
+  const [search, setSearch] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "running" | "stopped" | "attention">("all");
+
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [showRecipes, setShowRecipes] = React.useState(false);
+  const [showEditor, setShowEditor] = React.useState(false);
+  const [form, setForm] = React.useState<PluginFormState>(emptyFormState);
+  const [saving, setSaving] = React.useState(false);
+  const [actionBusy, setActionBusy] = React.useState<string | null>(null);
+
+  const [testingTool, setTestingTool] = React.useState<DevicePluginToolRecord | null>(null);
+  const [testArgsJson, setTestArgsJson] = React.useState("{}");
+  const [testOutput, setTestOutput] = React.useState<string | null>(null);
+  const [testError, setTestError] = React.useState<string | null>(null);
+  const [testingBusy, setTestingBusy] = React.useState(false);
+
+  const loadData = React.useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [pluginsRes, recipesRes, vaultRes] = await Promise.all([
+        authFetch(`/v1/devices/${encodeURIComponent(device.id)}/plugins`, { cache: "no-store" }),
+        authFetch("/v1/plugin-recipes", { cache: "no-store" }),
+        authFetch("/v1/vault", { cache: "no-store" }),
+      ]);
+      if (!pluginsRes.ok) throw new Error(ar ? "تعذر تحميل الإضافات." : "Failed to load device plugins.");
+      const pData = (await pluginsRes.json()) as {
+        plugins?: DevicePluginRecord[];
+        liveTunnelConnected?: boolean;
+      };
+      const list = Array.isArray(pData.plugins) ? pData.plugins : [];
+      setPlugins(list);
+      setLiveTunnel(Boolean(pData.liveTunnelConnected));
+      setSelectedId((prev) => (prev && list.some((p) => p.id === prev) ? prev : (list[0]?.id ?? null)));
+
+      if (recipesRes.ok) {
+        const rData = (await recipesRes.json()) as { recipes?: DevicePluginRecipe[] };
+        setRecipes(Array.isArray(rData.recipes) ? rData.recipes : []);
+      }
+      if (vaultRes.ok) {
+        const vData = (await vaultRes.json()) as { secrets?: SecretVaultRecord[] };
+        setVaultSecrets(Array.isArray(vData.secrets) ? vData.secrets : []);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : ar ? "تعذر تحميل الإضافات." : "Failed to load plugins.");
+    } finally {
+      setLoading(false);
+    }
+  }, [device.id, ar]);
+
+  React.useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const filteredPlugins = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return plugins.filter((p) => {
+      if (statusFilter === "running" && p.status !== "running") return false;
+      if (statusFilter === "stopped" && p.status !== "stopped" && p.status !== "installed" && p.status !== "not-installed") {
+        return false;
+      }
+      if (statusFilter === "attention" && p.status !== "error" && p.status !== "pending-approval") {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.slug.toLowerCase().includes(q) ||
+        p.transport.toLowerCase().includes(q) ||
+        (p.recipeId?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [plugins, search, statusFilter]);
+
+  const selectedPlugin = React.useMemo(
+    () => plugins.find((p) => p.id === selectedId) ?? null,
+    [plugins, selectedId],
+  );
+
+  const openRecipe = (recipe: DevicePluginRecipe) => {
+    setForm(formFromRecipe(recipe));
+    setShowRecipes(false);
+    setShowEditor(true);
+  };
+
+  const openCustomEditor = () => {
+    setForm(emptyFormState());
+    setShowRecipes(false);
+    setShowEditor(true);
+  };
+
+  const openEditPlugin = (plugin: DevicePluginRecord) => {
+    setForm(formFromPlugin(plugin));
+    setShowEditor(true);
+  };
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!form.name.trim()) {
+      toast.error(ar ? "اسم الإضافة مطلوب." : "Plugin name is required.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        name: form.name.trim(),
+        ...(form.slug.trim() ? { slug: form.slug.trim() } : {}),
+        description: form.description.trim(),
+        ...(form.recipeId ? { recipeId: form.recipeId } : {}),
+        sourceType: form.sourceType,
+        ...(form.sourceUrl.trim() ? { sourceUrl: form.sourceUrl.trim() } : {}),
+        ...(form.sourceRef.trim() ? { sourceRef: form.sourceRef.trim() } : {}),
+        ...(form.packageSpec.trim() ? { packageSpec: form.packageSpec.trim() } : {}),
+        ...(form.localPath.trim() ? { localPath: form.localPath.trim() } : {}),
+        transport: form.transport,
+        installSteps: form.installSteps,
+        ...(form.command.trim() ? { command: form.command.trim() } : {}),
+        args: splitArgsLines(form.argsText),
+        workingSubdir: form.workingSubdir.trim(),
+        httpHost: form.httpHost.trim() || "127.0.0.1",
+        ...(form.httpPort.trim() ? { httpPort: Number(form.httpPort.trim()) } : {}),
+        healthPath: form.healthPath.trim() || "/health",
+        ...(form.mcpCommand.trim() ? { mcpCommand: form.mcpCommand.trim() } : {}),
+        mcpArgs: splitArgsLines(form.mcpArgsText),
+        mcpEndpointPath: form.mcpEndpointPath.trim() || "/mcp",
+        defaultRisk: form.defaultRisk,
+        exposeViaMcp: form.exposeViaMcp,
+        auth: {
+          mode: form.authMode,
+          ...(form.authMode === "bearer"
+            ? {
+                ...(form.bearerToken.trim() ? { bearerToken: form.bearerToken.trim() } : {}),
+                ...(form.bearerVaultSecretId ? { tokenVaultSecretId: form.bearerVaultSecretId } : {}),
+              }
+            : {}),
+          ...(form.authMode === "api-key"
+            ? {
+                apiKeyName: form.apiKeyName.trim() || "X-API-Key",
+                apiKeyIn: form.apiKeyIn,
+                ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+                ...(form.apiKeyVaultSecretId ? { apiKeyVaultSecretId: form.apiKeyVaultSecretId } : {}),
+              }
+            : {}),
+          ...(form.authMode === "basic"
+            ? {
+                basicUsername: form.basicUsername.trim(),
+                ...(form.basicPassword ? { basicPassword: form.basicPassword } : {}),
+                ...(form.basicVaultSecretId ? { basicPasswordVaultSecretId: form.basicVaultSecretId } : {}),
+              }
+            : {}),
+          ...(form.authMode === "custom-headers"
+            ? {
+                customHeaders: form.customHeaders
+                  .filter((h) => h.name.trim())
+                  .map((h) => ({
+                    name: h.name.trim(),
+                    ...(h.value ? { value: h.value } : {}),
+                    ...(h.vaultSecretId ? { vaultSecretId: h.vaultSecretId } : {}),
+                    keepExisting: h.keepExisting && !h.value && !h.vaultSecretId,
+                  })),
+              }
+            : {}),
+        },
+        env: form.envEntries
+          .filter((e) => e.key.trim())
+          .map((e) => ({
+            key: e.key.trim(),
+            isSecret: e.isSecret,
+            ...(e.value ? { value: e.value } : {}),
+            ...(e.vaultSecretId ? { vaultSecretId: e.vaultSecretId } : {}),
+            keepExisting: e.keepExisting && !e.value && !e.vaultSecretId,
+          })),
+      };
+
+      const url = form.editingId
+        ? `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(form.editingId)}`
+        : `/v1/devices/${encodeURIComponent(device.id)}/plugins`;
+      const res = await authFetch(url, {
+        method: form.editingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { plugin?: DevicePluginRecord; error?: string };
+      if (!res.ok || !data.plugin) {
+        throw new Error(data.error || (ar ? "تعذر حفظ الإضافة." : "Failed to save plugin."));
+      }
+      toast.success(
+        form.editingId
+          ? ar ? "تم تحديث الإضافة بنجاح." : "Plugin updated."
+          : ar ? "تمت إضافة الإضافة بنجاح." : "Plugin created.",
+      );
+      setShowEditor(false);
+      await loadData();
+      setSelectedId(data.plugin.id);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : ar ? "تعذر حفظ الإضافة." : "Failed to save plugin.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAction = async (
+    plugin: DevicePluginRecord,
+    action: "install" | "start" | "stop" | "restart" | "health" | "discover" | "logs" | "uninstall",
+  ) => {
+    setActionBusy(`${plugin.id}:${action}`);
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(plugin.id)}/actions/${action}`,
+        { method: "POST" },
+      );
+      const data = (await res.json()) as {
+        allowed?: boolean;
+        reason?: string;
+        approvalRequired?: boolean;
+        approvalRequestId?: string;
+        plugin?: DevicePluginRecord;
+        toolsDiscovered?: number;
+        error?: string;
+      };
+      if (data.plugin) {
+        setPlugins((prev) => prev.map((p) => (p.id === data.plugin!.id ? data.plugin! : p)));
+      }
+      if (data.approvalRequired) {
+        toast.info(
+          ar
+            ? `يتطلب الأمر موافقة أمنية (${data.approvalRequestId ?? "قيد الانتظار"}).`
+            : `Approval required (${data.approvalRequestId ?? "pending"}). Review in Approvals.`,
+        );
+      } else if (data.allowed) {
+        toast.success(
+          action === "discover"
+            ? ar
+              ? `تم اكتشاف ${data.toolsDiscovered ?? 0} أداة.`
+              : `Discovered ${data.toolsDiscovered ?? 0} tools.`
+            : ar
+              ? "اكتمل الإجراء بنجاح."
+              : `Action ${action} completed.`,
+        );
+      } else {
+        toast.error(
+          ar
+            ? `تعذر تنفيذ ${action}: ${data.reason ?? data.error ?? "غير متاح"}`
+            : `Could not run ${action}: ${data.reason ?? data.error ?? "unavailable"}`,
+        );
+      }
+    } catch {
+      toast.error(ar ? "تعذر الاتصال بالخادم." : "Request failed.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleDelete = async (plugin: DevicePluginRecord) => {
+    setActionBusy(`${plugin.id}:delete`);
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(plugin.id)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok) throw new Error("delete-failed");
+      toast.success(ar ? "تم حذف الإضافة." : "Plugin removed.");
+      setSelectedId((prev) => (prev === plugin.id ? null : prev));
+      await loadData();
+    } catch {
+      toast.error(ar ? "تعذر حذف الإضافة." : "Failed to remove plugin.");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleToggleMcp = async (plugin: DevicePluginRecord, checked: boolean) => {
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(plugin.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ exposeViaMcp: checked }),
+        },
+      );
+      const data = (await res.json()) as { plugin?: DevicePluginRecord };
+      if (!res.ok || !data.plugin) throw new Error("update-failed");
+      setPlugins((prev) => prev.map((p) => (p.id === data.plugin!.id ? data.plugin! : p)));
+    } catch {
+      toast.error(ar ? "تعذر تحديث إعداد MCP." : "Failed to update MCP exposure.");
+    }
+  };
+
+  const handleToolUpdate = async (
+    plugin: DevicePluginRecord,
+    tool: DevicePluginToolRecord,
+    patch: { enabled?: boolean; risk?: OperationRisk },
+  ) => {
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(plugin.id)}/tools/${encodeURIComponent(tool.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        },
+      );
+      const data = (await res.json()) as { tool?: DevicePluginToolRecord };
+      if (!res.ok || !data.tool) throw new Error("tool-update-failed");
+      setPlugins((prev) =>
+        prev.map((p) =>
+          p.id !== plugin.id
+            ? p
+            : { ...p, tools: p.tools.map((t) => (t.id === tool.id ? data.tool! : t)) },
+        ),
+      );
+    } catch {
+      toast.error(ar ? "تعذر تحديث الأداة." : "Failed to update tool.");
+    }
+  };
+
+  const handleInvokeTool = async () => {
+    if (!selectedPlugin || !testingTool) return;
+    setTestingBusy(true);
+    setTestError(null);
+    setTestOutput(null);
+    try {
+      const parsed = testArgsJson.trim() ? (JSON.parse(testArgsJson) as Record<string, unknown>) : {};
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/${encodeURIComponent(selectedPlugin.id)}/tools/${encodeURIComponent(testingTool.id)}/invoke`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ arguments: parsed }),
+        },
+      );
+      const data = (await res.json()) as {
+        allowed?: boolean;
+        reason?: string;
+        output?: string;
+        approvalRequired?: boolean;
+        approvalRequestId?: string;
+      };
+      if (data.approvalRequired) {
+        setTestError(
+          ar
+            ? `يتطلب تنفيذ الأداة موافقة أمنية (${data.approvalRequestId ?? "pending"}).`
+            : `Approval required (${data.approvalRequestId ?? "pending"}). Approve in Approvals queue.`,
+        );
+      } else if (data.allowed) {
+        setTestOutput(data.output ?? "OK");
+      } else {
+        setTestError(data.reason ?? "Invocation failed");
+      }
+    } catch (err) {
+      setTestError(err instanceof Error ? err.message : "Invalid JSON arguments");
+    } finally {
+      setTestingBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Honest offline / tunnel warning */}
+      {!liveTunnel && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-sm">
+          <div className="flex items-start gap-2.5 text-warning">
+            <ShieldAlert className="size-4 mt-0.5 shrink-0" aria-hidden="true" />
+            <span>
+              {ar
+                ? "نفق الوكيل المحلي غير متصل حالياً. يمكنك حفظ الإعدادات والمصادقة الآن، لكن التثبيت والتشغيل واكتشاف الأدوات تتطلب اتصال الجهاز."
+                : "The live agent tunnel is currently offline. You can configure plugins and authentication now, but install, start, health checks, and tool discovery require the device to be connected."}
+            </span>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadData()} className="shrink-0">
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            <span>{ar ? "تحديث" : "Refresh"}</span>
+          </Button>
+        </div>
+      )}
+
+      {/* Toolbar */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={ar ? "ابحث في الإضافات..." : "Search plugins..."}
+              className="ps-9 h-9"
+            />
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-surface-sunken p-1 border border-border/70">
+            {(
+              [
+                { id: "all", label: ar ? "الكل" : "All" },
+                { id: "running", label: ar ? "يعمل" : "Running" },
+                { id: "stopped", label: ar ? "متوقف / جاهز" : "Stopped" },
+                { id: "attention", label: ar ? "يتطلب انتباهاً" : "Attention" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  statusFilter === tab.id
+                    ? "bg-card text-foreground border border-border/80"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button type="button" variant="outline" size="sm" onClick={() => setShowRecipes(true)}>
+            <Server className="size-4" aria-hidden="true" />
+            <span>{ar ? "تصفح الوصفات" : "Browse recipes"}</span>
+          </Button>
+          <Button type="button" size="sm" onClick={openCustomEditor}>
+            <Plus className="size-4" aria-hidden="true" />
+            <span>{ar ? "إضافة مخصصة" : "Add custom"}</span>
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {/* Loading skeleton */}
+      {loading ? (
+        <div className="rounded-xl border border-border bg-card divide-y divide-border/80">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="flex items-center justify-between px-5 py-4 animate-pulse">
+              <div className="space-y-2">
+                <div className="h-4 w-44 rounded bg-muted" />
+                <div className="h-3 w-72 rounded bg-muted/70" />
+              </div>
+              <div className="h-8 w-24 rounded bg-muted" />
+            </div>
+          ))}
+        </div>
+      ) : plugins.length === 0 ? (
+        /* Empty State */
+        <div className="rounded-xl border border-border bg-card px-6 py-14 text-center space-y-4">
+          <div className="mx-auto flex size-11 items-center justify-center rounded-xl bg-surface-sunken border border-border/80 text-primary">
+            <Plug className="size-5" aria-hidden="true" />
+          </div>
+          <div className="mx-auto max-w-md space-y-1.5">
+            <h3 className="text-base font-semibold text-foreground">
+              {ar ? "لا توجد إضافات محلية على هذا الجهاز بعد" : "No local plugins on this device yet"}
+            </h3>
+            <p className="text-sm leading-6 text-muted-foreground">
+              {ar
+                ? "ثبّت أو اربط خدمات محلية وخوادم MCP مثل HexStrike-AI مباشرة عبر نفق الجهاز الآمن بأي طريقة مصادقة."
+                : "Install or attach local HTTP services and MCP servers like HexStrike-AI directly over the device tunnel with any authentication method."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <Button type="button" onClick={() => setShowRecipes(true)}>
+              <Server className="size-4" aria-hidden="true" />
+              <span>{ar ? "تصفح الوصفات (HexStrike-AI)" : "Browse recipes (HexStrike-AI)"}</span>
+            </Button>
+            <Button type="button" variant="outline" onClick={openCustomEditor}>
+              <Plus className="size-4" aria-hidden="true" />
+              <span>{ar ? "إضافة خدمة مخصصة" : "Add custom plugin"}</span>
+            </Button>
+          </div>
+        </div>
+      ) : (
+        /* Split List + Detail Workspace */
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          <div className="xl:col-span-5 overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border/80 bg-surface-sunken/70 px-4 py-3 text-xs font-medium text-muted-foreground">
+              <span>{ar ? "الإضافات المسجلة" : "Configured plugins"}</span>
+              <span className="font-mono tabular-nums">{filteredPlugins.length}</span>
+            </div>
+            <div className="divide-y divide-border/80">
+              {filteredPlugins.length === 0 ? (
+                <div className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  {ar ? "لا توجد نتائج مطابقة للبحث." : "No plugins match the current filter."}
+                </div>
+              ) : (
+                filteredPlugins.map((plugin) => {
+                  const active = selectedId === plugin.id;
+                  return (
+                    <button
+                      key={plugin.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(plugin.id);
+                        setTestingTool(null);
+                        setTestOutput(null);
+                        setTestError(null);
+                      }}
+                      className={`w-full text-start px-4 py-3.5 transition-colors hover:bg-accent/50 ${
+                        active ? "bg-accent/70" : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-sm text-foreground truncate">{plugin.name}</span>
+                        <StatusDisplay status={plugin.status} ar={ar} />
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground font-mono" dir="ltr">
+                        <span>{plugin.transport}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{plugin.httpPort ? `${plugin.httpHost}:${plugin.httpPort}` : plugin.sourceType}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{plugin.tools.length} tools</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="xl:col-span-7">
+            {selectedPlugin ? (
+              <div className="rounded-xl border border-border bg-card overflow-hidden">
+                {/* Header */}
+                <div className="flex flex-col gap-3 border-b border-border/80 p-5 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-lg font-bold tracking-tight text-foreground">{selectedPlugin.name}</h3>
+                      <StatusDisplay status={selectedPlugin.status} ar={ar} />
+                    </div>
+                    <p className="text-xs text-muted-foreground font-mono" dir="ltr">
+                      {selectedPlugin.slug} · {selectedPlugin.sourceType} · {selectedPlugin.transport} · auth: {selectedPlugin.auth.mode}
+                    </p>
+                    {selectedPlugin.description && (
+                      <p className="text-sm text-muted-foreground pt-1">{selectedPlugin.description}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button type="button" variant="outline" size="sm" onClick={() => openEditPlugin(selectedPlugin)}>
+                      <Wrench className="size-3.5" aria-hidden="true" />
+                      <span>{ar ? "تعديل" : "Edit"}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={actionBusy === `${selectedPlugin.id}:delete`}
+                      onClick={() => void handleDelete(selectedPlugin)}
+                      className="text-destructive hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      <span>{ar ? "حذف" : "Remove"}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Action Bar */}
+                <div className="flex flex-wrap items-center gap-2 border-b border-border/80 bg-surface-sunken/50 px-5 py-3">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "install")}
+                  >
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "تثبيت / تحديث" : "Install"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "start")}
+                  >
+                    <Play className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "تشغيل" : "Start"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "stop")}
+                  >
+                    <Square className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "إيقاف" : "Stop"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "restart")}
+                  >
+                    <RotateCw className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "إعادة تشغيل" : "Restart"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "health")}
+                  >
+                    <Activity className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "فحص الحالة" : "Health"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(actionBusy)}
+                    onClick={() => void handleAction(selectedPlugin, "discover")}
+                  >
+                    <Search className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "اكتشاف الأدوات" : "Discover tools"}</span>
+                  </Button>
+                </div>
+
+                {/* Notices: Pending approval / Last error / Last health */}
+                <div className="space-y-4 p-5">
+                  {selectedPlugin.status === "pending-approval" && (
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/35 bg-warning/10 px-4 py-2.5 text-xs text-warning">
+                      <span>
+                        {ar
+                          ? "هذا الإجراء بانتظار موافقتك في قائمة الموافقات قبل التنفيذ على الجهاز."
+                          : "Waiting for approval in the Approvals queue before executing on the device."}
+                      </span>
+                      <Link href="/audit" className="font-semibold underline underline-offset-4 whitespace-nowrap">
+                        {ar ? "فتح الموافقات" : "Open approvals"}
+                      </Link>
+                    </div>
+                  )}
+                  {selectedPlugin.lastError && (
+                    <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-xs text-destructive font-mono" dir="ltr">
+                      {selectedPlugin.lastError}
+                    </div>
+                  )}
+
+                  {/* MCP Exposure row */}
+                  <div className="flex items-center justify-between gap-4 border-b border-border/80 pb-4">
+                    <div>
+                      <div className="text-sm font-medium text-foreground">
+                        {ar ? "إتاحة الأدوات عبر بوابة MCP" : "Expose tools via MCP gateway"}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {ar
+                          ? "تُنشر الأدوات المفعّلة تلقائياً بنطاق فريد للجهاز والإضافة وتخضع للسياسة المحلية."
+                          : "Enabled tools are federated under a device- and plugin-scoped namespace and obey local policy."}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={selectedPlugin.exposeViaMcp}
+                      onCheckedChange={(checked) => void handleToggleMcp(selectedPlugin, checked)}
+                    />
+                  </div>
+
+                  {/* Discovered tools */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-sm font-semibold text-foreground">
+                        {ar ? "الأدوات المكتشفة" : "Discovered tools"}
+                        <span className="ms-2 font-mono text-xs text-muted-foreground tabular-nums">
+                          ({selectedPlugin.tools.length})
+                        </span>
+                      </h4>
+                    </div>
+
+                    {selectedPlugin.tools.length === 0 ? (
+                      <div className="rounded-lg bg-surface-sunken/70 border border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
+                        {ar
+                          ? "لم تُكتشف أدوات بعد. شغّل الإضافة واضغط \"اكتشاف الأدوات\" لقراءة مخطط MCP الفعلي."
+                          : "No tools discovered yet. Start the plugin and click Discover tools to pull live schemas."}
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto border border-border/80 rounded-lg">
+                        <table className="w-full text-xs">
+                          <thead className="bg-surface-sunken/70 border-b border-border/80 text-muted-foreground">
+                            <tr>
+                              <th className="px-3 py-2 text-start font-medium">{ar ? "الأداة" : "Tool"}</th>
+                              <th className="px-3 py-2 text-start font-medium">{ar ? "المخاطرة" : "Risk"}</th>
+                              <th className="px-3 py-2 text-start font-medium">{ar ? "مفعّلة" : "Enabled"}</th>
+                              <th className="px-3 py-2 text-end font-medium">{ar ? "اختبار" : "Test"}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/80">
+                            {selectedPlugin.tools.map((tool) => (
+                              <tr key={tool.id} className="hover:bg-accent/30">
+                                <td className="px-3 py-2.5">
+                                  <div className="font-mono font-medium text-foreground" dir="ltr">
+                                    {tool.toolName}
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground font-mono truncate max-w-[260px]" dir="ltr">
+                                    {tool.namespacedName}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <select
+                                    value={tool.risk}
+                                    onChange={(e) =>
+                                      void handleToolUpdate(selectedPlugin, tool, {
+                                        risk: e.target.value as OperationRisk,
+                                      })
+                                    }
+                                    className="h-7 rounded border border-input bg-background px-2 text-xs"
+                                  >
+                                    <option value="read">read</option>
+                                    <option value="write">write</option>
+                                    <option value="destructive">destructive</option>
+                                    <option value="privileged">privileged</option>
+                                  </select>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <Switch
+                                    checked={tool.enabled}
+                                    onCheckedChange={(checked) =>
+                                      void handleToolUpdate(selectedPlugin, tool, { enabled: checked })
+                                    }
+                                  />
+                                </td>
+                                <td className="px-3 py-2.5 text-end">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2.5 text-xs"
+                                    onClick={() => {
+                                      setTestingTool(tool);
+                                      setTestArgsJson("{}");
+                                      setTestOutput(null);
+                                      setTestError(null);
+                                    }}
+                                  >
+                                    {ar ? "تشغيل" : "Run"}
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Inline tool test runner */}
+                  {testingTool && (
+                    <div className="space-y-3 border-t border-border/80 pt-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-foreground font-mono" dir="ltr">
+                          Test · {testingTool.toolName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTestingTool(null)}
+                          className="text-muted-foreground hover:text-foreground"
+                        >
+                          <X className="size-4" />
+                        </button>
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={testArgsJson}
+                        onChange={(e) => setTestArgsJson(e.target.value)}
+                        className="w-full rounded-lg border border-input bg-background p-3 font-mono text-xs"
+                        dir="ltr"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={testingBusy}
+                        onClick={() => void handleInvokeTool()}
+                      >
+                        <Play className="size-3.5" aria-hidden="true" />
+                        <span>{testingBusy ? (ar ? "جارٍ التنفيذ..." : "Running...") : (ar ? "تنفيذ الأداة" : "Execute tool")}</span>
+                      </Button>
+                      {testError && (
+                        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive font-mono" dir="ltr">
+                          {testError}
+                        </div>
+                      )}
+                      {testOutput !== null && (
+                        <pre className="max-h-56 overflow-auto rounded-lg bg-[oklch(0.14_0.018_258)] p-3 text-xs text-sky-100 font-mono" dir="ltr">
+                          {testOutput}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bounded logs */}
+                  <div className="space-y-2 border-t border-border/80 pt-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                        <Terminal className="size-4 text-primary" aria-hidden="true" />
+                        <span>{ar ? "السجلات" : "Runtime logs"}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          disabled={Boolean(actionBusy)}
+                          onClick={() => void handleAction(selectedPlugin, "logs")}
+                        >
+                          <RefreshCw className="size-3" aria-hidden="true" />
+                          <span>{ar ? "تحديث" : "Refresh"}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(selectedPlugin.lastLogs.join("\n"));
+                            toast.success(ar ? "تم نسخ السجلات." : "Logs copied.");
+                          }}
+                        >
+                          <Copy className="size-3" aria-hidden="true" />
+                          <span>{ar ? "نسخ" : "Copy"}</span>
+                        </Button>
+                      </div>
+                    </div>
+                    <pre
+                      dir="ltr"
+                      className="max-h-52 overflow-auto rounded-lg bg-[oklch(0.14_0.018_258)] p-3 font-mono text-[11px] leading-5 text-slate-200"
+                    >
+                      {selectedPlugin.lastLogs.length > 0
+                        ? selectedPlugin.lastLogs.join("\n")
+                        : "No logs captured yet. Start the plugin and click Refresh."}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Recipe Picker Overlay */}
+      {showRecipes && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border/80 px-6 py-4">
+              <div>
+                <h3 className="text-lg font-bold tracking-tight">{ar ? "وصفات الإضافات الجاهزة" : "Plugin recipes"}</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {ar
+                    ? "اختر وصفة مهيأة مسبقاً مثل HexStrike-AI أو ابدأ بإضافة مخصصة."
+                    : "Start from a pre-configured recipe like HexStrike-AI or build a custom plugin."}
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowRecipes(false)} className="text-muted-foreground hover:text-foreground">
+                <X className="size-5" />
+              </button>
+            </div>
+            <div className="divide-y divide-border/80">
+              {recipes.map((recipe) => (
+                <div key={recipe.id} className="p-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm text-foreground">{recipe.name}</span>
+                      <span className="text-xs text-muted-foreground font-mono" dir="ltr">
+                        · {recipe.transport} · {recipe.httpPort ? `:${recipe.httpPort}` : "stdio"}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-6 text-muted-foreground">
+                      {ar ? recipe.descriptionAr : recipe.descriptionEn}
+                    </p>
+                    {recipe.prerequisites.length > 0 && (
+                      <p className="text-[11px] text-muted-foreground font-mono" dir="ltr">
+                        Prerequisites: {recipe.prerequisites.join(", ")}
+                      </p>
+                    )}
+                    {(ar ? recipe.warningAr : recipe.warningEn) && (
+                      <p className="text-[11px] text-warning">{ar ? recipe.warningAr : recipe.warningEn}</p>
+                    )}
+                    {recipe.docsUrl && (
+                      <a
+                        href={recipe.docsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                      >
+                        <span>GitHub</span>
+                        <ExternalLink className="size-3 rtl:-scale-x-100" />
+                      </a>
+                    )}
+                  </div>
+                  <Button type="button" size="sm" onClick={() => openRecipe(recipe)} className="shrink-0">
+                    {ar ? "استخدام الوصفة" : "Use recipe"}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Plugin Modal */}
+      {showEditor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleSave}
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-xl border border-border bg-card"
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border/80 bg-card px-6 py-4">
+              <div>
+                <h3 className="text-lg font-bold tracking-tight">
+                  {form.editingId
+                    ? ar ? "تعديل الإضافة" : "Edit plugin"
+                    : ar ? "إضافة خدمة محلية أو خادم MCP" : "Add local service or MCP plugin"}
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {ar
+                    ? "تُشفّر جميع الأسرار وتُخزّن بشكل آمن للكتابة فقط ولا تعود للمتصفح بنص صريح."
+                    : "All secrets are encrypted at rest, write-only, and resolved solely inside the device tunnel."}
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowEditor(false)} className="text-muted-foreground hover:text-foreground">
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <div className="space-y-6 p-6">
+              {/* Basics */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-name">{ar ? "الاسم" : "Display name"}</Label>
+                  <Input
+                    id="plg-name"
+                    required
+                    value={form.name}
+                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                    placeholder="HexStrike-AI"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-slug">{ar ? "المعرّف المختصر" : "Slug"}</Label>
+                  <Input
+                    id="plg-slug"
+                    dir="ltr"
+                    disabled={Boolean(form.editingId)}
+                    value={form.slug}
+                    onChange={(e) => setForm((f) => ({ ...f, slug: e.target.value }))}
+                    placeholder="hexstrike-ai"
+                    className="font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="plg-desc">{ar ? "الوصف" : "Description"}</Label>
+                  <Input
+                    id="plg-desc"
+                    value={form.description}
+                    onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-source">{ar ? "المصدر" : "Source type"}</Label>
+                  <select
+                    id="plg-source"
+                    value={form.sourceType}
+                    onChange={(e) => setForm((f) => ({ ...f, sourceType: e.target.value as DevicePluginSourceType }))}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="recipe">{ar ? "وصفة جاهزة" : "Recipe"}</option>
+                    <option value="github">GitHub</option>
+                    <option value="package">{ar ? "حزمة (npm / pip)" : "Package"}</option>
+                    <option value="local">{ar ? "مسار محلي على الجهاز" : "Local path"}</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-transport">{ar ? "نمط الاتصال" : "Transport"}</Label>
+                  <select
+                    id="plg-transport"
+                    value={form.transport}
+                    onChange={(e) => setForm((f) => ({ ...f, transport: e.target.value as DevicePluginTransport }))}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="dual-http-mcp">Dual HTTP + MCP (HexStrike-AI)</option>
+                    <option value="stdio-mcp">MCP (stdio)</option>
+                    <option value="http-mcp">MCP (HTTP)</option>
+                    <option value="local-http">Local HTTP Service</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Source-specific */}
+              <div className="grid gap-4 sm:grid-cols-2 border-t border-border/80 pt-5">
+                {(form.sourceType === "github" || form.sourceType === "recipe") && (
+                  <>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="plg-repo">GitHub URL (HTTPS)</Label>
+                      <Input
+                        id="plg-repo"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.sourceUrl}
+                        onChange={(e) => setForm((f) => ({ ...f, sourceUrl: e.target.value }))}
+                        placeholder="https://github.com/0x4m4/hexstrike-ai.git"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-ref">{ar ? "الفرع أو الوسم" : "Branch / ref"}</Label>
+                      <Input
+                        id="plg-ref"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.sourceRef}
+                        onChange={(e) => setForm((f) => ({ ...f, sourceRef: e.target.value }))}
+                      />
+                    </div>
+                  </>
+                )}
+                {form.sourceType === "package" && (
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="plg-pkg">{ar ? "اسم الحزمة" : "Package spec"}</Label>
+                    <Input
+                      id="plg-pkg"
+                      dir="ltr"
+                      className="font-mono"
+                      value={form.packageSpec}
+                      onChange={(e) => setForm((f) => ({ ...f, packageSpec: e.target.value }))}
+                      placeholder="@modelcontextprotocol/server-filesystem"
+                    />
+                  </div>
+                )}
+                {form.sourceType === "local" && (
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="plg-local">{ar ? "المسار المحلي على الجهاز" : "Local directory path"}</Label>
+                    <Input
+                      id="plg-local"
+                      dir="ltr"
+                      className="font-mono"
+                      value={form.localPath}
+                      onChange={(e) => setForm((f) => ({ ...f, localPath: e.target.value }))}
+                      placeholder="/opt/hexstrike-ai"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Runtime & Endpoint */}
+              <div className="grid gap-4 sm:grid-cols-2 border-t border-border/80 pt-5">
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-cmd">{ar ? "أمر التشغيل" : "Start command"}</Label>
+                  <Input
+                    id="plg-cmd"
+                    dir="ltr"
+                    className="font-mono"
+                    value={form.command}
+                    onChange={(e) => setForm((f) => ({ ...f, command: e.target.value }))}
+                    placeholder="./hexstrike-env/bin/python"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-args">{ar ? "المعاملات (سطر لكل معامل)" : "Args (one per line)"}</Label>
+                  <textarea
+                    id="plg-args"
+                    rows={2}
+                    dir="ltr"
+                    value={form.argsText}
+                    onChange={(e) => setForm((f) => ({ ...f, argsText: e.target.value }))}
+                    className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs"
+                  />
+                </div>
+                {(form.transport === "local-http" || form.transport === "http-mcp" || form.transport === "dual-http-mcp") && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-host">{ar ? "المضيف المحلي" : "Loopback host"}</Label>
+                      <Input
+                        id="plg-host"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.httpHost}
+                        onChange={(e) => setForm((f) => ({ ...f, httpHost: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-port">{ar ? "المنفذ" : "Port"}</Label>
+                      <Input
+                        id="plg-port"
+                        dir="ltr"
+                        type="number"
+                        className="font-mono"
+                        value={form.httpPort}
+                        onChange={(e) => setForm((f) => ({ ...f, httpPort: e.target.value }))}
+                        placeholder="8888"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-health">{ar ? "مسار فحص الحالة" : "Health path"}</Label>
+                      <Input
+                        id="plg-health"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.healthPath}
+                        onChange={(e) => setForm((f) => ({ ...f, healthPath: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-mcp-path">{ar ? "مسار MCP HTTP" : "MCP endpoint path"}</Label>
+                      <Input
+                        id="plg-mcp-path"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.mcpEndpointPath}
+                        onChange={(e) => setForm((f) => ({ ...f, mcpEndpointPath: e.target.value }))}
+                      />
+                    </div>
+                  </>
+                )}
+                {(form.transport === "stdio-mcp" || form.transport === "dual-http-mcp") && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-mcp-cmd">{ar ? "أمر جسر MCP" : "MCP bridge command"}</Label>
+                      <Input
+                        id="plg-mcp-cmd"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.mcpCommand}
+                        onChange={(e) => setForm((f) => ({ ...f, mcpCommand: e.target.value }))}
+                        placeholder="./hexstrike-env/bin/python"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plg-mcp-args">{ar ? "معاملات MCP" : "MCP args (one per line)"}</Label>
+                      <textarea
+                        id="plg-mcp-args"
+                        rows={2}
+                        dir="ltr"
+                        value={form.mcpArgsText}
+                        onChange={(e) => setForm((f) => ({ ...f, mcpArgsText: e.target.value }))}
+                        className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Authentication */}
+              <div className="space-y-4 border-t border-border/80 pt-5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <KeyRound className="size-4 text-primary" aria-hidden="true" />
+                  <span>{ar ? "المصادقة والاعتمادات" : "Authentication & credentials"}</span>
+                </div>
+                <div className="flex flex-wrap gap-1 rounded-lg bg-surface-sunken p-1 border border-border/70 w-fit">
+                  {(["none", "bearer", "api-key", "basic", "custom-headers"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, authMode: mode }))}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                        form.authMode === mode
+                          ? "bg-card text-foreground border border-border/80"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+
+                {form.authMode === "bearer" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>Bearer token</Label>
+                      <Input
+                        type="password"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.bearerToken}
+                        onChange={(e) => setForm((f) => ({ ...f, bearerToken: e.target.value }))}
+                        placeholder={form.editingId ? "Leave blank to keep existing" : "tok_..."}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{ar ? "أو ربط من الخزنة" : "Or link Vault secret"}</Label>
+                      <select
+                        value={form.bearerVaultSecretId}
+                        onChange={(e) => setForm((f) => ({ ...f, bearerVaultSecretId: e.target.value }))}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="">{ar ? "— بدون —" : "— None —"}</option>
+                        {vaultSecrets.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {form.authMode === "api-key" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label>{ar ? "اسم المفتاح" : "Key name"}</Label>
+                      <Input
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.apiKeyName}
+                        onChange={(e) => setForm((f) => ({ ...f, apiKeyName: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{ar ? "الموضع" : "Location"}</Label>
+                      <select
+                        value={form.apiKeyIn}
+                        onChange={(e) => setForm((f) => ({ ...f, apiKeyIn: e.target.value as "header" | "query" }))}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="header">Header</option>
+                        <option value="query">Query param</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>API Key value</Label>
+                      <Input
+                        type="password"
+                        dir="ltr"
+                        className="font-mono"
+                        value={form.apiKey}
+                        onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>{ar ? "أو ربط من الخزنة" : "Or link Vault secret"}</Label>
+                      <select
+                        value={form.apiKeyVaultSecretId}
+                        onChange={(e) => setForm((f) => ({ ...f, apiKeyVaultSecretId: e.target.value }))}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="">{ar ? "— بدون —" : "— None —"}</option>
+                        {vaultSecrets.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {form.authMode === "basic" && (
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label>Username</Label>
+                      <Input
+                        dir="ltr"
+                        value={form.basicUsername}
+                        onChange={(e) => setForm((f) => ({ ...f, basicUsername: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Password</Label>
+                      <Input
+                        type="password"
+                        dir="ltr"
+                        value={form.basicPassword}
+                        onChange={(e) => setForm((f) => ({ ...f, basicPassword: e.target.value }))}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>Vault secret</Label>
+                      <select
+                        value={form.basicVaultSecretId}
+                        onChange={(e) => setForm((f) => ({ ...f, basicVaultSecretId: e.target.value }))}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="">—</option>
+                        {vaultSecrets.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {form.authMode === "custom-headers" && (
+                  <div className="space-y-2">
+                    {form.customHeaders.map((h, idx) => (
+                      <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                        <Input
+                          dir="ltr"
+                          className="font-mono"
+                          placeholder="X-Custom-Auth"
+                          value={h.name}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              customHeaders: f.customHeaders.map((item, i) =>
+                                i === idx ? { ...item, name: e.target.value } : item,
+                              ),
+                            }))
+                          }
+                        />
+                        <Input
+                          type="password"
+                          dir="ltr"
+                          className="font-mono"
+                          placeholder={h.maskedHint || "Header value"}
+                          value={h.value}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              customHeaders: f.customHeaders.map((item, i) =>
+                                i === idx ? { ...item, value: e.target.value, keepExisting: false } : item,
+                              ),
+                            }))
+                          }
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          onClick={() =>
+                            setForm((f) => ({
+                              ...f,
+                              customHeaders: f.customHeaders.filter((_, i) => i !== idx),
+                            }))
+                          }
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          customHeaders: [
+                            ...f.customHeaders,
+                            { name: "", value: "", vaultSecretId: "", keepExisting: false },
+                          ],
+                        }))
+                      }
+                    >
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      <span>{ar ? "إضافة ترويسة" : "Add header"}</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {/* Environment variables */}
+              <div className="space-y-3 border-t border-border/80 pt-5">
+                <div className="flex items-center justify-between">
+                  <Label>{ar ? "متغيرات البيئة" : "Environment variables"}</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        envEntries: [
+                          ...f.envEntries,
+                          { key: "", value: "", isSecret: true, vaultSecretId: "", keepExisting: false },
+                        ],
+                      }))
+                    }
+                  >
+                    <Plus className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "إضافة متغير" : "Add variable"}</span>
+                  </Button>
+                </div>
+                {form.envEntries.map((entry, idx) => (
+                  <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto_auto] items-center">
+                    <Input
+                      dir="ltr"
+                      className="font-mono"
+                      placeholder="HEXSTRIKE_API_KEY"
+                      value={entry.key}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          envEntries: f.envEntries.map((item, i) =>
+                            i === idx ? { ...item, key: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                    />
+                    <Input
+                      type={entry.isSecret ? "password" : "text"}
+                      dir="ltr"
+                      className="font-mono"
+                      placeholder={entry.maskedHint || "Value"}
+                      value={entry.value}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          envEntries: f.envEntries.map((item, i) =>
+                            i === idx ? { ...item, value: e.target.value, keepExisting: false } : item,
+                          ),
+                        }))
+                      }
+                    />
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={entry.isSecret}
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            envEntries: f.envEntries.map((item, i) =>
+                              i === idx ? { ...item, isSecret: e.target.checked } : item,
+                            ),
+                          }))
+                        }
+                      />
+                      <span>{ar ? "سري" : "Secret"}</span>
+                    </label>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      onClick={() =>
+                        setForm((f) => ({
+                          ...f,
+                          envEntries: f.envEntries.filter((_, i) => i !== idx),
+                        }))
+                      }
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Policy & MCP exposure */}
+              <div className="grid gap-4 sm:grid-cols-2 border-t border-border/80 pt-5 items-center">
+                <div className="space-y-1.5">
+                  <Label htmlFor="plg-risk">{ar ? "مستوى المخاطرة الافتراضي" : "Default risk level"}</Label>
+                  <select
+                    id="plg-risk"
+                    value={form.defaultRisk}
+                    onChange={(e) => setForm((f) => ({ ...f, defaultRisk: e.target.value as OperationRisk }))}
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                  >
+                    <option value="read">read</option>
+                    <option value="write">write</option>
+                    <option value="destructive">destructive</option>
+                    <option value="privileged">privileged</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-3 pt-4 sm:pt-0">
+                  <span className="text-sm font-medium">{ar ? "إتاحة عبر بوابة MCP" : "Expose via MCP"}</span>
+                  <Switch
+                    checked={form.exposeViaMcp}
+                    onCheckedChange={(checked) => setForm((f) => ({ ...f, exposeViaMcp: checked }))}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t border-border/80 bg-card px-6 py-4">
+              <Button type="button" variant="outline" onClick={() => setShowEditor(false)}>
+                {ar ? "إلغاء" : "Cancel"}
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving
+                  ? ar ? "جارٍ الحفظ..." : "Saving..."
+                  : form.editingId
+                    ? ar ? "حفظ التغييرات" : "Save changes"
+                    : ar ? "إضافة الإضافة" : "Create plugin"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

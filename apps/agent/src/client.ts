@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import type { AgentCredentialStore } from "./credentials.js";
-import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
+import type { DevicePluginRuntimePayload, DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
 import { collectHostMetrics } from "./metrics.js";
 
@@ -14,8 +14,9 @@ export interface AgentWireCommand {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
-  source?: "mcp" | "internal";
+  source?: "mcp" | "console" | "internal";
 }
 
 interface ExecuteEnvelope {
@@ -32,6 +33,15 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "browser.click",
   "browser.type",
   "metrics.snapshot",
+  "plugin.install",
+  "plugin.start",
+  "plugin.stop",
+  "plugin.restart",
+  "plugin.health",
+  "plugin.discover",
+  "plugin.invoke",
+  "plugin.logs",
+  "plugin.uninstall",
 ]);
 
 function boundedString(value: unknown, maxLength: number, required = false): value is string | undefined {
@@ -72,7 +82,9 @@ export function isValidExecuteEnvelope(
     !boundedString(payload.text, 16_384) ||
     !boundedString(payload.sessionId, 128) ||
     (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
-    (payload.source !== undefined && !["mcp", "internal"].includes(payload.source))
+    (payload.pluginPayload !== undefined &&
+      (typeof payload.pluginPayload !== "object" || payload.pluginPayload === null)) ||
+    (payload.source !== undefined && !["mcp", "console", "internal"].includes(payload.source))
   ) return false;
 
   return true;

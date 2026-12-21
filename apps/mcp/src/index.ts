@@ -60,6 +60,28 @@ export interface McpGatewayBackend {
     isError?: boolean;
     redactedCount: number;
   }>;
+  listDevicePluginToolsForMcp?(userUid: string): Array<{
+    namespacedName: string;
+    pluginName: string;
+    deviceId: string;
+    toolName: string;
+    description: string;
+    inputSchema?: Record<string, unknown>;
+    risk: OperationRisk;
+  }>;
+  invokeDevicePluginToolForMcp?(
+    userUid: string,
+    namespacedName: string,
+    args: Record<string, unknown>,
+    actor: string,
+  ): Promise<{
+    allowed: boolean;
+    reason: string;
+    approvalRequired?: boolean;
+    approvalRequestId?: string;
+    output?: string;
+    redactedCount: number;
+  }>;
   queueGatewayApprovalRequest?(
     userUid: string,
     input: {
@@ -714,9 +736,20 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           }
         }
 
+        const devicePluginTools = backend.listDevicePluginToolsForMcp
+          ? backend
+              .listDevicePluginToolsForMcp(userUid)
+              .filter((item) => item.risk === "read" || hasScope(verifiedToken, ["services:invoke"]))
+              .map((item) => ({
+                name: item.namespacedName,
+                description: `[Plugin · ${item.pluginName}] ${item.description || item.toolName}`,
+                inputSchema: item.inputSchema ?? { type: "object", properties: {} },
+              }))
+          : [];
+
         // Approval is a server-side decision. Never expose a client-controlled
         // approvalGranted flag in the public MCP tool schemas.
-        const allTools = [...baseTools, ...dynamicTools, ...federatedTools].map((tool) => {
+        const allTools = [...baseTools, ...dynamicTools, ...federatedTools, ...devicePluginTools].map((tool) => {
           const schema = tool.inputSchema as
             | { properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown }
             | undefined;
@@ -877,6 +910,68 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         }
         if (quotaConsumed?.warning) {
           quotaWarningSuffix = `\n\n[Quota Warning] ${quotaConsumed.usage.currentCalls}/${quotaConsumed.usage.monthlyQuota} calls used (${quotaConsumed.usage.percentUsed}%) on ${quotaConsumed.usage.tier} plan.`;
+        }
+
+        // 0. Route device-local plugin tools (plugin_<device>_<plugin>__<tool>) on both /mcp and /mcp/:slug
+        if (toolName.startsWith("plugin_") && backend.invokeDevicePluginToolForMcp) {
+          const pluginToolMeta = backend.listDevicePluginToolsForMcp
+            ? backend.listDevicePluginToolsForMcp(userUid).find((item) => item.namespacedName === toolName)
+            : undefined;
+          if (!pluginToolMeta) {
+            res.status(200).json({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `Plugin tool not found or disabled: ${toolName}` }],
+                isError: true,
+              },
+            });
+            return;
+          }
+          if (pluginToolMeta.risk !== "read" && !hasScope(verifiedToken, ["services:invoke"])) {
+            res.status(403).json({
+              jsonrpc: "2.0",
+              id,
+              error: {
+                code: -32003,
+                message: "Insufficient scope: services:invoke required for mutating plugin tool.",
+              },
+            });
+            return;
+          }
+          const safeArgs: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(args)) {
+            if (k !== "approvalGranted") safeArgs[k] = v;
+          }
+          const pluginRes = await backend.invokeDevicePluginToolForMcp(
+            userUid,
+            toolName,
+            safeArgs,
+            verifiedToken.name,
+          );
+          const failed = !pluginRes.allowed;
+          const text = pluginRes.allowed
+            ? (pluginRes.output ?? "OK")
+            : pluginRes.approvalRequired
+              ? `Approval required (${pluginRes.approvalRequestId ?? "pending"}). Approve in MyShell Console to execute.`
+              : `Plugin Error (${pluginRes.reason})`;
+          const redacted = redactSensitiveOutput(text);
+          res.status(200).json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: redacted.text }],
+              isError: failed,
+              meta: {
+                toolName,
+                ...(pluginRes.approvalRequired
+                  ? { approvalRequired: true, approvalId: pluginRes.approvalRequestId }
+                  : {}),
+                redactedCount: pluginRes.redactedCount + redacted.redactedCount,
+              },
+            },
+          });
+          return;
         }
 
         // 1. Check federated upstream MCP server tools (`prefix__toolName`)

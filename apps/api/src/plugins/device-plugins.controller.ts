@@ -1,0 +1,188 @@
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from "@nestjs/common";
+import type { OperationRisk } from "@myshell/contracts";
+import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { MyShellStore } from "../store/myshell.store.js";
+import {
+  createDevicePlugin,
+  deleteDevicePlugin,
+  type DevicePluginLifecycleAction,
+  getDevicePlugin,
+  invokeDevicePluginTool,
+  listDevicePluginsForDevice,
+  runDevicePluginAction,
+  updateDevicePlugin,
+  updateDevicePluginToolSettings,
+  type UpsertDevicePluginInput,
+} from "./device-plugins.service.js";
+import { listDevicePluginRecipes } from "./plugin-recipes.js";
+
+const VALID_ACTIONS = new Set<DevicePluginLifecycleAction>([
+  "install",
+  "start",
+  "stop",
+  "restart",
+  "health",
+  "discover",
+  "logs",
+  "uninstall",
+]);
+
+function mapPluginError(err: unknown): never {
+  const message = err instanceof Error ? err.message : "plugin-request-failed";
+  if (message === "plugin-slug-already-exists") {
+    throw new ConflictException({ error: message });
+  }
+  throw new BadRequestException({ error: message });
+}
+
+@UseGuards(LocalSessionGuard)
+@Controller("v1")
+export class DevicePluginsController {
+  constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
+  @Get("plugin-recipes")
+  listRecipes() {
+    return { recipes: listDevicePluginRecipes() };
+  }
+
+  @Get("devices/:deviceId/plugins")
+  async listPlugins(@CurrentUid() uid: string, @Param("deviceId") deviceId: string) {
+    const device = await this.store.getDevice(uid, deviceId);
+    if (!device) throw new NotFoundException({ error: "device-not-found" });
+    const plugins = await listDevicePluginsForDevice(uid, deviceId);
+    return {
+      plugins,
+      deviceStatus: device.status,
+      liveTunnelConnected: this.store.hasLiveAgent(device.id),
+    };
+  }
+
+  @Get("devices/:deviceId/plugins/:pluginId")
+  async getPlugin(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+  ) {
+    const plugin = await getDevicePlugin(uid, deviceId, pluginId);
+    if (!plugin) throw new NotFoundException({ error: "plugin-not-found" });
+    return { plugin };
+  }
+
+  @Post("devices/:deviceId/plugins")
+  async createPlugin(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body() body: UpsertDevicePluginInput,
+  ) {
+    const device = await this.store.getDevice(uid, deviceId);
+    if (!device) throw new NotFoundException({ error: "device-not-found" });
+    try {
+      const plugin = await createDevicePlugin(uid, deviceId, body);
+      return { plugin };
+    } catch (err) {
+      mapPluginError(err);
+    }
+  }
+
+  @Patch("devices/:deviceId/plugins/:pluginId")
+  async patchPlugin(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+    @Body() body: Partial<UpsertDevicePluginInput>,
+  ) {
+    try {
+      const plugin = await updateDevicePlugin(uid, deviceId, pluginId, body);
+      if (!plugin) throw new NotFoundException({ error: "plugin-not-found" });
+      return { plugin };
+    } catch (err) {
+      mapPluginError(err);
+    }
+  }
+
+  @Delete("devices/:deviceId/plugins/:pluginId")
+  async removePlugin(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+  ) {
+    const removed = deleteDevicePlugin(uid, deviceId, pluginId);
+    if (!removed) throw new NotFoundException({ error: "plugin-not-found" });
+    return { ok: true };
+  }
+
+  @Post("devices/:deviceId/plugins/:pluginId/actions/:action")
+  async performAction(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+    @Param("action") actionRaw: string,
+  ) {
+    if (!VALID_ACTIONS.has(actionRaw as DevicePluginLifecycleAction)) {
+      throw new BadRequestException({ error: "invalid-plugin-action" });
+    }
+    const action = actionRaw as DevicePluginLifecycleAction;
+    const result = await runDevicePluginAction(this.store, uid, deviceId, pluginId, action, {
+      actor: "workspace-owner",
+      source: "console",
+    });
+    if (result.reason === "plugin-not-found" || result.reason === "device-not-found") {
+      throw new NotFoundException({ error: result.reason });
+    }
+    return result;
+  }
+
+  @Patch("devices/:deviceId/plugins/:pluginId/tools/:toolId")
+  async patchTool(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+    @Param("toolId") toolId: string,
+    @Body() body: { enabled?: boolean; risk?: OperationRisk },
+  ) {
+    try {
+      const tool = await updateDevicePluginToolSettings(uid, deviceId, pluginId, toolId, body);
+      if (!tool) throw new NotFoundException({ error: "plugin-tool-not-found" });
+      return { tool };
+    } catch (err) {
+      mapPluginError(err);
+    }
+  }
+
+  @Post("devices/:deviceId/plugins/:pluginId/tools/:toolId/invoke")
+  async invokeTool(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Param("pluginId") pluginId: string,
+    @Param("toolId") toolId: string,
+    @Body() body: { arguments?: Record<string, unknown> },
+  ) {
+    const plugin = await getDevicePlugin(uid, deviceId, pluginId);
+    if (!plugin) throw new NotFoundException({ error: "plugin-not-found" });
+    const tool = plugin.tools.find((t) => t.id === toolId);
+    if (!tool) throw new NotFoundException({ error: "plugin-tool-not-found" });
+    const result = await invokeDevicePluginTool(
+      this.store,
+      uid,
+      deviceId,
+      pluginId,
+      tool.toolName,
+      body?.arguments && typeof body.arguments === "object" ? body.arguments : {},
+      { actor: "workspace-owner", source: "console" },
+    );
+    return result;
+  }
+}

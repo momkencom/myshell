@@ -703,11 +703,17 @@ export function MyShellDashboard() {
     ];
 
     return (
-      <div className="min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col">
-        <header className="flex h-14 items-center justify-between border-b bg-card/60 px-4 lg:px-10">
-          <div className="flex items-center gap-2.5">
-            <Shield className="size-5 text-primary" aria-hidden="true" />
-            <span className="text-base font-bold tracking-tight whitespace-nowrap">{t.brand}</span>
+      <div className="relative min-h-screen overflow-x-hidden bg-background text-foreground flex flex-col">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 surface-grid opacity-50 [mask-image:radial-gradient(ellipse_at_top,black_25%,transparent_75%)]"
+        />
+        <header className="relative z-10 flex h-16 items-center justify-between border-b border-border/80 bg-background/85 px-4 lg:px-10 backdrop-blur-md">
+          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <Shield className="size-4" aria-hidden="true" />
+            </span>
+            <span className="text-base font-bold tracking-tight whitespace-nowrap">MyShell</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button
@@ -715,7 +721,7 @@ export function MyShellDashboard() {
               variant="outline"
               size="sm"
               onClick={toggleLocale}
-              className="min-h-[40px] gap-1.5 whitespace-nowrap"
+              className="min-h-[38px] gap-1.5 whitespace-nowrap"
             >
               <Globe className="size-3.5" aria-hidden="true" />
               <span>{t.actions.switchLanguage}</span>
@@ -726,14 +732,14 @@ export function MyShellDashboard() {
               size="icon"
               onClick={() => setTheme(isDark ? "light" : "dark")}
               aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="size-10 shrink-0"
+              className="size-[38px] shrink-0"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </Button>
           </div>
         </header>
 
-        <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-10 lg:px-10 lg:py-16 flex items-center">
+        <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl px-4 py-8 lg:px-10 lg:py-10 flex items-center">
           <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center">
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-3">
@@ -741,7 +747,7 @@ export function MyShellDashboard() {
                   <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
                   <span>{t.subtitle}</span>
                 </div>
-                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight [text-wrap:balance] leading-[1.15]">
+                <h1 className="text-3xl sm:text-4xl font-bold tracking-tight [text-wrap:balance] leading-[1.22]">
                   {t.auth.signInTitle}
                 </h1>
                 <p className="text-sm sm:text-base text-muted-foreground leading-relaxed max-w-xl">
@@ -750,7 +756,7 @@ export function MyShellDashboard() {
               </div>
 
               <form
-                className="max-w-md space-y-3 rounded-xl border bg-card p-4"
+                className="max-w-md space-y-3 rounded-xl border border-border bg-card p-5 sm:p-6"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void handleSignIn();
@@ -762,7 +768,7 @@ export function MyShellDashboard() {
                     onChange={(event) => setAuthDisplayName(event.target.value)}
                     placeholder={t.auth.displayNamePlaceholder}
                     maxLength={100}
-                    className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                    className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
                   />
                 )}
                 <input
@@ -772,7 +778,7 @@ export function MyShellDashboard() {
                   value={authEmail}
                   onChange={(event) => setAuthEmail(event.target.value)}
                   placeholder={t.auth.emailPlaceholder}
-                  className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
                 />
                 <input
                   type="password"
@@ -784,7 +790,7 @@ export function MyShellDashboard() {
                   placeholder={
                     authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
                   }
-                  className="h-11 w-full rounded-md border bg-background px-3 text-sm"
+                  className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
                 />
                 <Button
                   type="submit"
@@ -886,19 +892,19 @@ export function MyShellDashboard() {
             </div>
 
             <div className="lg:col-span-6">
-              <div className="rounded-xl border bg-card p-5 sm:p-6 space-y-5">
-                <div className="flex items-center justify-between border-b pb-3.5">
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="flex items-center justify-between border-b border-border/80 bg-surface-sunken/70 px-5 py-3.5">
                   <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
                   <span className="font-mono text-xs text-muted-foreground">MCP · OAuth 2.1</span>
                 </div>
 
-                <div className="space-y-3" dir="ltr">
-                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
-                    <div className="flex items-center gap-3">
+                <div className="divide-y divide-border/80" dir="ltr">
+                  <div className="flex items-center justify-between px-5 py-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
                       <Blocks className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div>
-                        <div className="text-xs font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
-                        <div className="text-[11px] font-mono text-muted-foreground">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
+                        <div className="text-xs font-mono text-muted-foreground truncate">
                           PKCE + /.well-known/oauth-protected-resource
                         </div>
                       </div>
@@ -906,12 +912,12 @@ export function MyShellDashboard() {
                     <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
                   </div>
 
-                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
-                    <div className="flex items-center gap-3">
+                  <div className="flex items-center justify-between px-5 py-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
                       <Shield className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div>
-                        <div className="text-xs font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
-                        <div className="text-[11px] font-mono text-muted-foreground">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
+                        <div className="text-xs font-mono text-muted-foreground truncate">
                           Apps Marketplace · Vault · Scoped Env · MCP Tools
                         </div>
                       </div>
@@ -919,18 +925,18 @@ export function MyShellDashboard() {
                     <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
                   </div>
 
-                  <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-3">
-                    <div className="flex items-center gap-3">
+                  <div className="flex items-center justify-between px-5 py-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
                       <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div>
-                        <div className="text-xs font-semibold">Device Agent (/ws/agent)</div>
-                        <div className="text-[11px] font-mono text-muted-foreground">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold">Device Agent (/ws/agent)</div>
+                        <div className="text-xs font-mono text-muted-foreground truncate">
                           Browser Automation · Host Metrics · Local Policy
                         </div>
                       </div>
                     </div>
                     <ShieldCheck
-                      className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                      className="size-4 text-success shrink-0"
                       aria-hidden="true"
                     />
                   </div>
@@ -948,8 +954,10 @@ export function MyShellDashboard() {
       <a href="#main-content" className="sr-only z-[100] rounded-md bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:start-4 focus:top-4">{locale === "ar" ? "تجاوز إلى المحتوى" : "Skip to content"}</a>
       {/* Desktop Sidebar (256px logical-start) */}
       <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-e bg-card">
-        <div className="flex h-14 items-center gap-2.5 px-5 border-b shrink-0">
-          <Shield className="size-5 shrink-0 text-primary" aria-hidden="true" />
+        <div className="flex h-14 items-center gap-2.5 px-5 border-b border-border/80 shrink-0">
+          <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground shrink-0">
+            <Shield className="size-4" aria-hidden="true" />
+          </span>
           <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
             {t.brand}
           </span>
