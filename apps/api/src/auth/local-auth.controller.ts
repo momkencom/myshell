@@ -13,14 +13,14 @@ import {
   HttpStatus,
   UnauthorizedException,
   ConflictException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { assertSameOrigin } from "./origin.js";
 import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
   createInitialAdmin,
-  getDemoLoginAccounts,
   getInitialSetupStatus,
   listUserSessions,
   loginLocalUser,
@@ -108,11 +108,6 @@ export class LocalAuthController {
     return getInitialSetupStatus();
   }
 
-  @Get("demo-accounts")
-  demoAccounts() {
-    return getDemoLoginAccounts();
-  }
-
   @Get("social/providers")
   socialProviders() {
     return { providers: listSocialAuthProviders() };
@@ -158,10 +153,20 @@ export class LocalAuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     assertSameOrigin(req);
+    enforceRateLimit(req, "register", "initial-admin-bootstrap");
+    const configuredKey = process.env["MYSHELL_ADMIN_SETUP_KEY"];
+    if (!configuredKey || configuredKey.length < 32) {
+      throw new ServiceUnavailableException({ error: "admin-setup-key-not-configured" });
+    }
+    const suppliedKey = req.get("x-myshell-setup-key") ?? "";
+    const expected = Buffer.from(configuredKey, "utf8");
+    const supplied = Buffer.from(suppliedKey, "utf8");
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      throw new UnauthorizedException({ error: "invalid-admin-setup-key" });
+    }
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
-    enforceRateLimit(req, "register", body.email.trim().toLowerCase());
     try {
       const result = await createInitialAdmin({
         email: body.email,
