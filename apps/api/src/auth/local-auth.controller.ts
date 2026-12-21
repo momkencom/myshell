@@ -13,9 +13,11 @@ import {
   HttpStatus,
   UnauthorizedException,
   ConflictException,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { createHash } from "node:crypto";
+import { isValidAdminSetupKey } from "./setup-key.js";
 import { assertSameOrigin } from "./origin.js";
 import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
@@ -29,7 +31,6 @@ import {
   revokeOtherUserSessions,
   revokeUserSessionById,
   changeLocalPassword,
-  requestPasswordReset,
   completePasswordReset,
   resetPasswordAuthenticated,
 } from "./local-auth.js";
@@ -160,6 +161,14 @@ export class LocalAuthController {
   ) {
     assertSameOrigin(req);
     enforceRateLimit(req, "register", "initial-admin-bootstrap");
+    const configuredKey = process.env["MYSHELL_ADMIN_SETUP_KEY"];
+    if (!configuredKey || configuredKey.length < 32) {
+      throw new ServiceUnavailableException({ error: "admin-setup-key-not-configured" });
+    }
+    const suppliedKey = req.get("x-myshell-setup-key") ?? "";
+    if (!isValidAdminSetupKey(suppliedKey, configuredKey)) {
+      throw new UnauthorizedException({ error: "invalid-admin-setup-key" });
+    }
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });
     }
@@ -284,8 +293,7 @@ export class LocalAuthController {
     }
     const cleanEmail = body.email.trim().toLowerCase();
     enforceRateLimit(req, "password-reset-request", cleanEmail);
-    const result = await requestPasswordReset(cleanEmail);
-    return result;
+    throw new ServiceUnavailableException({ error: "password-reset-delivery-not-configured" });
   }
 
   @Post("password/reset")
