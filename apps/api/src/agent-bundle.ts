@@ -173,14 +173,15 @@ verify_sha256_if_available() {
   tmp_sum="$(mktemp)"
   if ! curl -fsSL --connect-timeout 5 "$checksum_url" -o "$tmp_sum" 2>/dev/null; then
     rm -f "$tmp_sum"
-    return 0
+    echo "[!] Required checksum unavailable: $checksum_url"
+    return 1
   fi
   local expected
   expected="$(awk 'NR==1 { print $1 }' "$tmp_sum" | tr -cd '0-9a-fA-F')"
   rm -f "$tmp_sum"
   if [ "\${#expected}" -ne 64 ]; then
-    echo "[!] Ignoring malformed checksum file at $checksum_url"
-    return 0
+    echo "[!] Malformed checksum file at $checksum_url"
+    return 1
   fi
   local actual=""
   if command -v sha256sum >/dev/null 2>&1; then
@@ -188,7 +189,8 @@ verify_sha256_if_available() {
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$target_file" | awk '{ print $1 }')"
   else
-    return 0
+    echo "[!] No SHA-256 utility available; refusing unverified agent"
+    return 1
   fi
   if [ "$(echo "$actual" | tr 'A-Z' 'a-z')" != "$(echo "$expected" | tr 'A-Z' 'a-z')" ]; then
     echo "[!] Checksum verification failed for $checksum_url"
@@ -447,17 +449,12 @@ function Try-InstallFromGitHubRelease {
     try {
       Invoke-WebRequest -Uri $AssetUrl -OutFile $TmpFile -UseBasicParsing
       if (-not (Test-Path $TmpFile) -or (Get-Item $TmpFile).Length -le 0) { throw "empty-download" }
-      try {
-        $SumText = (Invoke-WebRequest -Uri "$AssetUrl.sha256" -UseBasicParsing).Content
-        $Expected = (($SumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
-        if ($Expected.Length -eq 64) {
-          $Actual = (Get-FileHash -Path $TmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($Actual -ne $Expected) { throw "checksum-mismatch" }
-          Write-Host "[✓] Verified SHA-256 checksum ($Expected)" -ForegroundColor Green
-        }
-      } catch {
-        if ($_.Exception.Message -eq "checksum-mismatch") { throw }
-      }
+      $SumText = (Invoke-WebRequest -Uri "$AssetUrl.sha256" -UseBasicParsing).Content
+      $Expected = (($SumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
+      if ($Expected.Length -ne 64) { throw "invalid-checksum" }
+      $Actual = (Get-FileHash -Path $TmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($Actual -ne $Expected) { throw "checksum-mismatch" }
+      Write-Host "[✓] Verified SHA-256 checksum ($Expected)" -ForegroundColor Green
       Move-Item -Path $TmpFile -Destination $AgentPath -Force
       Write-Host "[✓] Downloaded standalone agent from GitHub Releases ($GitHubRepo @ $ReleaseTag)" -ForegroundColor Green
       return $true
