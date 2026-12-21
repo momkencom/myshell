@@ -176,6 +176,146 @@ function parseMcpToolsListResponse(
   return { ok: true, tools };
 }
 
+
+function validateMcpArguments(schema: Record<string, unknown> | undefined, args: Record<string, unknown>): string | null {
+  if (!schema) return null;
+  const validateValue = (value: unknown, shape: Record<string, unknown>, path: string): string | null => {
+    const type = shape["type"];
+    const matches = type === "object" ? isRecord(value)
+      : type === "array" ? Array.isArray(value)
+      : type === "string" ? typeof value === "string"
+      : type === "integer" ? typeof value === "number" && Number.isInteger(value)
+      : type === "number" ? typeof value === "number" && Number.isFinite(value)
+      : type === "boolean" ? typeof value === "boolean"
+      : type === "null" ? value === null
+      : true;
+    if (!matches) return `invalid-mcp-argument-type:${path}`;
+    if (Array.isArray(shape["enum"]) && !shape["enum"].some((item) => JSON.stringify(item) === JSON.stringify(value))) {
+      return `invalid-mcp-argument-enum:${path}`;
+    }
+    if (typeof value === "string") {
+      if (typeof shape["minLength"] === "number" && value.length < shape["minLength"]) return `mcp-argument-too-short:${path}`;
+      if (typeof shape["maxLength"] === "number" && value.length > shape["maxLength"]) return `mcp-argument-too-long:${path}`;
+    }
+    if (typeof value === "number") {
+      if (typeof shape["minimum"] === "number" && value < shape["minimum"]) return `mcp-argument-below-minimum:${path}`;
+      if (typeof shape["maximum"] === "number" && value > shape["maximum"]) return `mcp-argument-above-maximum:${path}`;
+    }
+    if (Array.isArray(value) && isRecord(shape["items"])) {
+      for (let index = 0; index < value.length; index++) {
+        const error = validateValue(value[index], shape["items"], `${path}[${index}]`);
+        if (error) return error;
+      }
+    }
+    if (isRecord(value)) {
+      const properties = isRecord(shape["properties"]) ? shape["properties"] : {};
+      const required = Array.isArray(shape["required"]) ? shape["required"].filter((key): key is string => typeof key === "string") : [];
+      for (const key of required) if (!(key in value)) return `missing-mcp-argument:${path}.${key}`;
+      if (shape["additionalProperties"] === false) {
+        for (const key of Object.keys(value)) if (!(key in properties)) return `unknown-mcp-argument:${path}.${key}`;
+      }
+      for (const [key, child] of Object.entries(value)) {
+        if (isRecord(properties[key])) {
+          const error = validateValue(child, properties[key], `${path}.${key}`);
+          if (error) return error;
+        }
+      }
+    }
+    return null;
+  };
+  return validateValue(args, schema, "arguments");
+}
+
+async function callDiscoveredMcpTool(
+  endpointUrl: string,
+  authHeaders: Record<string, string>,
+  toolName: string,
+  args: Record<string, unknown>,
+): Promise<{ response: Response; truncated: boolean }> {
+  const checked = validateServiceEndpointUrl(endpointUrl, "direct-http");
+  if (!checked.ok) throw new Error(checked.error);
+  const baseHeaders = {
+    ...authHeaders,
+    Accept: "application/json, text/event-stream",
+    "Content-Type": "application/json",
+  };
+  const send = async (payload: Record<string, unknown>, sessionId?: string, protocolVersion?: string) => {
+    const result = await fetchDirectService(checked.url.toString(), {
+      method: "POST",
+      headers: {
+        ...baseHeaders,
+        ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+        ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12_000),
+      maxResponseBytes: 256 * 1024,
+    });
+    if (result.truncated) throw new Error("mcp-response-too-large");
+    if (result.response.status < 200 || result.response.status >= 300) {
+      await readResponseTextLimited(result.response, 2 * 1024).catch(() => {});
+      throw new Error(`mcp-http-${result.response.status}`);
+    }
+    const body = await readResponseTextLimited(result.response, 256 * 1024);
+    if (body.truncated) throw new Error("mcp-response-too-large");
+    const contentType = result.response.headers.get("content-type") ?? "";
+    let parsed: unknown;
+    if (contentType.includes("text/event-stream")) {
+      for (const line of body.text.split(/\\r?\\n/)) {
+        if (!line.startsWith("data:")) continue;
+        try {
+          const candidate: unknown = JSON.parse(line.slice(5).trim());
+          if (isRecord(candidate) && candidate["jsonrpc"] === "2.0") { parsed = candidate; break; }
+        } catch { /* ignore non-JSON SSE frames */ }
+      }
+    } else if (body.text.trim()) {
+      try { parsed = JSON.parse(body.text); } catch { throw new Error("mcp-invalid-json-response"); }
+    }
+    return { parsed: isRecord(parsed) ? parsed : undefined, sessionId: result.response.headers.get("mcp-session-id") ?? sessionId };
+  };
+
+  const initialized = await send({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "MyShell", version: "1.0.0" } },
+  });
+  const init = initialized.parsed;
+  const initResult = init?.["result"];
+  if (!init || init["id"] !== 1 || init["error"] || !isRecord(initResult) || typeof initResult["protocolVersion"] !== "string") {
+    throw new Error("mcp-initialize-failed");
+  }
+  const protocolVersion = initResult["protocolVersion"];
+  const sessionId = initialized.sessionId;
+  const notification = await fetchDirectService(checked.url.toString(), {
+    method: "POST",
+    headers: {
+      ...baseHeaders,
+      ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      "MCP-Protocol-Version": protocolVersion,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    signal: AbortSignal.timeout(8_000),
+    maxResponseBytes: 8 * 1024,
+  });
+  if (notification.response.status < 200 || notification.response.status >= 300) {
+    throw new Error(`mcp-initialized-notification-http-${notification.response.status}`);
+  }
+  const called = await send({
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: toolName, arguments: args },
+  }, sessionId, protocolVersion);
+  const rpc = called.parsed;
+  if (!rpc || rpc["id"] !== 2 || rpc["error"] || !isRecord(rpc["result"])) {
+    throw new Error("mcp-tools-call-failed");
+  }
+  return {
+    response: new Response(JSON.stringify(rpc["result"]), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+    truncated: false,
+  };
+}
+
 @Injectable()
 export class MyShellStore {
   private readonly repo = new MyShellSqliteRepository();
