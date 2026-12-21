@@ -58,7 +58,7 @@ describe("agent-bundle", () => {
     expect(ps).not.toMatch(/\/v1\/agents\/enroll/);
     expect(ps).toMatch(/Try-InstallFromNpm/);
     expect(ps).toMatch(/Try-InstallFromGitHubRelease/);
-    expect(ps).toMatch(/agent\\.mjs\\.sha256/);
+    expect(ps).toMatch(/agent\.mjs\.sha256/);
   });
 
   it("falls back to GitHub Releases with SHA-256 verification when npm fails with E404", async () => {
@@ -95,7 +95,7 @@ describe("agent-bundle", () => {
       }
       if (req.url === "/agent.mjs.sha256") {
         res.writeHead(200, { "Content-Type": "text/plain" });
-        res.end(`${srvSha}  agent.mjs\\n`);
+        res.end(`${srvSha}  agent.mjs\n`);
         return;
       }
       res.writeHead(404);
