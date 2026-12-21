@@ -754,8 +754,12 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
     Accept: "application/json, text/event-stream",
     "Content-Type": "application/json",
   };
-  const send = async (payload: Record<string, unknown>, sessionId?: string) => {
-    const requestHeaders = { ...headers, ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}) };
+  const send = async (payload: Record<string, unknown>, sessionId?: string, protocolVersion?: string) => {
+    const requestHeaders = {
+      ...headers,
+      ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
+    };
     const result = await fetchDirectService(checked.url.toString(), {
       method: "POST",
       headers: requestHeaders,
@@ -806,7 +810,12 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
       return fail("mcp-initialize-invalid-result");
     }
     const sessionId = initialized.sessionId;
-    const notificationHeaders = { ...headers, ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}) };
+    const protocolVersion = result["protocolVersion"] as string;
+    const notificationHeaders = {
+      ...headers,
+      ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      "MCP-Protocol-Version": protocolVersion,
+    };
     const notification = await fetchDirectService(checked.url.toString(), {
       method: "POST",
       headers: notificationHeaders,
@@ -822,7 +831,7 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
       id: 2,
       method: "tools/list",
       params: {},
-    }, sessionId);
+    }, sessionId, protocolVersion);
     const listResponse = listed.parsed as Record<string, unknown> | undefined;
     const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
     if (!listResponse || listResponse["id"] !== 2 || listResponse["error"] || !Array.isArray(listResult?.["tools"])) {
