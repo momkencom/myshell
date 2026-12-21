@@ -44,6 +44,20 @@ services:
       start_period: 90s
       retries: 3
 
+  # Private browser automation MCP service. It is reachable only by containers on
+  # this Compose network; never publish its MCP port directly to the internet.
+  browser-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile.browser-mcp
+    expose:
+      - "8931"
+    init: true
+    restart: unless-stopped
+    shm_size: 1gb
+    security_opt:
+      - no-new-privileges:true
+
   db:
     image: postgres:16-alpine
     environment:
