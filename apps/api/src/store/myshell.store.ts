@@ -261,7 +261,7 @@ async function callDiscoveredMcpTool(
     const contentType = result.response.headers.get("content-type") ?? "";
     let parsed: unknown;
     if (contentType.includes("text/event-stream")) {
-      for (const line of body.text.split(/\\r?\\n/)) {
+      for (const line of body.text.split("\n")) {
         if (!line.startsWith("data:")) continue;
         try {
           const candidate: unknown = JSON.parse(line.slice(5).trim());
@@ -307,6 +307,7 @@ async function callDiscoveredMcpTool(
   if (!rpc || rpc["id"] !== 2 || rpc["error"] || !isRecord(rpc["result"])) {
     throw new Error("mcp-tools-call-failed");
   }
+  if (rpc["result"]["isError"] === true) throw new Error("mcp-tool-returned-error");
   return {
     response: new Response(JSON.stringify(rpc["result"]), {
       status: 200,
