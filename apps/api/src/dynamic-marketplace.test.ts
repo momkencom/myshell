@@ -9,13 +9,14 @@ const databasePath = join(directory, "marketplace-test.sqlite");
 process.env["SQLITE_PATH"] = databasePath;
 
 const databasePkg = await import("@myshell/database");
-const { db, marketplaceAppCatalog, bootstrapPersistentVaultKey, sqliteDatabase } = databasePkg;
+const { db, marketplaceAppCatalog, marketplaceAppToolDefinitions, bootstrapPersistentVaultKey, sqliteDatabase } = databasePkg;
 bootstrapPersistentVaultKey(databasePath);
 
 const { ensureOfficialMarketplaceCatalogSeeded } = await import("./services/marketplace-seed.js");
 const { APP_MARKETPLACE } = await import("./services/apps-marketplace.catalog.js");
 const {
   deletePrivateCustomApp,
+  discoverAdminMarketplaceMcpTools,
   getUnifiedAppActions,
   getUnifiedAppManifest,
   getUnifiedMarketplaceApps,
@@ -59,6 +60,39 @@ describe("Dynamic Marketplace & Per-User Private Custom Apps", () => {
       .set({ isPublished: true })
       .where(eq(marketplaceAppCatalog.slug, "sentry"))
       .run();
+  });
+
+  it("preserves the last discovered MCP tools when a refresh is rejected before network access", async () => {
+    const app = db.select().from(marketplaceAppCatalog).where(eq(marketplaceAppCatalog.slug, "generic-mcp")).get();
+    expect(app).toBeDefined();
+    if (!app) return;
+
+    const previousBaseUrl = app.baseUrl;
+    const previousAuthType = app.authType;
+    const previousTools = db.select().from(marketplaceAppToolDefinitions)
+      .where(eq(marketplaceAppToolDefinitions.appId, app.id)).all();
+    expect(previousTools.length).toBeGreaterThan(0);
+
+    db.update(marketplaceAppCatalog)
+      .set({ baseUrl: "http://127.0.0.1:43127/mcp", authType: "none" })
+      .where(eq(marketplaceAppCatalog.id, app.id))
+      .run();
+
+    try {
+      const result = await discoverAdminMarketplaceMcpTools(app.id);
+      expect(result.ok).toBe(false);
+      expect(result.message).toMatch(/private|localhost|address|url/i);
+
+      const toolsAfterFailure = db.select().from(marketplaceAppToolDefinitions)
+        .where(eq(marketplaceAppToolDefinitions.appId, app.id)).all();
+      expect(toolsAfterFailure.map((tool) => tool.id)).toEqual(previousTools.map((tool) => tool.id));
+      expect(toolsAfterFailure.map((tool) => tool.name)).toEqual(previousTools.map((tool) => tool.name));
+    } finally {
+      db.update(marketplaceAppCatalog)
+        .set({ baseUrl: previousBaseUrl, authType: previousAuthType })
+        .where(eq(marketplaceAppCatalog.id, app.id))
+        .run();
+    }
   });
 
   it("enforces strict ownerUid isolation for Private Custom Apps", async () => {
