@@ -359,6 +359,25 @@ export default function AdminMarketplacePage() {
     void loadApps();
   };
 
+  const handleDiscoverTools = async (app: MarketplaceAppRecord) => {
+    setBusyId(app.id);
+    const res = await adminFetch<{ ok: boolean; message: string; toolsCount: number }>(
+      `/v1/admin/marketplace-catalog/${encodeURIComponent(app.id)}/discover-tools`,
+      { method: "POST" },
+    );
+    setBusyId(null);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    if (res.data.ok) {
+      toast.success(ar ? `تم اكتشاف ${res.data.toolsCount} أداة MCP` : `Discovered ${res.data.toolsCount} MCP tools`);
+    } else {
+      toast.error(res.data.message);
+    }
+    void loadApps();
+  };
+
   const handleProbeEndpoint = async (app: MarketplaceAppRecord) => {
     setProbingApp(app);
     setProbing(true);
@@ -1035,6 +1054,15 @@ export default function AdminMarketplacePage() {
                             className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground"
                           >
                             <Activity className="h-3.5 w-3.5 text-primary" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDiscoverTools(app)}
+                            title={ar ? "اكتشاف أدوات MCP" : "Discover MCP tools"}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:text-foreground"
+                          >
+                            <Wrench className="h-3.5 w-3.5 text-primary" />
                           </button>
                           <button
                             type="button"
