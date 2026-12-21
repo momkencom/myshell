@@ -770,6 +770,42 @@ export async function collectMcpToolsPages(
  * global Marketplace app. Only direct-http is supported here; private-network
  * targets must use an explicitly implemented device relay, never cloud fetch.
  */
+export interface McpHandshakeTransportResponse {
+  parsed: unknown;
+  sessionId?: string;
+}
+
+export async function performMcpToolsHandshake(
+  send: (payload: Record<string, unknown>, sessionId?: string, protocolVersion?: string) => Promise<McpHandshakeTransportResponse>,
+  notify: (sessionId: string | undefined, protocolVersion: string) => Promise<void>,
+): Promise<{ ok: true; tools: unknown[]; sessionId?: string; protocolVersion: string } | { ok: false; error: string }> {
+  try {
+    const initialized = await send({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "MyShell Marketplace", version: "1.0.0" } },
+    });
+    const initResponse = initialized.parsed as Record<string, unknown> | undefined;
+    if (!initResponse || initResponse["id"] !== 1 || initResponse["error"]) return { ok: false, error: "mcp-initialize-failed" };
+    const initResult = initResponse["result"] as Record<string, unknown> | undefined;
+    if (!initResult || typeof initResult !== "object" || typeof initResult["protocolVersion"] !== "string") {
+      return { ok: false, error: "mcp-initialize-invalid-result" };
+    }
+    const sessionId = initialized.sessionId;
+    const protocolVersion = initResult["protocolVersion"] as string;
+    await notify(sessionId, protocolVersion);
+    const collection = await collectMcpToolsPages(async (cursor, requestId) => {
+      const listed = await send({
+        jsonrpc: "2.0", id: requestId, method: "tools/list", params: cursor ? { cursor } : {},
+      }, sessionId, protocolVersion);
+      return listed.parsed;
+    });
+    if (!collection.ok) return collection;
+    return { ok: true, tools: collection.tools, ...(sessionId ? { sessionId } : {}), protocolVersion };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 240) : "mcp-discovery-failed" };
+  }
+}
+
 export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
   ok: boolean;
   message: string;
@@ -863,52 +899,25 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
   };
 
   try {
-    const initialized = await send({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-03-26",
-        capabilities: {},
-        clientInfo: { name: "MyShell Marketplace", version: "1.0.0" },
-      },
+    const handshake = await performMcpToolsHandshake(send, async (sessionId, protocolVersion) => {
+      const notificationHeaders = {
+        ...headers,
+        ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+        "MCP-Protocol-Version": protocolVersion,
+      };
+      const notification = await fetchDirectService(checked.url.toString(), {
+        method: "POST",
+        headers: notificationHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        signal: AbortSignal.timeout(8_000),
+        maxResponseBytes: 8 * 1024,
+      });
+      if (notification.response.status < 200 || notification.response.status >= 300) {
+        throw new Error(`mcp-initialized-notification-http-${notification.response.status}`);
+      }
     });
-    const initResponse = initialized.parsed as Record<string, unknown> | undefined;
-    if (!initResponse || initResponse["id"] !== 1 || initResponse["error"]) {
-      return fail("mcp-initialize-failed");
-    }
-    const result = initResponse["result"] as Record<string, unknown> | undefined;
-    if (!result || typeof result !== "object" || typeof result["protocolVersion"] !== "string") {
-      return fail("mcp-initialize-invalid-result");
-    }
-    const sessionId = initialized.sessionId;
-    const protocolVersion = result["protocolVersion"] as string;
-    const notificationHeaders = {
-      ...headers,
-      ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
-      "MCP-Protocol-Version": protocolVersion,
-    };
-    const notification = await fetchDirectService(checked.url.toString(), {
-      method: "POST",
-      headers: notificationHeaders,
-      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-      signal: AbortSignal.timeout(8_000),
-      maxResponseBytes: 8 * 1024,
-    });
-    if (notification.response.status < 200 || notification.response.status >= 300) {
-      return fail(`mcp-initialized-notification-http-${notification.response.status}`);
-    }
-    const collection = await collectMcpToolsPages(async (cursor, requestId) => {
-      const listed = await send({
-        jsonrpc: "2.0",
-        id: requestId,
-        method: "tools/list",
-        params: cursor ? { cursor } : {},
-      }, sessionId, protocolVersion);
-      return listed.parsed;
-    });
-    if (!collection.ok) return fail(collection.error);
-    const discoveredItems = collection.tools;
+    if (!handshake.ok) return fail(handshake.error);
+    const discoveredItems = handshake.tools;
 
     const discovered = discoveredItems.flatMap((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
