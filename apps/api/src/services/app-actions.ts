@@ -734,6 +734,8 @@ export type BuiltProviderActionRequest =
       path: string;
       headers: Record<string, string>;
       body?: Record<string, unknown>;
+      mcpToolName?: string;
+      mcpInputSchema?: Record<string, unknown>;
     }
   | { ok: false; error: string };
 
