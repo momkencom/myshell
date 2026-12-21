@@ -714,6 +714,57 @@ export async function probeMarketplaceAppEndpoint(
   }
 }
 
+export type McpToolsPageCollection =
+  | { ok: true; tools: unknown[] }
+  | { ok: false; error: string };
+
+/**
+ * Collects a complete, bounded tools/list cursor chain. The callback owns
+ * transport; this helper validates JSON-RPC page identity and pagination.
+ */
+export async function collectMcpToolsPages(
+  sendPage: (cursor: string | undefined, requestId: number) => Promise<unknown>,
+): Promise<McpToolsPageCollection> {
+  const tools: unknown[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let page = 0;
+
+  do {
+    page++;
+    if (page > 10 || tools.length >= 50) {
+      return { ok: false, error: "mcp-tools-list-pagination-limit-exceeded" };
+    }
+    const response = await sendPage(cursor, 1 + page);
+    if (!response || typeof response !== "object" || Array.isArray(response)) {
+      return { ok: false, error: "mcp-tools-list-failed" };
+    }
+    const rpc = response as Record<string, unknown>;
+    const result = rpc["result"] as Record<string, unknown> | undefined;
+    if (rpc["id"] !== 1 + page || rpc["error"] ||
+        !result || typeof result !== "object" || Array.isArray(result) ||
+        !Array.isArray(result["tools"])) {
+      return { ok: false, error: "mcp-tools-list-failed" };
+    }
+    const pageTools = result["tools"] as unknown[];
+    if (tools.length + pageTools.length > 50) {
+      return { ok: false, error: "mcp-tools-list-tool-limit-exceeded" };
+    }
+    tools.push(...pageTools);
+    const nextCursor = result["nextCursor"];
+    if (nextCursor === undefined || nextCursor === null || nextCursor === "") {
+      cursor = undefined;
+    } else if (typeof nextCursor !== "string" || nextCursor.length > 2048 || seenCursors.has(nextCursor)) {
+      return { ok: false, error: "mcp-tools-list-invalid-cursor" };
+    } else {
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+  } while (cursor);
+
+  return { ok: true, tools };
+}
+
 /**
  * Performs an MCP Streamable HTTP initialize + tools/list handshake for a
  * global Marketplace app. Only direct-http is supported here; private-network
@@ -847,42 +898,17 @@ export async function discoverAdminMarketplaceMcpTools(appId: string): Promise<{
     if (notification.response.status < 200 || notification.response.status >= 300) {
       return fail(`mcp-initialized-notification-http-${notification.response.status}`);
     }
-    const discoveredItems: unknown[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    let page = 0;
-    do {
-      page++;
-      if (page > 10 || discoveredItems.length >= 50) {
-        return fail("mcp-tools-list-pagination-limit-exceeded");
-      }
+    const collection = await collectMcpToolsPages(async (cursor, requestId) => {
       const listed = await send({
         jsonrpc: "2.0",
-        id: 1 + page,
+        id: requestId,
         method: "tools/list",
         params: cursor ? { cursor } : {},
       }, sessionId, protocolVersion);
-      const listResponse = listed.parsed as Record<string, unknown> | undefined;
-      const listResult = listResponse?.["result"] as Record<string, unknown> | undefined;
-      if (!listResponse || listResponse["id"] !== 1 + page || listResponse["error"] ||
-          !Array.isArray(listResult?.["tools"])) {
-        return fail("mcp-tools-list-failed");
-      }
-      const pageTools = listResult["tools"] as unknown[];
-      if (discoveredItems.length + pageTools.length > 50) {
-        return fail("mcp-tools-list-tool-limit-exceeded");
-      }
-      discoveredItems.push(...pageTools);
-      const nextCursor = listResult["nextCursor"];
-      if (nextCursor === undefined || nextCursor === null || nextCursor === "") {
-        cursor = undefined;
-      } else if (typeof nextCursor !== "string" || nextCursor.length > 2048 || seenCursors.has(nextCursor)) {
-        return fail("mcp-tools-list-invalid-cursor");
-      } else {
-        seenCursors.add(nextCursor);
-        cursor = nextCursor;
-      }
-    } while (cursor);
+      return listed.parsed;
+    });
+    if (!collection.ok) return fail(collection.error);
+    const discoveredItems = collection.tools;
 
     const discovered = discoveredItems.flatMap((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
