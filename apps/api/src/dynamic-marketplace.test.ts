@@ -15,6 +15,7 @@ bootstrapPersistentVaultKey(databasePath);
 const { ensureOfficialMarketplaceCatalogSeeded } = await import("./services/marketplace-seed.js");
 const { APP_MARKETPLACE } = await import("./services/apps-marketplace.catalog.js");
 const {
+  collectMcpToolsPages,
   deletePrivateCustomApp,
   discoverAdminMarketplaceMcpTools,
   getUnifiedAppActions,
@@ -60,6 +61,65 @@ describe("Dynamic Marketplace & Per-User Private Custom Apps", () => {
       .set({ isPublished: true })
       .where(eq(marketplaceAppCatalog.slug, "sentry"))
       .run();
+  });
+
+  describe("MCP tools/list pagination", () => {
+    it("collects tools across pages and forwards each cursor with a unique request id", async () => {
+      const calls: Array<{ cursor: string | undefined; id: number }> = [];
+      const result = await collectMcpToolsPages(async (cursor, id) => {
+        calls.push({ cursor, id });
+        return id === 2
+          ? { jsonrpc: "2.0", id, result: { tools: [{ name: "first" }], nextCursor: "page-2" } }
+          : { jsonrpc: "2.0", id, result: { tools: [{ name: "second" }] } };
+      });
+
+      expect(result).toEqual({ ok: true, tools: [{ name: "first" }, { name: "second" }] });
+      expect(calls).toEqual([{ cursor: undefined, id: 2 }, { cursor: "page-2", id: 3 }]);
+    });
+
+    it("rejects a repeated cursor without requesting the repeated page", async () => {
+      const cursors: Array<string | undefined> = [];
+      const result = await collectMcpToolsPages(async (cursor, id) => {
+        cursors.push(cursor);
+        return { jsonrpc: "2.0", id, result: { tools: [{ name: `tool-${id}` }], nextCursor: "repeat" } };
+      });
+
+      expect(result).toEqual({ ok: false, error: "mcp-tools-list-invalid-cursor" });
+      expect(cursors).toEqual([undefined, "repeat"]);
+    });
+
+    it("rejects malformed cursors and mismatched JSON-RPC response ids", async () => {
+      const malformed = await collectMcpToolsPages(async (_cursor, id) => ({
+        jsonrpc: "2.0", id, result: { tools: [], nextCursor: 42 },
+      }));
+      const mismatched = await collectMcpToolsPages(async (_cursor, id) => ({
+        jsonrpc: "2.0", id: id + 1, result: { tools: [] },
+      }));
+
+      expect(malformed).toEqual({ ok: false, error: "mcp-tools-list-invalid-cursor" });
+      expect(mismatched).toEqual({ ok: false, error: "mcp-tools-list-failed" });
+    });
+
+    it("rejects pages that would exceed the 50-tool limit", async () => {
+      const result = await collectMcpToolsPages(async (_cursor, id) => ({
+        jsonrpc: "2.0",
+        id,
+        result: { tools: Array.from({ length: 51 }, (_, index) => ({ name: `tool-${index}` })) },
+      }));
+
+      expect(result).toEqual({ ok: false, error: "mcp-tools-list-tool-limit-exceeded" });
+    });
+
+    it("stops after ten pages even when the server keeps returning cursors", async () => {
+      let requests = 0;
+      const result = await collectMcpToolsPages(async (_cursor, id) => {
+        requests++;
+        return { jsonrpc: "2.0", id, result: { tools: [{ name: `tool-${id}` }], nextCursor: `cursor-${id}` } };
+      });
+
+      expect(result).toEqual({ ok: false, error: "mcp-tools-list-pagination-limit-exceeded" });
+      expect(requests).toBe(10);
+    });
   });
 
   it("preserves the last discovered MCP tools when a refresh is rejected before network access", async () => {
