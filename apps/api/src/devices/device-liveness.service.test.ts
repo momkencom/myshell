@@ -43,7 +43,7 @@ describe("DeviceLivenessService", () => {
     } as unknown as MyShellStore);
 
     service.onModuleInit();
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2);
     vi.advanceTimersByTime(DEVICE_LIVENESS_SWEEP_INTERVAL_MS);
     service.onModuleDestroy();
     expect(vi.getTimerCount()).toBe(0);
