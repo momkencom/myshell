@@ -6,9 +6,7 @@ import { and, count, desc, eq, isNull } from "drizzle-orm";
 import type { DeviceMode, OperationRisk } from "@myshell/contracts";
 import {
   adminAuditEvents,
-  appAccounts,
   appExecutionLogs,
-  appWebhookTriggers,
   approvalRequests,
   auditEvents,
   authSessions,
@@ -517,7 +515,7 @@ export async function revokeAdminMcpToken(input: {
     id: `aud-${randomUUID().slice(0, 12)}`,
     userUid: row.userUid,
     timestamp: now,
-    deviceId: "mcp-gateway",
+    deviceId: "mcp-token",
     deviceName: row.name,
     toolGroup: "admin",
     action: "mcp_token.revoke",
@@ -530,7 +528,7 @@ export async function revokeAdminMcpToken(input: {
   return true;
 }
 
-// --- Emergency Kill-Switches for App Accounts, Triggers, and Proxy Hub Services ---
+// --- Admin controls for saved service connections ---
 
 export async function updateAdminService(input: {
   actorUid: string;
@@ -742,8 +740,6 @@ const ALLOWED_INSPECT_TABLES = {
   auth_sessions: authSessions,
   devices,
   service_connections: serviceConnections,
-  app_accounts: appAccounts,
-  app_webhook_triggers: appWebhookTriggers,
   app_execution_logs: appExecutionLogs,
   approval_requests: approvalRequests,
   mcp_tokens: mcpTokens,
