@@ -90,7 +90,7 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3000";
   const pairingCommand = session?.targetPlatform === "windows"
-    ? `node "$env:USERPROFILE\\\\.myshell\\\\agent.mjs" --server ${origin} --code ${session.code}`
+    ? `node "$env:USERPROFILE\\.myshell\\agent.mjs" --server ${origin} --code ${session.code}`
     : `node ~/.myshell/agent.mjs --server ${origin} --code ${session?.code ?? ""}`;
 
   return (
