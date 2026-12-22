@@ -131,8 +131,8 @@ export default function AdminSubscriptionsPage() {
         title={ar ? "إدارة الاشتراكات وحدود الاستخدام" : "Subscription Plans & Tool-Call Quotas"}
         description={
           ar
-            ? "تُطبّق حدود الاستخدام فورياً على بوابة MCP: تنبيه ناعم عند 80% وإيقاف مؤقت HTTP 429 عند 100%."
-            : "Monthly quotas are enforced live across the MCP gateway and tool runner: soft warning at 80%, HTTP 429 block at 100%."
+            ? "تُطبّق حدود استدعاءات الأدوات فورياً: تنبيه عند 80% وحظر HTTP 429 عند 100%."
+            : "Monthly tool-call quotas are enforced live: soft warning at 80%, HTTP 429 block at 100%."
         }
       />
 
