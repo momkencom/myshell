@@ -68,6 +68,7 @@ import {
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
+import { ServiceConnectionsSection } from "./service-connections-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -80,7 +81,7 @@ export type NavTab =
   | "devices"
   | "telemetry"
   | "deviceDetail"
-  | "apps"
+  | "mcpConnections"
   | "vault"
   | "env"
   | "audit"
@@ -90,7 +91,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
   telemetry: "/telemetry",
-  apps: "/apps",
+  mcpConnections: "/mcp-connections",
   vault: "/vault",
   env: "/env",
   audit: "/audit",
@@ -119,7 +120,7 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
-  if (pathname === "/mcp") return { tab: "overview" };
+  if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };
 }
@@ -653,6 +654,7 @@ export function MyShellDashboard() {
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
+        { id: "mcpConnections", label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
       ],
     },
     {
@@ -682,6 +684,7 @@ export function MyShellDashboard() {
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
+    { id: "mcpConnections", label: locale === "ar" ? "MCP" : "MCP", icon: Blocks },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
 
@@ -695,7 +698,10 @@ export function MyShellDashboard() {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
       desc: getDeviceSubPageMeta(deviceSubPage, locale).desc,
     },
-    apps: { title: t.sections.appsTitle, desc: t.sections.appsDesc },
+    mcpConnections: {
+      title: locale === "ar" ? "اتصالات MCP اليدوية" : "Manual MCP Connections",
+      desc: locale === "ar" ? "إدارة خوادم MCP التي أضفتها يدوياً واكتشاف أدواتها والتحكم في صلاحياتها." : "Manage manually configured MCP endpoints, discover their tools, and control each connection allow-list.",
+    },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
@@ -1643,6 +1649,9 @@ export function MyShellDashboard() {
                     onDevicesChanged={fetchOverview}
                   />
                 )}
+                {activeTab === "mcpConnections" && (
+                  <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                )}
                 {activeTab === "telemetry" && (
                   <TelemetrySection
                     devices={overview.devices}
@@ -1692,7 +1701,7 @@ export function MyShellDashboard() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t fluent-mica md:hidden"
       >
-        <div className="grid h-full grid-cols-5 items-center">
+        <div className="grid h-full grid-cols-4 items-center">
           {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active =
