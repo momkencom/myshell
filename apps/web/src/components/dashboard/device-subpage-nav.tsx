@@ -6,21 +6,18 @@ import {
   LayoutDashboard,
   Settings,
   ShieldCheck,
-  Store,
 } from "lucide-react";
 import { useLocale } from "@/components/providers";
 
 export type DeviceSubPage =
   | "overview"
   | "policy"
-  | "marketplace"
   | "activity"
   | "settings";
 
 export const DEVICE_SUBPAGES: DeviceSubPage[] = [
   "overview",
   "policy",
-  "marketplace",
   "activity",
   "settings",
 ];
@@ -58,13 +55,6 @@ export function getDeviceSubPageMeta(
           ? "اضبط وضع الحماية والمسارات المسموحة وقواعد الموافقة واختبر القرارات مباشرة."
           : "Configure execution mode, allowed paths, approval rules, and simulate policy decisions.",
       };
-    case "marketplace":
-      return {
-        label: ar ? "السوق" : "Marketplace",
-        desc: ar
-          ? "الوكلاء وخوادم MCP المحلية والبعيدة والمهارات المرفقة بهذا الجهاز والمتاحة عبر خادم MyShell MCP."
-          : "Agents, local and remote MCP servers, skills, and extensions attached to this device.",
-      };
     case "activity":
       return {
         label: ar ? "النشاط والسجل" : "Activity",
@@ -85,7 +75,6 @@ export function getDeviceSubPageMeta(
 const SUBPAGE_ICONS: Record<DeviceSubPage, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
   policy: ShieldCheck,
-  marketplace: Store,
   activity: History,
   settings: Settings,
 };
