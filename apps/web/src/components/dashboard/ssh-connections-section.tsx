@@ -4,28 +4,19 @@ import * as React from "react";
 import type {
   DeviceRecord,
   Platform,
-  SshActionExecutionResult,
-  SshActionType,
   SshAuthType,
   SshConnectionRecord,
 } from "@myshell/contracts";
 import {
-  ArrowUpCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Copy,
   KeyRound,
   Lock,
   Pencil,
-  PlugZap,
   Plus,
-  RefreshCw,
   Server,
   ShieldCheck,
   Terminal,
   Trash2,
-  Wrench,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -45,7 +36,6 @@ import { Label } from "@/components/ui/label";
 
 interface SshConnectionsSectionProps {
   devices: DeviceRecord[];
-  onDevicesChanged?: (() => Promise<void> | void) | undefined;
   preselectedDeviceId?: string | undefined;
 }
 
@@ -60,8 +50,6 @@ interface SshFormState {
   passphrase: string;
   deviceId: string;
   platform: Platform;
-  installService: boolean;
-  useSudo: boolean;
 }
 
 const EMPTY_FORM: SshFormState = {
@@ -74,13 +62,10 @@ const EMPTY_FORM: SshFormState = {
   passphrase: "",
   deviceId: "",
   platform: "linux",
-  installService: true,
-  useSudo: false,
 };
 
 export function SshConnectionsSection({
   devices,
-  onDevicesChanged,
   preselectedDeviceId,
 }: SshConnectionsSectionProps) {
   const { locale } = useLocale();
@@ -91,16 +76,9 @@ export function SshConnectionsSection({
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [form, setForm] = React.useState<SshFormState>(EMPTY_FORM);
-  const [serverUrlOverride, setServerUrlOverride] = React.useState("");
-  const [runningKey, setRunningKey] = React.useState<string | null>(null);
-  const [expandedLogs, setExpandedLogs] = React.useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
 
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      setServerUrlOverride((prev) => prev || window.location.origin);
-    }
-  }, []);
+
 
   const loadConnections = React.useCallback(async () => {
     try {
@@ -139,8 +117,6 @@ export function SshConnectionsSection({
       passphrase: "",
       deviceId: conn.deviceId ?? "",
       platform: conn.platform,
-      installService: conn.installService,
-      useSudo: conn.useSudo,
     });
     setDialogOpen(true);
   };
@@ -179,8 +155,6 @@ export function SshConnectionsSection({
         username: form.username.trim(),
         authType: form.authType,
         platform: form.platform,
-        installService: form.installService,
-        useSudo: form.useSudo,
         deviceId: form.deviceId.trim() || null,
       };
       if (form.secret.trim()) payload.secret = form.secret.trim();
@@ -234,64 +208,6 @@ export function SshConnectionsSection({
     }
   };
 
-  const handleRunAction = async (conn: SshConnectionRecord, action: SshActionType) => {
-    const key = `${conn.id}:${action}`;
-    setRunningKey(key);
-    try {
-      const res = await authFetch(
-        `/v1/ssh-connections/${encodeURIComponent(conn.id)}/${action}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(serverUrlOverride.trim() ? { serverUrl: serverUrlOverride.trim() } : {}),
-            ...(conn.deviceId ? { deviceId: conn.deviceId } : {}),
-          }),
-        },
-      );
-      const data = (await res.json()) as SshActionExecutionResult & { message?: string };
-      if (data.connection) {
-        setConnections((prev) =>
-          prev.map((item) => (item.id === conn.id ? data.connection : item)),
-        );
-      } else {
-        await loadConnections();
-      }
-      setExpandedLogs((prev) => ({ ...prev, [conn.id]: true }));
-
-      if (!res.ok || !data.ok) {
-        toast.error(
-          data.error ||
-            data.message ||
-            (isAr ? "تعذر تنفيذ العملية عبر SSH" : `SSH ${action} failed`),
-        );
-        return;
-      }
-
-      const labels: Record<SshActionType, string> = isAr
-        ? {
-            test: "تم التحقق من اتصال SSH بنجاح",
-            install: "تم تثبيت وتشغيل وكيل MyShell عبر SSH",
-            repair: "تم إصلاح الوكيل وتدوير الاعتمادات بنجاح",
-            upgrade: "تمت ترقية وكيل MyShell وإعادة تشغيل الخدمة",
-          }
-        : {
-            test: "SSH handshake & host probe succeeded",
-            install: "MyShell agent installed & enrolled over SSH",
-            repair: "MyShell agent repaired & credentials rotated",
-            upgrade: "MyShell agent upgraded & restarted",
-          };
-      toast.success(labels[action]);
-      if (action !== "test" && onDevicesChanged) {
-        await onDevicesChanged();
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : isAr ? "فشل تنفيذ SSH" : "SSH action error");
-    } finally {
-      setRunningKey(null);
-    }
-  };
-
   const statusIndicator = (status: SshConnectionRecord["lastStatus"]) => {
     switch (status) {
       case "success":
@@ -342,8 +258,8 @@ export function SshConnectionsSection({
             </div>
             <p className="text-xs text-muted-foreground">
               {isAr
-                ? "احفظ خوادم SSH بتشفير AES-256-GCM لتثبيت وكيل MyShell أو إصلاح الاعتمادات أو الترقية بنقرة واحدة عبر SFTP."
-                : "Save reusable SSH targets (AES-256-GCM encrypted) to test connectivity, auto-install, rotate credentials, or upgrade the MyShell agent directly over SFTP."}
+                ? "احفظ بيانات اتصال SSH بشكل مشفّر لإدارتها وإعادة استخدامها."
+                : "Save encrypted SSH credentials to manage and reuse trusted server connections."}
             </p>
           </div>
           <Button
@@ -356,27 +272,6 @@ export function SshConnectionsSection({
           </Button>
         </div>
 
-        {/* Control plane URL for remote enrollment */}
-        <div className="mt-3 flex flex-col gap-2 rounded-lg border bg-muted/25 p-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-0.5 min-w-0">
-            <Label htmlFor="ssh-control-plane-url" className="text-xs font-medium">
-              {isAr ? "رابط لوحة التحكم المُرسل للخوادم البعيدة" : "Control plane URL for remote enrollment"}
-            </Label>
-            <p className="text-[11px] text-muted-foreground">
-              {isAr
-                ? "عنوان HTTPS أو HTTP الذي سيتصل به الخادم البعيد عبر النفق الصادر."
-                : "Public or LAN server origin written to ~/.myshell/agent.json during SSH install or repair."}
-            </p>
-          </div>
-          <Input
-            id="ssh-control-plane-url"
-            dir="ltr"
-            value={serverUrlOverride}
-            onChange={(e) => setServerUrlOverride(e.target.value)}
-            placeholder="https://myshell.example.com"
-            className="h-9 font-mono text-xs sm:w-80 shrink-0"
-          />
-        </div>
       </CardHeader>
 
       <CardContent className="px-5">
@@ -392,8 +287,8 @@ export function SshConnectionsSection({
               </p>
               <p className="text-xs text-muted-foreground">
                 {isAr
-                  ? "أضف خادم VPS أو Linux/macOS ليتم رفع الوكيل وتثبيت الخدمة تلقائياً دون كتابة أوامر يدوياً."
-                  : "Add a Linux or macOS host once to auto-deploy agent.mjs, enroll a device, repair broken tokens, or push upgrades anytime."}
+                  ? "أضف اتصال SSH لحفظ بياناته المشفّرة وإدارته لاحقاً."
+                  : "Add an SSH connection to securely save and manage its credentials."}
               </p>
             </div>
             <Button type="button" variant="outline" onClick={openCreateDialog} className="min-h-[40px] shrink-0 whitespace-nowrap">
@@ -405,8 +300,6 @@ export function SshConnectionsSection({
           <div className="divide-y rounded-lg border">
             {connections.map((conn) => {
               const linkedDevice = devices.find((d) => d.id === conn.deviceId);
-              const isBusy = runningKey?.startsWith(`${conn.id}:`) ?? false;
-              const isExpanded = Boolean(expandedLogs[conn.id]);
               const isConfirmingDelete = confirmDeleteId === conn.id;
 
               return (
@@ -429,15 +322,6 @@ export function SshConnectionsSection({
                         <span>·</span>
                         <span>{conn.platform}</span>
                         <span>·</span>
-                        <span>
-                          {conn.installService
-                            ? isAr
-                              ? "خدمة خلفية تلقائية"
-                              : "Auto OS service"
-                            : isAr
-                              ? "عملية خلفية"
-                              : "Background daemon"}
-                        </span>
                         {linkedDevice && (
                           <>
                             <span>·</span>
@@ -458,65 +342,6 @@ export function SshConnectionsSection({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void handleRunAction(conn, "test")}
-                        className="min-h-[38px] gap-1.5 text-xs whitespace-nowrap"
-                      >
-                        <PlugZap
-                          className={`size-3.5 ${runningKey === `${conn.id}:test` ? "animate-pulse" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span>{isAr ? "فحص" : "Test"}</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={isBusy}
-                        onClick={() => void handleRunAction(conn, "install")}
-                        className="min-h-[38px] gap-1.5 text-xs whitespace-nowrap"
-                      >
-                        <RefreshCw
-                          className={`size-3.5 ${runningKey === `${conn.id}:install` ? "animate-spin" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span>{isAr ? "تثبيت الوكيل" : "Install agent"}</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={isBusy}
-                        onClick={() => void handleRunAction(conn, "repair")}
-                        className="min-h-[38px] gap-1.5 text-xs whitespace-nowrap"
-                      >
-                        <Wrench
-                          className={`size-3.5 ${runningKey === `${conn.id}:repair` ? "animate-spin" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span>{isAr ? "إصلاح" : "Repair"}</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void handleRunAction(conn, "upgrade")}
-                        className="min-h-[38px] gap-1.5 text-xs whitespace-nowrap"
-                      >
-                        <ArrowUpCircle
-                          className={`size-3.5 ${runningKey === `${conn.id}:upgrade` ? "animate-bounce" : ""}`}
-                          aria-hidden="true"
-                        />
-                        <span>{isAr ? "ترقية" : "Upgrade"}</span>
-                      </Button>
-
                       <Button
                         type="button"
                         size="sm"
@@ -564,50 +389,7 @@ export function SshConnectionsSection({
                     </div>
                   </div>
 
-                  {conn.lastOutput && (
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedLogs((prev) => ({ ...prev, [conn.id]: !isExpanded }))
-                        }
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        {isExpanded ? (
-                          <ChevronUp className="size-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>{isAr ? "مخرجات تنفيذ SSH الأخيرة" : "Latest SSH execution log"}</span>
-                      </button>
 
-                      {isExpanded && (
-                        <div className="relative rounded-md border bg-muted/40 p-3">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(conn.lastOutput ?? "");
-                                toast.success(isAr ? "تم نسخ السجل" : "Log copied");
-                              } catch {
-                                toast.error(isAr ? "تعذر النسخ" : "Copy failed");
-                              }
-                            }}
-                            aria-label={isAr ? "نسخ سجل SSH" : "Copy SSH log"}
-                            className="absolute top-2 end-2 inline-flex size-7 items-center justify-center rounded border bg-background text-muted-foreground hover:text-foreground"
-                          >
-                            <Copy className="size-3.5" aria-hidden="true" />
-                          </button>
-                          <pre
-                            dir="ltr"
-                            className="max-h-56 overflow-auto pe-8 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre-wrap break-words"
-                          >
-                            {conn.lastOutput}
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -771,54 +553,6 @@ export function SshConnectionsSection({
                 </div>
               </div>
             )}
-
-            <div className="space-y-1.5">
-              <Label htmlFor="ssh-linked-device">
-                {isAr ? "ربط بجهاز حالي للإصلاح/الترقية (اختياري)" : "Link existing device for repair/upgrade (optional)"}
-              </Label>
-              <select
-                id="ssh-linked-device"
-                value={form.deviceId}
-                onChange={(e) => setForm((f) => ({ ...f, deviceId: e.target.value }))}
-                className="flex h-[40px] w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">{isAr ? "تسجيل جهاز جديد تلقائياً عند التثبيت" : "Auto-enroll new device on install"}</option>
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name} ({d.hostname}) — {d.status}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3">
-              <label className="flex items-center gap-2.5 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.installService}
-                  onChange={(e) => setForm((f) => ({ ...f, installService: e.target.checked }))}
-                  className="size-4 rounded border-input"
-                />
-                <span>
-                  {isAr
-                    ? "تثبيت الوكيل كخدمة نظام مستمرة (systemd / launchd)"
-                    : "Install MyShell agent as a persistent OS service (systemd / launchd)"}
-                </span>
-              </label>
-              <label className="flex items-center gap-2.5 text-xs cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.useSudo}
-                  onChange={(e) => setForm((f) => ({ ...f, useSudo: e.target.checked }))}
-                  className="size-4 rounded border-input"
-                />
-                <span>
-                  {isAr
-                    ? "تفعيل تلميح استخدام sudo عند التثبيت"
-                    : "Allow sudo fallback hint if system permissions are needed"}
-                </span>
-              </label>
-            </div>
 
             <DialogFooter className="gap-2">
               <Button
