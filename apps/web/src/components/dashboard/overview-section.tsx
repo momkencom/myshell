@@ -68,7 +68,6 @@ export function OverviewSection({
     { id: "apps" as const, label: t.nav.apps, icon: Store },
     { id: "vault" as const, label: t.nav.vault, icon: Lock },
     { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
-    { id: "mcp" as const, label: t.nav.mcp, icon: Blocks },
     { id: "audit" as const, label: t.nav.audit, icon: FileCheck2 },
   ];
 
