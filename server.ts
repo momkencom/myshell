@@ -6,6 +6,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
+import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
 import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload } from "@myshell/relay";
 import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
@@ -170,6 +171,19 @@ async function bootstrap() {
   const rootApp = express();
   // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
   rootApp.set("trust proxy", 1);
+  rootApp.use((req, res, nextFn) => {
+    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    const secure = req.secure || req.protocol === "https" || forwardedProto === "https";
+    for (const [name, value] of Object.entries(
+      getResponseSecurityHeaders({
+        production: process.env["NODE_ENV"] === "production",
+        secure,
+      }),
+    )) {
+      res.setHeader(name, value);
+    }
+    nextFn();
+  });
 
   // Dynamic 3P OAuth 2.0 popup callback handler (both with and without trailing slash)
   rootApp.get([OAUTH_CALLBACK_PATH, `${OAUTH_CALLBACK_PATH}/`], async (req, res) => {
