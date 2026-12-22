@@ -278,15 +278,6 @@ export default function AdminOverviewPage() {
                     {overview.apps.triggersEnabled}/{overview.apps.triggersTotal} ({overview.apps.triggerEventsTotal})
                   </dd>
                 </div>
-                {overview.mcpGateway ? (
-                  <div className="flex items-center justify-between px-4 py-2.5">
-                    <dt className="text-muted-foreground">{ar ? "بوابات MCP" : "MCP Gateways"}</dt>
-                    <dd className="tabular-nums text-foreground">
-                      {overview.mcpGateway.gatewaysEnabled}/{overview.mcpGateway.gatewaysTotal} ·{" "}
-                      {overview.mcpGateway.logsTotal} {ar ? "استدعاء" : "calls"}
-                    </dd>
-                  </div>
-                ) : null}
               </dl>
             </SurfaceCard>
           </div>
