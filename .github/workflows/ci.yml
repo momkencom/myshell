@@ -283,13 +283,16 @@ jobs:
           node -e 'const d=require("/tmp/myshell-logged-out.json"); if(d.user!==null) process.exit(1)'
 
           echo "smoke: rate limit failed logins"
-          for _ in $(seq 1 5); do
+          for attempt in $(seq 1 100); do
             code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
               -X POST http://127.0.0.1:3300/v1/auth/login \
               -H 'Content-Type: application/json' \
               -H 'Origin: http://127.0.0.1:3300' \
               --data '{"email":"ci-rate-limit@example.test","password":"wrong-password"}')"
-            test "$code" = "401"
+            if [ "$code" != "401" ]; then
+              echo "Expected HTTP 401 on failed login attempt $attempt, received $code"
+              exit 1
+            fi
           done
           code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
             -X POST http://127.0.0.1:3300/v1/auth/login \
