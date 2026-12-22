@@ -35,7 +35,7 @@ import {
   validateSshHost,
   validateSshPort,
   validateSshUsername,
-} from "../ssh/ssh-agent.service.js";
+} from "../ssh/ssh-validation.js";
 import { RelayCoordinator } from "@myshell/relay";
 import {
   evaluateDevicePolicy,
