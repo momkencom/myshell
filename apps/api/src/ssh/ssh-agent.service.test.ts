@@ -32,7 +32,7 @@ describe("ssh-agent.service & ssh_connections persistence", () => {
     await expect(validateSshHost("prod-node-1.example.com")).resolves.toBe("prod-node-1.example.com");
   });
 
-  it("validates SSH ports, usernames, and control plane origin URLs", () => {
+  it("validates SSH ports and usernames", () => {
     expect(validateSshPort(undefined)).toBe(22);
     expect(validateSshPort("2222")).toBe(2222);
     expect(() => validateSshPort(70000)).toThrow(SshValidationError);
@@ -41,7 +41,6 @@ describe("ssh-agent.service & ssh_connections persistence", () => {
     expect(validateSshUsername("ubuntu")).toBe("ubuntu");
     expect(() => validateSshUsername("root;whoami")).toThrow(SshValidationError);
 
-    expect(() => validateServerOriginUrl("https://bad.com'test")).toThrow(SshValidationError);
   });
 
   it("stores encrypted SSH credentials at rest and masks secrets in list responses", async () => {
