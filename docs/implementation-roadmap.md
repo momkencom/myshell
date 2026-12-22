@@ -20,8 +20,8 @@ Versioned outbound protocol, authenticated WebSocket relay; Linux first, then Wi
 ## Phase 5 — Safe remote operations
 Read-only monitoring and process inventory; file operations with race-resistant path enforcement; interactive terminal with explicit policy, approvals and bounded streaming; destructive process/application actions only after approval model. Acceptance: injection, path traversal, output limit, timeout and audit tests pass.
 
-## Phase 6 — MCP platform
-MCP registry and per-server credentials/permissions; local stdio and private HTTP server supervision via agent; cloud MCP endpoints with SSRF controls; authenticated Streamable HTTP gateway, filtered discovery and per-call routing; cancellation, health, schema refresh, rate limits and audit. Acceptance: SDK conformance, client interoperability and cross-tenant invocation tests pass.
+## Phase 6 — Manual MCP connections
+Support manually configured MCP service connections with encrypted credentials, endpoint/SSRF validation, dynamic `tools/list` discovery and refresh, per-connection allowed-tool controls, and authorized invocation through the existing service-connection path. Do not add a public MCP Gateway, Marketplace catalog, install lifecycle, or Agent distribution channel. Acceptance: transport interoperability, authorization, schema refresh, tenant isolation and audit tests pass.
 
 ## Phase 7 — Web console
 Responsive React app and design system; auth, organization, machine, agent and MCP management; terminal/files/monitoring/process screens; policies, approvals, audit and notifications. Acceptance: every visible control is wired and Playwright critical journeys pass.
@@ -34,6 +34,9 @@ Threat review, SAST, dependency/secret scans; load tests, rate limits, observabi
 
 ## Phase 10 — Controlled release
 Staging deploy, migration rehearsal, smoke tests and rollback rehearsal; explicit release approval, monitored rollout and post-deploy verification. Production is not enabled by merge alone.
+
+## Scope constraints
+Marketplace/catalog/install workflows, public MCP Gateway routing, Agent bundle distribution, and SSH-based Agent provisioning/repair are out of scope. Preserve the Agent runtime, outbound relay, enrollment/pairing/heartbeat, manual MCP service connections, browser-mcp container, and encrypted SSH connection records.
 
 ## Execution rules
 Complete vertical slices, not disconnected scaffolds. Keep main releasable; use feature branches for substantial work. Never force-push or rewrite history. Commit after each validated phase. Capability status must distinguish tested, not fully tested, partial, planned and unsupported.
