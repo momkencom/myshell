@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="myshell-ci:${GITHUB_SHA}"
+          ADMIN_SETUP_KEY="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
           docker volume create myshell-ci-data >/dev/null
           cleanup() {
             docker logs myshell-ci >&2 2>/dev/null || true
@@ -60,6 +61,7 @@ jobs:
 
           docker run -d --name myshell-ci -p 127.0.0.1:3300:3000 \
             -e SQLITE_PATH=/app/data/myshell.sqlite \
+            -e MYSHELL_ADMIN_SETUP_KEY="$ADMIN_SETUP_KEY" \
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
           echo "smoke: waiting for health"
@@ -86,6 +88,7 @@ jobs:
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
+            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
             --data '{"email":"ci-admin@example.test","password":"correct-horse-battery-staple","displayName":"CI Admin"}')"
           echo "smoke: administrator setup HTTP $setup_status"
           cat /tmp/myshell-setup.json
@@ -112,6 +115,7 @@ jobs:
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
+            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
             --data '{"email":"second-admin@example.test","password":"another-correct-password","displayName":"Second Admin"}')"
           test "$duplicate_setup_status" = "409"
 
