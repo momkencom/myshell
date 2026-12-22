@@ -1770,7 +1770,7 @@ export class MyShellStore {
 
   async listServiceConnections(
     userUid: string,
-    filters?: { deviceId?: string; kind?: string; appId?: string },
+    filters?: { deviceId?: string; kind?: string },
   ): Promise<ServiceConnectionRecord[]> {
     return this.repo.listServiceConnections(userUid, filters);
   }
@@ -1787,7 +1787,6 @@ export class MyShellStore {
     input: {
       name: string;
       kind: ServiceConnectionKind;
-      appId?: string;
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
@@ -1831,7 +1830,6 @@ export class MyShellStore {
     patch: {
       name?: string;
       kind?: ServiceConnectionKind;
-      appId?: string | null;
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
