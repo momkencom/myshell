@@ -3665,8 +3665,6 @@ export class MyShellStore {
       passphrase?: string;
       deviceId?: string;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord> {
     const host = await validateSshHost(input.host);
@@ -3700,8 +3698,6 @@ export class MyShellStore {
       ...(input.passphrase?.trim() ? { passphrase: input.passphrase.trim() } : {}),
       ...(input.deviceId?.trim() ? { deviceId: input.deviceId.trim() } : {}),
       platform,
-      installService: input.installService !== false,
-      useSudo: Boolean(input.useSudo),
     });
   }
 
