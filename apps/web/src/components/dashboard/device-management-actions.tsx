@@ -123,13 +123,13 @@ export function DeviceManagementActions({ device, onUpdated }: DeviceManagementA
           <div className="space-y-2 rounded-lg border border-dashed p-3">
             <p className="text-xs font-medium">
               {ar
-                ? "على الجهاز نفسه، حدّث الحزمة وشغّل الأمر التالي ثم الصق الرمز عند الطلب (تُعاد تشغيل الخدمة تلقائياً إذا كانت مثبتة):"
-                : "On the device itself, run this command and paste the credential when prompted (auto-restarts the service if installed):"}
+                ? "على الجهاز نفسه، استخدم نسخة Agent المثبتة مسبقاً لتحديث الرمز (تُعاد تشغيل الخدمة تلقائياً إذا كانت مثبتة):"
+                : "On the device itself, use the already-installed Agent to update its credential (auto-restarts the service if installed):"}
             </p>
             <div className="flex items-start gap-2">
               <code dir="ltr" className="block flex-1 break-all rounded bg-muted p-2 text-xs font-mono">
                 {typeof window !== "undefined"
-                  ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
+                  ? "node ~/.myshell/agent.mjs --replace-token"
                   : "node ~/.myshell/agent.mjs --replace-token"}
               </code>
               <Button
@@ -140,7 +140,7 @@ export function DeviceManagementActions({ device, onUpdated }: DeviceManagementA
                 onClick={async () => {
                   const cmd =
                     typeof window !== "undefined"
-                      ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
+                      ? "node ~/.myshell/agent.mjs --replace-token"
                       : "node ~/.myshell/agent.mjs --replace-token";
                   try {
                     await navigator.clipboard.writeText(cmd);
