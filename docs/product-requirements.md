@@ -9,11 +9,11 @@ MyShell is a cloud-hosted, tenant-aware remote operations platform. Customer-con
 MyShell is not a general-purpose remote shell proxy. It is a policy-enforced control plane with auditable operations and safe defaults.
 
 ## Goals
-- Manage multiple organizations, users, machines, agents and MCP servers.
+- Manage multiple organizations, users, machines, agents and manually configured MCP service connections.
 - Enroll machines without inbound ports on customer networks.
 - Provide secure inventory, monitoring, file operations, process inspection and interactive terminal access where supported.
-- Connect local process-based MCP servers, private-network MCP endpoints and cloud MCP servers through one authorized gateway.
-- Expose MyShell to external MCP clients using official MCP transports and authentication standards.
+- Connect manually configured MCP endpoints, including private-network endpoints reached through an enrolled device tunnel or approved direct HTTP transport.
+- Discover and invoke tools on each configured MCP connection through authenticated MyShell APIs; no public federated MCP Gateway endpoint is part of this product scope.
 - Apply the same authorization and audit controls to web, REST, agent and MCP entry points.
 - Recover safely from network partitions, retries, agent restarts and ambiguous execution outcomes.
 - Provide documented, test-evidenced platform-specific capabilities.
@@ -62,15 +62,15 @@ RBAC roles are presets. Fine-grained permissions consider organization, ownershi
 - Keep raw terminal output out of durable audit logs by default.
 
 ### MCP
-- Support registered local stdio MCP processes, local/private HTTP MCP endpoints and cloud HTTP MCP endpoints where supported by the official SDK.
-- Store endpoint, transport, identity, health, capabilities, version and access policy metadata.
+- Support manually configured HTTP MCP service connections over direct HTTP or an enrolled device tunnel.
+- Store endpoint, transport, encrypted credentials, health, discovered tool schemas and per-connection allowed-tool policy.
 - Never expose a local endpoint publicly by default.
 - Treat MCP metadata, tool descriptions, resources, prompts and results as untrusted.
 - Discover tools dynamically, validate schemas and re-check authorization on every invocation.
-- Preserve cancellation and timeout semantics across gateway, relay and agent boundaries.
+- Preserve cancellation and timeout semantics across service invocation, relay and agent boundaries.
 
 ### Web console
-Provide responsive, accessible views for overview, organizations, members, machines, agents, MCP servers, terminal, files, monitoring, processes, applications, workflows, policies, approvals, audit, notifications and settings. Every visible control must call a real API or be disabled with an explanation. Show operation target, actor, approval state and audit reference. Support themes and localization-ready message catalogs.
+Provide responsive, accessible views for overview, organizations, members, machines, Agents, manual MCP connections, terminal, files, monitoring, processes, workflows, policies, approvals, audit, notifications and settings. Every visible control must call a real API or be disabled with an explanation. Show operation target, actor, approval state and audit reference. Support themes and localization-ready message catalogs.
 
 ### Workflows and notifications
 Persist workflow definitions and execution state. Support manual, scheduled and event-triggered workflows with conditional steps, bounded retries, cancellation and per-step authorization. Use durable scheduling and database-backed outbox/worker leases. Notify users about disconnections, failures, approvals, health events and workflow completion.

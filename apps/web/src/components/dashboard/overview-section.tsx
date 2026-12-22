@@ -16,12 +16,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLocale } from "@/components/providers";
-import { AgentReleaseBanner } from "./agent-release-banner";
 import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
 
 import type { NavTab } from "./myshell-dashboard";
-import { Store, Blocks, FileCheck2 } from "lucide-react";
+import { Blocks, FileCheck2 } from "lucide-react";
 
 interface OverviewSectionProps {
   overview: PlatformOverviewResponse;
@@ -66,10 +65,9 @@ export function OverviewSection({
   ];
 
   const platformShortcuts = [
-    { id: "apps" as const, label: t.nav.apps, icon: Store },
+    { id: "mcpConnections" as const, label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
     { id: "vault" as const, label: t.nav.vault, icon: Lock },
     { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
-    { id: "mcp" as const, label: t.nav.mcp, icon: Blocks },
     { id: "audit" as const, label: t.nav.audit, icon: FileCheck2 },
   ];
 
@@ -86,7 +84,6 @@ export function OverviewSection({
         onOpenPairing={onOpenPairing}
       />
 
-      <AgentReleaseBanner onlineDevices={overview.onlineDevices} />
 
       {overview.pendingApprovals > 0 && (
         <div className="flex flex-col gap-3 rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">

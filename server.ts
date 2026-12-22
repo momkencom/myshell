@@ -8,13 +8,6 @@ import express from "express";
 import next from "next";
 import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload } from "@myshell/relay";
-import {
-  buildPowerShellInstallScript,
-  buildStandaloneAgentBundle,
-  buildUnixInstallScript,
-  sha256Hex,
-  resolvePublicOrigin,
-} from "./apps/api/src/agent-bundle.js";
 import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
 import {
   consumeAppOAuthState,
@@ -30,7 +23,6 @@ import {
   SOCIAL_CALLBACK_PATH,
   SOCIAL_STATE_COOKIE_NAME,
 } from "./apps/api/src/auth/social-auth.js";
-import { createMcpHttpHandler, MCP_ENDPOINT } from "./apps/mcp/src/index.js";
 
 const HOST = "0.0.0.0";
 const PORT = 3000;
@@ -174,12 +166,6 @@ async function bootstrap() {
   const store = nestApp.get(MyShellStore);
   const hostDeviceService = nestApp.get(HostDeviceService);
   process.on("exit", () => hostDeviceService.stopLocalClient());
-
-  const mcpApp = express();
-  mcpApp.use(express.json({ limit: "64kb" }));
-  const mcpHandler = createMcpHttpHandler(store);
-  mcpApp.all("/", mcpHandler);
-  mcpApp.all("/gw/:slug", mcpHandler);
 
   const rootApp = express();
   // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
@@ -359,47 +345,6 @@ async function bootstrap() {
       return apiApp(req, res, nextFn);
     }
 
-    if (pathname === "/agent.mjs" || pathname === "/agent.mjs.sha256") {
-      try {
-        const bundle = await buildStandaloneAgentBundle();
-        if (pathname === "/agent.mjs.sha256") {
-          res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          res.setHeader("Cache-Control", "public, max-age=60");
-          return res.send(`${sha256Hex(bundle)}  agent.mjs\n`);
-        }
-        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-        res.setHeader("Cache-Control", "public, max-age=60");
-        return res.send(bundle);
-      } catch (err) {
-        console.error("Failed to build standalone agent bundle:", err);
-        return res.status(500).json({ error: "agent-bundle-build-failed" });
-      }
-    }
-
-    if (pathname === "/install.sh") {
-      const serverUrl = resolvePublicOrigin(req.headers);
-      res.setHeader("Content-Type", "text/x-shellscript; charset=utf-8");
-      return res.send(buildUnixInstallScript(serverUrl));
-    }
-
-    if (pathname === "/install.ps1") {
-      const serverUrl = resolvePublicOrigin(req.headers);
-      res.setHeader("Content-Type", "text/plain; charset=utf-8");
-      return res.send(buildPowerShellInstallScript(serverUrl));
-    }
-    const accept = typeof req.headers.accept === "string" ? req.headers.accept : "";
-    const isNextMcpUiRequest =
-      req.method === "GET" &&
-      !req.headers.authorization &&
-      (Boolean(req.headers.rsc) ||
-        Boolean(req.headers["next-router-state-tree"]) ||
-        accept.includes("text/html"));
-    const isMcpGatewayRoute =
-      pathname === MCP_ENDPOINT || /^\/mcp\/gw\/[a-zA-Z0-9_-]{2,48}$/.test(pathname);
-    if (isMcpGatewayRoute && !isNextMcpUiRequest) {
-      req.url = pathname === MCP_ENDPOINT ? "/" : pathname.slice(MCP_ENDPOINT.length);
-      return mcpApp(req, res, nextFn);
-    }
     if (pathname === "/admin" || pathname.startsWith("/admin/")) {
       return proxyHttpToAdmin(adminPort, req, res);
     }

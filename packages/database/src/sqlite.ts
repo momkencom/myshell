@@ -27,15 +27,6 @@ import type {
   JobStatus,
   LifecycleState,
   McpClientTokenRecord,
-  McpGatewayAuthMode,
-  McpGatewayDefaultDecision,
-  McpGatewayDiscoveredTool,
-  McpGatewayLogRecord,
-  McpGatewayLogStatus,
-  McpGatewayPolicyDecision,
-  McpGatewayRecord,
-  McpGatewayServerBindingRecord,
-  McpGatewayUpstreamType,
   McpGroupStatus,
   McpToolGroupRecord,
   OperationRisk,
@@ -49,7 +40,6 @@ import type {
   ServiceConnectionRecord,
   ServiceConnectionStatus,
   ServiceTransport,
-  SshActionType,
   SshAuthType,
   SshConnectionRecord,
   SshConnectionStatus,
@@ -66,9 +56,6 @@ import {
   devices,
   envVariables,
   jobs,
-  mcpGatewayLogs,
-  mcpGateways,
-  mcpGatewayServers,
   mcpTokens,
   mcpToolGroups,
   oauthClients,
@@ -2345,7 +2332,7 @@ export class MyShellSqliteRepository {
 
   async listServiceConnections(
     userUid: string,
-    filters?: { deviceId?: string; kind?: string; appId?: string },
+    filters?: { deviceId?: string; kind?: string },
   ): Promise<ServiceConnectionRecord[]> {
     try {
       const conditions = [eq(serviceConnections.userUid, userUid)];
@@ -2354,9 +2341,6 @@ export class MyShellSqliteRepository {
       }
       if (filters?.kind && filters.kind !== "all") {
         conditions.push(eq(serviceConnections.kind, filters.kind));
-      }
-      if (filters?.appId && filters.appId !== "all") {
-        conditions.push(eq(serviceConnections.appId, filters.appId));
       }
       const rows = await db
         .select()
@@ -2390,7 +2374,6 @@ export class MyShellSqliteRepository {
     input: {
       name: string;
       kind: ServiceConnectionKind;
-      appId?: string;
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
@@ -2420,7 +2403,6 @@ export class MyShellSqliteRepository {
           userUid,
           name: input.name.trim(),
           kind: input.kind,
-          appId: input.appId?.trim() || null,
           deviceId: input.deviceId?.trim() || null,
           transport: input.transport,
           endpointUrl: input.endpointUrl.trim(),
@@ -2453,7 +2435,6 @@ export class MyShellSqliteRepository {
     patch: {
       name?: string;
       kind?: ServiceConnectionKind;
-      appId?: string | null;
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
@@ -2482,7 +2463,6 @@ export class MyShellSqliteRepository {
       };
       if (patch.name !== undefined) setData.name = patch.name.trim();
       if (patch.kind !== undefined) setData.kind = patch.kind;
-      if (patch.appId !== undefined) setData.appId = patch.appId?.trim() || null;
       if (patch.deviceId !== undefined) setData.deviceId = patch.deviceId?.trim() || null;
       if (patch.transport !== undefined) setData.transport = patch.transport;
       if (patch.endpointUrl !== undefined) setData.endpointUrl = patch.endpointUrl.trim();
@@ -2579,587 +2559,6 @@ export class MyShellSqliteRepository {
     }
   }
 
-  // --- MCP Gateway Control Plane ---
-
-  private mapGatewayLogRow(row: typeof mcpGatewayLogs.$inferSelect): McpGatewayLogRecord {
-    const rec: McpGatewayLogRecord = {
-      id: row.id,
-      gatewayId: row.gatewayId,
-      gatewaySlug: row.gatewaySlug,
-      gatewayName: row.gatewayName,
-      tokenName: row.tokenName,
-      clientAgent: row.clientAgent,
-      rpcMethod: row.rpcMethod,
-      upstreamType: row.upstreamType as McpGatewayUpstreamType,
-      upstreamName: row.upstreamName,
-      toolName: row.toolName,
-      originalToolName: row.originalToolName,
-      risk: row.risk as OperationRisk,
-      decision: row.decision as McpGatewayPolicyDecision,
-      policyReason: row.policyReason,
-      status: row.status as McpGatewayLogStatus,
-      httpStatus: row.httpStatus,
-      latencyMs: row.latencyMs,
-      redactedCount: row.redactedCount,
-      argsPreview: row.argsPreview,
-      resultPreview: row.resultPreview,
-      createdAt: row.createdAt,
-    };
-    if (row.tokenId !== null) rec.tokenId = row.tokenId;
-    if (row.tokenPrefix !== null) rec.tokenPrefix = row.tokenPrefix;
-    if (row.upstreamId !== null) rec.upstreamId = row.upstreamId;
-    return rec;
-  }
-
-  async ensureDefaultMcpGateway(userUid: string): Promise<void> {
-    try {
-      await this.ensureUserWorkspace(userUid, `${userUid}@local.myshell`);
-      const existing = await db
-        .select({ id: mcpGateways.id })
-        .from(mcpGateways)
-        .where(and(eq(mcpGateways.userUid, userUid), eq(mcpGateways.slug, "default")))
-        .limit(1);
-      if (existing.length > 0) return;
-
-      const now = new Date().toISOString();
-      await db
-        .insert(mcpGateways)
-        .values({
-          id: `gw-${crypto.randomBytes(6).toString("hex")}`,
-          userUid,
-          slug: "default",
-          name: "Default Unified MCP Gateway",
-          description:
-            "Single Streamable HTTP control layer routing connected tools, device runtimes, and upstream MCP servers under centralized policy.",
-          enabled: true,
-          authMode: "oauth-or-bearer",
-          defaultDecision: "allow",
-          maxRisk: "write",
-          requireApprovalForJson: ["destructive", "privileged"],
-          rateLimitPerMin: 120,
-          allowedTokenIdsJson: [],
-          includeBuiltInGroupsJson: [],
-          includeAppIdsJson: [],
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
-    } catch (error) {
-      throwDbError("ensureDefaultMcpGateway failed", error);
-    }
-  }
-
-  private async hydrateMcpGateways(
-    userUid: string,
-    rows: Array<typeof mcpGateways.$inferSelect>,
-  ): Promise<McpGatewayRecord[]> {
-    if (rows.length === 0) return [];
-    const [bindingRows, serviceRows, logStats] = await Promise.all([
-      db
-        .select()
-        .from(mcpGatewayServers)
-        .where(eq(mcpGatewayServers.userUid, userUid)),
-      db
-        .select()
-        .from(serviceConnections)
-        .where(eq(serviceConnections.userUid, userUid)),
-      db
-        .select({
-          gatewayId: mcpGatewayLogs.gatewayId,
-          total: count(),
-        })
-        .from(mcpGatewayLogs)
-        .where(eq(mcpGatewayLogs.userUid, userUid))
-        .groupBy(mcpGatewayLogs.gatewayId),
-    ]);
-
-    const deniedStats = await db
-      .select({
-        gatewayId: mcpGatewayLogs.gatewayId,
-        total: count(),
-      })
-      .from(mcpGatewayLogs)
-      .where(
-        and(
-          eq(mcpGatewayLogs.userUid, userUid),
-          or(
-            eq(mcpGatewayLogs.decision, "denied"),
-            eq(mcpGatewayLogs.decision, "approval-required"),
-          ),
-        ),
-      )
-      .groupBy(mcpGatewayLogs.gatewayId);
-
-    const serviceById = new Map(serviceRows.map((s) => [s.id, s]));
-    const totalByGw = new Map(logStats.map((r) => [r.gatewayId, Number(r.total)]));
-    const deniedByGw = new Map(deniedStats.map((r) => [r.gatewayId, Number(r.total)]));
-
-    const bindingsByGw = new Map<string, McpGatewayServerBindingRecord[]>();
-    for (const b of bindingRows) {
-      const svc = serviceById.get(b.serviceId);
-      if (!svc) continue;
-      const mapped: McpGatewayServerBindingRecord = {
-        id: b.id,
-        gatewayId: b.gatewayId,
-        serviceId: b.serviceId,
-        serviceName: svc.name,
-        serviceKind: svc.kind as ServiceConnectionKind,
-        serviceTransport: svc.transport as ServiceTransport,
-        serviceEndpointUrl: svc.endpointUrl,
-        serviceStatus: svc.status as ServiceConnectionStatus,
-        aiEnabled: svc.aiEnabled,
-        toolPrefix: b.toolPrefix,
-        enabled: b.enabled,
-        discoveredTools: Array.isArray(b.discoveredToolsJson)
-          ? (b.discoveredToolsJson as McpGatewayDiscoveredTool[])
-          : [],
-        allowedTools: Array.isArray(b.allowedToolsJson) ? b.allowedToolsJson : [],
-        blockedTools: Array.isArray(b.blockedToolsJson) ? b.blockedToolsJson : [],
-        requireApprovalTools: Array.isArray(b.requireApprovalToolsJson)
-          ? b.requireApprovalToolsJson
-          : [],
-        maxRisk: b.maxRisk as OperationRisk,
-        createdAt: b.createdAt,
-        updatedAt: b.updatedAt,
-      };
-      if (b.lastSyncedAt !== null) mapped.lastSyncedAt = b.lastSyncedAt;
-      const list = bindingsByGw.get(b.gatewayId) ?? [];
-      list.push(mapped);
-      bindingsByGw.set(b.gatewayId, list);
-    }
-
-    return rows.map((row) => ({
-      id: row.id,
-      slug: row.slug,
-      name: row.name,
-      description: row.description,
-      enabled: row.enabled,
-      authMode: row.authMode as McpGatewayAuthMode,
-      defaultDecision: row.defaultDecision as McpGatewayDefaultDecision,
-      maxRisk: row.maxRisk as OperationRisk,
-      requireApprovalFor: Array.isArray(row.requireApprovalForJson)
-        ? (row.requireApprovalForJson as OperationRisk[])
-        : ["destructive", "privileged"],
-      rateLimitPerMin: row.rateLimitPerMin,
-      allowedTokenIds: Array.isArray(row.allowedTokenIdsJson) ? row.allowedTokenIdsJson : [],
-      includeBuiltInGroups: Array.isArray(row.includeBuiltInGroupsJson)
-        ? row.includeBuiltInGroupsJson
-        : [],
-      includeAppIds: Array.isArray(row.includeAppIdsJson) ? row.includeAppIdsJson : [],
-      servers: bindingsByGw.get(row.id) ?? [],
-      totalCalls: totalByGw.get(row.id) ?? 0,
-      deniedCalls: deniedByGw.get(row.id) ?? 0,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    }));
-  }
-
-  async listMcpGateways(userUid: string): Promise<McpGatewayRecord[]> {
-    try {
-      await this.ensureDefaultMcpGateway(userUid);
-      const rows = await db
-        .select()
-        .from(mcpGateways)
-        .where(eq(mcpGateways.userUid, userUid))
-        .orderBy(mcpGateways.createdAt);
-      return this.hydrateMcpGateways(userUid, rows);
-    } catch (error) {
-      throwDbError("listMcpGateways failed", error);
-    }
-  }
-
-  async getMcpGatewayById(userUid: string, id: string): Promise<McpGatewayRecord | undefined> {
-    try {
-      await this.ensureDefaultMcpGateway(userUid);
-      const rows = await db
-        .select()
-        .from(mcpGateways)
-        .where(and(eq(mcpGateways.userUid, userUid), eq(mcpGateways.id, id)))
-        .limit(1);
-      if (!rows[0]) return undefined;
-      const hydrated = await this.hydrateMcpGateways(userUid, rows);
-      return hydrated[0];
-    } catch (error) {
-      throwDbError("getMcpGatewayById failed", error);
-    }
-  }
-
-  async getMcpGatewayBySlug(userUid: string, slug: string): Promise<McpGatewayRecord | undefined> {
-    try {
-      await this.ensureDefaultMcpGateway(userUid);
-      const cleanSlug = slug.trim().toLowerCase() || "default";
-      const rows = await db
-        .select()
-        .from(mcpGateways)
-        .where(and(eq(mcpGateways.userUid, userUid), eq(mcpGateways.slug, cleanSlug)))
-        .limit(1);
-      if (!rows[0]) return undefined;
-      const hydrated = await this.hydrateMcpGateways(userUid, rows);
-      return hydrated[0];
-    } catch (error) {
-      throwDbError("getMcpGatewayBySlug failed", error);
-    }
-  }
-
-  async createMcpGateway(
-    userUid: string,
-    input: {
-      slug: string;
-      name: string;
-      description?: string;
-      enabled?: boolean;
-      authMode?: McpGatewayAuthMode;
-      defaultDecision?: McpGatewayDefaultDecision;
-      maxRisk?: OperationRisk;
-      requireApprovalFor?: OperationRisk[];
-      rateLimitPerMin?: number;
-      allowedTokenIds?: string[];
-      includeBuiltInGroups?: string[];
-      includeAppIds?: string[];
-    },
-  ): Promise<McpGatewayRecord> {
-    try {
-      await this.ensureDefaultMcpGateway(userUid);
-      const now = new Date().toISOString();
-      const id = `gw-${crypto.randomBytes(6).toString("hex")}`;
-      await db.insert(mcpGateways).values({
-        id,
-        userUid,
-        slug: input.slug.trim().toLowerCase(),
-        name: input.name.trim(),
-        description: (input.description ?? "").trim(),
-        enabled: input.enabled ?? true,
-        authMode: input.authMode ?? "oauth-or-bearer",
-        defaultDecision: input.defaultDecision ?? "allow",
-        maxRisk: input.maxRisk ?? "write",
-        requireApprovalForJson: input.requireApprovalFor ?? ["destructive", "privileged"],
-        rateLimitPerMin: Math.max(1, Math.min(5000, Math.floor(input.rateLimitPerMin ?? 120))),
-        allowedTokenIdsJson: input.allowedTokenIds ?? [],
-        includeBuiltInGroupsJson: input.includeBuiltInGroups ?? [],
-        includeAppIdsJson: input.includeAppIds ?? [],
-        createdAt: now,
-        updatedAt: now,
-      });
-      const created = await this.getMcpGatewayById(userUid, id);
-      if (!created) throw new Error("Failed to read created gateway");
-      return created;
-    } catch (error) {
-      throwDbError("createMcpGateway failed", error);
-    }
-  }
-
-  async updateMcpGateway(
-    userUid: string,
-    id: string,
-    patch: {
-      name?: string;
-      description?: string;
-      enabled?: boolean;
-      authMode?: McpGatewayAuthMode;
-      defaultDecision?: McpGatewayDefaultDecision;
-      maxRisk?: OperationRisk;
-      requireApprovalFor?: OperationRisk[];
-      rateLimitPerMin?: number;
-      allowedTokenIds?: string[];
-      includeBuiltInGroups?: string[];
-      includeAppIds?: string[];
-    },
-  ): Promise<McpGatewayRecord | undefined> {
-    try {
-      const existing = await this.getMcpGatewayById(userUid, id);
-      if (!existing) return undefined;
-
-      const setData: Partial<typeof mcpGateways.$inferInsert> = {
-        updatedAt: new Date().toISOString(),
-      };
-      if (patch.name !== undefined) setData.name = patch.name.trim();
-      if (patch.description !== undefined) setData.description = patch.description.trim();
-      if (patch.enabled !== undefined) setData.enabled = patch.enabled;
-      if (patch.authMode !== undefined) setData.authMode = patch.authMode;
-      if (patch.defaultDecision !== undefined) setData.defaultDecision = patch.defaultDecision;
-      if (patch.maxRisk !== undefined) setData.maxRisk = patch.maxRisk;
-      if (patch.requireApprovalFor !== undefined) {
-        setData.requireApprovalForJson = patch.requireApprovalFor;
-      }
-      if (patch.rateLimitPerMin !== undefined) {
-        setData.rateLimitPerMin = Math.max(1, Math.min(5000, Math.floor(patch.rateLimitPerMin)));
-      }
-      if (patch.allowedTokenIds !== undefined) setData.allowedTokenIdsJson = patch.allowedTokenIds;
-      if (patch.includeBuiltInGroups !== undefined) {
-        setData.includeBuiltInGroupsJson = patch.includeBuiltInGroups;
-      }
-      if (patch.includeAppIds !== undefined) setData.includeAppIdsJson = patch.includeAppIds;
-
-      await db
-        .update(mcpGateways)
-        .set(setData)
-        .where(and(eq(mcpGateways.userUid, userUid), eq(mcpGateways.id, id)));
-      return this.getMcpGatewayById(userUid, id);
-    } catch (error) {
-      throwDbError("updateMcpGateway failed", error);
-    }
-  }
-
-  async deleteMcpGateway(userUid: string, id: string): Promise<{ deleted: boolean; reason?: string }> {
-    try {
-      const existing = await this.getMcpGatewayById(userUid, id);
-      if (!existing) return { deleted: false, reason: "gateway-not-found" };
-      if (existing.slug === "default") {
-        return { deleted: false, reason: "default-gateway-cannot-be-deleted" };
-      }
-      const deleted = await db
-        .delete(mcpGateways)
-        .where(and(eq(mcpGateways.userUid, userUid), eq(mcpGateways.id, id)))
-        .returning({ id: mcpGateways.id });
-      return { deleted: deleted.length > 0 };
-    } catch (error) {
-      throwDbError("deleteMcpGateway failed", error);
-    }
-  }
-
-  async attachMcpGatewayServer(
-    userUid: string,
-    gatewayId: string,
-    input: {
-      serviceId: string;
-      toolPrefix: string;
-      enabled?: boolean;
-      allowedTools?: string[];
-      blockedTools?: string[];
-      requireApprovalTools?: string[];
-      maxRisk?: OperationRisk;
-      discoveredTools?: McpGatewayDiscoveredTool[];
-    },
-  ): Promise<McpGatewayServerBindingRecord | undefined> {
-    try {
-      const gateway = await this.getMcpGatewayById(userUid, gatewayId);
-      const service = await this.getServiceConnection(userUid, input.serviceId);
-      if (!gateway || !service) return undefined;
-
-      const now = new Date().toISOString();
-      const id = `gws-${crypto.randomBytes(6).toString("hex")}`;
-      await db
-        .insert(mcpGatewayServers)
-        .values({
-          id,
-          gatewayId,
-          userUid,
-          serviceId: input.serviceId,
-          toolPrefix: input.toolPrefix,
-          enabled: input.enabled ?? true,
-          discoveredToolsJson: input.discoveredTools ?? [],
-          allowedToolsJson: input.allowedTools ?? service.allowedTools ?? [],
-          blockedToolsJson: input.blockedTools ?? [],
-          requireApprovalToolsJson: input.requireApprovalTools ?? [],
-          maxRisk: input.maxRisk ?? "write",
-          lastSyncedAt: input.discoveredTools && input.discoveredTools.length > 0 ? now : null,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [mcpGatewayServers.gatewayId, mcpGatewayServers.serviceId],
-          set: {
-            toolPrefix: input.toolPrefix,
-            enabled: input.enabled ?? true,
-            updatedAt: now,
-          },
-        });
-
-      const refreshed = await this.getMcpGatewayById(userUid, gatewayId);
-      return refreshed?.servers.find((s) => s.serviceId === input.serviceId);
-    } catch (error) {
-      throwDbError("attachMcpGatewayServer failed", error);
-    }
-  }
-
-  async updateMcpGatewayServer(
-    userUid: string,
-    gatewayId: string,
-    serverId: string,
-    patch: {
-      toolPrefix?: string;
-      enabled?: boolean;
-      discoveredTools?: McpGatewayDiscoveredTool[];
-      allowedTools?: string[];
-      blockedTools?: string[];
-      requireApprovalTools?: string[];
-      maxRisk?: OperationRisk;
-      lastSyncedAt?: string;
-    },
-  ): Promise<McpGatewayServerBindingRecord | undefined> {
-    try {
-      const setData: Partial<typeof mcpGatewayServers.$inferInsert> = {
-        updatedAt: new Date().toISOString(),
-      };
-      if (patch.toolPrefix !== undefined) setData.toolPrefix = patch.toolPrefix;
-      if (patch.enabled !== undefined) setData.enabled = patch.enabled;
-      if (patch.discoveredTools !== undefined) {
-        setData.discoveredToolsJson = patch.discoveredTools;
-      }
-      if (patch.allowedTools !== undefined) setData.allowedToolsJson = patch.allowedTools;
-      if (patch.blockedTools !== undefined) setData.blockedToolsJson = patch.blockedTools;
-      if (patch.requireApprovalTools !== undefined) {
-        setData.requireApprovalToolsJson = patch.requireApprovalTools;
-      }
-      if (patch.maxRisk !== undefined) setData.maxRisk = patch.maxRisk;
-      if (patch.lastSyncedAt !== undefined) setData.lastSyncedAt = patch.lastSyncedAt;
-
-      const updated = await db
-        .update(mcpGatewayServers)
-        .set(setData)
-        .where(
-          and(
-            eq(mcpGatewayServers.userUid, userUid),
-            eq(mcpGatewayServers.gatewayId, gatewayId),
-            eq(mcpGatewayServers.id, serverId),
-          ),
-        )
-        .returning({ id: mcpGatewayServers.id });
-      if (updated.length === 0) return undefined;
-
-      const refreshed = await this.getMcpGatewayById(userUid, gatewayId);
-      return refreshed?.servers.find((s) => s.id === serverId);
-    } catch (error) {
-      throwDbError("updateMcpGatewayServer failed", error);
-    }
-  }
-
-  async detachMcpGatewayServer(
-    userUid: string,
-    gatewayId: string,
-    serverId: string,
-  ): Promise<boolean> {
-    try {
-      const deleted = await db
-        .delete(mcpGatewayServers)
-        .where(
-          and(
-            eq(mcpGatewayServers.userUid, userUid),
-            eq(mcpGatewayServers.gatewayId, gatewayId),
-            eq(mcpGatewayServers.id, serverId),
-          ),
-        )
-        .returning({ id: mcpGatewayServers.id });
-      return deleted.length > 0;
-    } catch (error) {
-      throwDbError("detachMcpGatewayServer failed", error);
-    }
-  }
-
-  async countRecentGatewayCalls(
-    userUid: string,
-    gatewayId: string,
-    windowMs = 60_000,
-  ): Promise<number> {
-    try {
-      const cutoff = new Date(Date.now() - windowMs).toISOString();
-      const rows = await db
-        .select({ total: count() })
-        .from(mcpGatewayLogs)
-        .where(
-          and(
-            eq(mcpGatewayLogs.userUid, userUid),
-            eq(mcpGatewayLogs.gatewayId, gatewayId),
-            eq(mcpGatewayLogs.rpcMethod, "tools/call"),
-            gte(mcpGatewayLogs.createdAt, cutoff),
-          ),
-        );
-      return Number(rows[0]?.total ?? 0);
-    } catch (error) {
-      throwDbError("countRecentGatewayCalls failed", error);
-    }
-  }
-
-  async appendMcpGatewayLog(
-    userUid: string,
-    entry: Omit<McpGatewayLogRecord, "id" | "createdAt">,
-  ): Promise<McpGatewayLogRecord> {
-    try {
-      const id = `gwlog-${crypto.randomBytes(6).toString("hex")}`;
-      const createdAt = new Date().toISOString();
-      await db.insert(mcpGatewayLogs).values({
-        id,
-        userUid,
-        gatewayId: entry.gatewayId,
-        gatewaySlug: entry.gatewaySlug,
-        gatewayName: entry.gatewayName,
-        tokenId: entry.tokenId ?? null,
-        tokenName: entry.tokenName,
-        tokenPrefix: entry.tokenPrefix ?? null,
-        clientAgent: entry.clientAgent,
-        rpcMethod: entry.rpcMethod,
-        upstreamType: entry.upstreamType,
-        upstreamId: entry.upstreamId ?? null,
-        upstreamName: entry.upstreamName,
-        toolName: entry.toolName,
-        originalToolName: entry.originalToolName,
-        risk: entry.risk,
-        decision: entry.decision,
-        policyReason: entry.policyReason,
-        status: entry.status,
-        httpStatus: entry.httpStatus,
-        latencyMs: entry.latencyMs,
-        redactedCount: entry.redactedCount,
-        argsPreview: entry.argsPreview.slice(0, 600),
-        resultPreview: entry.resultPreview.slice(0, 1200),
-        createdAt,
-      });
-      return {
-        ...entry,
-        id,
-        createdAt,
-      };
-    } catch (error) {
-      throwDbError("appendMcpGatewayLog failed", error);
-    }
-  }
-
-  async listMcpGatewayLogs(
-    userUid: string,
-    filters?: {
-      gatewayId?: string;
-      decision?: string;
-      status?: string;
-      q?: string;
-      limit?: number;
-    },
-  ): Promise<McpGatewayLogRecord[]> {
-    try {
-      const conditions = [eq(mcpGatewayLogs.userUid, userUid)];
-      if (filters?.gatewayId && filters.gatewayId !== "all") {
-        conditions.push(eq(mcpGatewayLogs.gatewayId, filters.gatewayId));
-      }
-      if (filters?.decision && filters.decision !== "all") {
-        conditions.push(eq(mcpGatewayLogs.decision, filters.decision));
-      }
-      if (filters?.status && filters.status !== "all") {
-        conditions.push(eq(mcpGatewayLogs.status, filters.status));
-      }
-      if (filters?.q && filters.q.trim().length > 0) {
-        const pattern = `%${filters.q.trim()}%`;
-        const searchCond = or(
-          like(mcpGatewayLogs.toolName, pattern),
-          like(mcpGatewayLogs.upstreamName, pattern),
-          like(mcpGatewayLogs.tokenName, pattern),
-          like(mcpGatewayLogs.policyReason, pattern),
-          like(mcpGatewayLogs.gatewayName, pattern),
-        );
-        if (searchCond) conditions.push(searchCond);
-      }
-
-      const limit = Math.max(1, Math.min(250, filters?.limit ?? 100));
-      const rows = await db
-        .select()
-        .from(mcpGatewayLogs)
-        .where(and(...conditions))
-        .orderBy(desc(mcpGatewayLogs.createdAt))
-        .limit(limit);
-      return rows.map((row) => this.mapGatewayLogRow(row));
-    } catch (error) {
-      throwDbError("listMcpGatewayLogs failed", error);
-    }
-  }
-
   private mapSshConnectionRow(row: typeof sshConnections.$inferSelect): SshConnectionRecord {
     const rec: SshConnectionRecord = {
       id: row.id,
@@ -3171,16 +2570,12 @@ export class MyShellSqliteRepository {
       secretMasked: row.secretMasked,
       hasPassphrase: Boolean(row.passphraseCiphertext),
       platform: (row.platform as Platform) || "linux",
-      installService: Boolean(row.installService),
-      useSudo: Boolean(row.useSudo),
       lastStatus: (row.lastStatus as SshConnectionStatus) || "unknown",
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
     if (row.deviceId) rec.deviceId = row.deviceId;
-    if (row.lastAction) rec.lastAction = row.lastAction as SshActionType;
     if (row.lastMessage) rec.lastMessage = row.lastMessage;
-    if (row.lastOutput) rec.lastOutput = row.lastOutput;
     if (row.lastRunAt) rec.lastRunAt = row.lastRunAt;
     return rec;
   }
@@ -3259,8 +2654,6 @@ export class MyShellSqliteRepository {
       passphrase?: string;
       deviceId?: string;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord> {
     try {
@@ -3292,8 +2685,6 @@ export class MyShellSqliteRepository {
         passphraseAuthTag: encryptedPassphrase?.authTag ?? null,
         deviceId: input.deviceId ?? null,
         platform: input.platform ?? "linux",
-        installService: input.installService ?? true,
-        useSudo: input.useSudo ?? false,
         lastStatus: "unknown",
         createdAt: now,
         updatedAt: now,
@@ -3320,8 +2711,6 @@ export class MyShellSqliteRepository {
       passphrase?: string | null;
       deviceId?: string | null;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord | undefined> {
     try {
@@ -3343,8 +2732,6 @@ export class MyShellSqliteRepository {
       if (patch.authType !== undefined) updates.authType = patch.authType;
       if (patch.deviceId !== undefined) updates.deviceId = patch.deviceId;
       if (patch.platform !== undefined) updates.platform = patch.platform;
-      if (patch.installService !== undefined) updates.installService = patch.installService;
-      if (patch.useSudo !== undefined) updates.useSudo = patch.useSudo;
 
       if (patch.secret !== undefined && patch.secret.length > 0) {
         const enc = encryptSecretValue(patch.secret);
@@ -3375,42 +2762,6 @@ export class MyShellSqliteRepository {
       return await this.getSshConnection(userUid, id);
     } catch (error) {
       throwDbError("updateSshConnection failed", error);
-    }
-  }
-
-  async recordSshConnectionRun(
-    userUid: string,
-    id: string,
-    result: {
-      lastAction: SshActionType;
-      lastStatus: SshConnectionStatus;
-      lastMessage: string;
-      lastOutput?: string;
-      deviceId?: string;
-    },
-  ): Promise<SshConnectionRecord | undefined> {
-    try {
-      const now = new Date().toISOString();
-      const updates: Record<string, unknown> = {
-        lastAction: result.lastAction,
-        lastStatus: result.lastStatus,
-        lastMessage: result.lastMessage.slice(0, 500),
-        lastRunAt: now,
-        updatedAt: now,
-      };
-      if (result.lastOutput !== undefined) {
-        updates.lastOutput = result.lastOutput.slice(0, 8000);
-      }
-      if (result.deviceId !== undefined) {
-        updates.deviceId = result.deviceId;
-      }
-      await db
-        .update(sshConnections)
-        .set(updates)
-        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)));
-      return await this.getSshConnection(userUid, id);
-    } catch (error) {
-      throwDbError("recordSshConnectionRun failed", error);
     }
   }
 

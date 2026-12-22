@@ -457,7 +457,6 @@ export interface ServiceConnectionRecord {
   id: string;
   name: string;
   kind: ServiceConnectionKind;
-  appId?: string;
   deviceId?: string;
   transport: ServiceTransport;
   endpointUrl: string;
@@ -476,89 +475,6 @@ export interface ServiceConnectionRecord {
   lastStatusMessage?: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export type McpGatewayAuthMode = "bearer" | "oauth-or-bearer";
-export type McpGatewayDefaultDecision = "allow" | "deny";
-export type McpGatewayUpstreamType = "mcp-server" | "app-toolkit" | "device-group" | "gateway";
-export type McpGatewayPolicyDecision = "permitted" | "denied" | "approval-required";
-export type McpGatewayLogStatus = "success" | "error" | "denied" | "approval-required";
-
-export interface McpGatewayDiscoveredTool {
-  name: string;
-  description?: string;
-  inputSchema?: Record<string, unknown>;
-  risk?: OperationRisk;
-}
-
-export interface McpGatewayServerBindingRecord {
-  id: string;
-  gatewayId: string;
-  serviceId: string;
-  serviceName: string;
-  serviceKind: ServiceConnectionKind;
-  serviceTransport: ServiceTransport;
-  serviceEndpointUrl: string;
-  serviceStatus: ServiceConnectionStatus;
-  aiEnabled: boolean;
-  toolPrefix: string;
-  enabled: boolean;
-  discoveredTools: McpGatewayDiscoveredTool[];
-  allowedTools: string[];
-  blockedTools: string[];
-  requireApprovalTools: string[];
-  maxRisk: OperationRisk;
-  lastSyncedAt?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface McpGatewayRecord {
-  id: string;
-  slug: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  authMode: McpGatewayAuthMode;
-  defaultDecision: McpGatewayDefaultDecision;
-  maxRisk: OperationRisk;
-  requireApprovalFor: OperationRisk[];
-  rateLimitPerMin: number;
-  allowedTokenIds: string[];
-  includeBuiltInGroups: string[];
-  includeAppIds: string[];
-  servers: McpGatewayServerBindingRecord[];
-  totalCalls: number;
-  deniedCalls: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface McpGatewayLogRecord {
-  id: string;
-  gatewayId: string;
-  gatewaySlug: string;
-  gatewayName: string;
-  tokenId?: string;
-  tokenName: string;
-  tokenPrefix?: string;
-  clientAgent: string;
-  rpcMethod: string;
-  upstreamType: McpGatewayUpstreamType;
-  upstreamId?: string;
-  upstreamName: string;
-  toolName: string;
-  originalToolName: string;
-  risk: OperationRisk;
-  decision: McpGatewayPolicyDecision;
-  policyReason: string;
-  status: McpGatewayLogStatus;
-  httpStatus: number;
-  latencyMs: number;
-  redactedCount: number;
-  argsPreview: string;
-  resultPreview: string;
-  createdAt: string;
 }
 
 export interface PlatformOverviewResponse {
@@ -709,35 +625,8 @@ export interface DeviceLocalDiscoveryReport {
 
 export type DevicePluginRuntimePayload = LocalMcpRuntimePayload;
 
-export interface AgentReleaseFallbackTier {
-  id: "npm" | "github-release" | "server";
-  label: string;
-  configured: boolean;
-  target: string;
-  probeStatus: "ready" | "reachable" | "not-found" | "not-configured" | "error";
-  httpStatus?: number;
-  notes: string;
-}
-
-export interface AgentDistributionStatus {
-  version: string;
-  sha256: string;
-  sizeBytes: number;
-  generatedAt: string;
-  installerSha256: {
-    unix: string;
-    powershell: string;
-  };
-  fallbackChain: AgentReleaseFallbackTier[];
-  activeGithubRepo: string;
-  activeNpmPackage: string;
-  releaseTag: string;
-}
-
+export type SshConnectionStatus = "unknown" | "success" | "connected" | "error";
 export type SshAuthType = "password" | "private-key";
-export type SshActionType = "test" | "install" | "repair" | "upgrade";
-export type SshConnectionStatus = "unknown" | "connected" | "success" | "error";
-
 export interface SshConnectionRecord {
   id: string;
   name: string;
@@ -749,27 +638,13 @@ export interface SshConnectionRecord {
   hasPassphrase: boolean;
   deviceId?: string;
   platform: Platform;
-  installService: boolean;
-  useSudo: boolean;
-  lastAction?: SshActionType;
   lastStatus: SshConnectionStatus;
   lastMessage?: string;
-  lastOutput?: string;
   lastRunAt?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface SshActionExecutionResult {
-  ok: boolean;
-  action: SshActionType;
-  connection: SshConnectionRecord;
-  deviceId?: string;
-  agentVersion?: string;
-  sha256?: string;
-  exitCode?: number;
-  output: string;
-  error?: string;
-}
+
 
 

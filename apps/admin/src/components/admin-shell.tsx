@@ -39,7 +39,6 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/", labelEn: "Overview", labelAr: "نظرة عامة", icon: LayoutDashboard },
   { href: "/users", labelEn: "Users & Sessions", labelAr: "المستخدمون والجلسات", icon: Users },
   { href: "/devices", labelEn: "Devices Fleet", labelAr: "أسطول الأجهزة", icon: Server },
-  { href: "/marketplace", labelEn: "Marketplace", labelAr: "السوق الموحّد", icon: Globe },
   { href: "/subscriptions", labelEn: "Plans & Quotas", labelAr: "الاشتراكات والحدود", icon: CreditCard },
   { href: "/logs", labelEn: "Logs & Audit", labelAr: "السجلات والتدقيق", icon: ScrollText },
   { href: "/security", labelEn: "Security & Approvals", labelAr: "الأمان والموافقات", icon: ShieldCheck },

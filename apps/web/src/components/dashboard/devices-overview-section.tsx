@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { authFetch, useLocale } from "@/components/providers";
-import { AgentReleaseBanner } from "./agent-release-banner";
 import { DevicesSection } from "./devices-section";
 import { SshConnectionsSection } from "./ssh-connections-section";
 
@@ -146,7 +145,6 @@ export function DevicesOverviewSection({
 
   return (
     <div className="space-y-6">
-      <AgentReleaseBanner onlineDevices={online} />
 
       {showHostCard && hostStatus && (
         <Card className="border-primary/30 bg-primary/5 py-4 shadow-none">

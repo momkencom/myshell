@@ -3,7 +3,7 @@
 ## Services
 - Next.js web dashboard and NestJS API are hosted by the unified server.
 - SQLite is the persistent store, accessed through Drizzle ORM and better-sqlite3.
-- The MCP gateway exposes the read-only foundation capabilities.
+- Manually configured MCP service connections are stored independently and support endpoint validation, dynamic tool discovery/refresh, and authorized invocation. No public MCP Gateway endpoint is exposed.
 - The unified server exposes an authenticated outbound WebSocket relay at `/ws/agent`; the Agent package provides a reconnecting client.
 
 ## Trust boundaries

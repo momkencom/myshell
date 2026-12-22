@@ -48,7 +48,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { authFetch, useLocale } from "@/components/providers";
 import { DeviceManagementActions } from "./device-management-actions";
-import { DeviceMarketplaceSection } from "./device-marketplace-section";
 import {
   buildDeviceSubPageHref,
   type DeviceSubPage,
@@ -1752,7 +1751,6 @@ export function DeviceDetailSection({
         </div>
       )}
 
-      {subPage === "marketplace" && <DeviceMarketplaceSection device={device} />}
     </section>
   );
 }

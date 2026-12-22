@@ -5,11 +5,11 @@
 - **Decision owners:** MyShell product and engineering
 
 ## Context
-MyShell needs a secure cloud control plane, independently connected customer agents, an external MCP gateway, and a responsive dashboard. The system must remain operable without requiring inbound ports on customer machines. Initial development capacity and operational simplicity favor a modular monolith, while MCP and agent execution need separate trust boundaries.
+MyShell needs a secure cloud control plane, independently connected customer agents, manually configured MCP service connections, and a responsive dashboard. The system must remain operable without requiring inbound ports on customer machines. Initial development capacity and operational simplicity favor a modular monolith, while MCP and agent execution need separate trust boundaries.
 
 ## Decision
 - Use a NestJS/TypeScript modular monolith for the control plane.
-- Host the MCP gateway and web dashboard alongside the API for the Development foundation; split services only when operationally justified.
+- Host the web dashboard and API alongside the outbound Agent relay for the Development foundation. MCP remains connection-scoped; no public MCP Gateway endpoint is part of the current product scope.
 - Use Drizzle ORM with SQLite for the current single-instance Development deployment.
 - Persist SQLite at `SQLITE_PATH` on a durable named volume, with WAL and foreign-key enforcement.
 - Keep cloud authorization and device-local policy independent; both must allow an operation.

@@ -124,14 +124,14 @@ export default function AdminOverviewPage() {
               icon={<Server className="h-4 w-4" />}
             />
             <KpiTile
-              label={ar ? "حسابات التطبيقات والموصلات" : "App Accounts & Proxy Hub"}
-              value={overview.apps.accountsTotal + overview.services.total}
+              label={ar ? "اتصالات الخدمات" : "Service Connections"}
+              value={overview.services.total}
               meta={
                 ar
-                  ? `${overview.apps.accountsHealthy} سليم · ${overview.apps.accountsNeedsReconnect} يحتاج ربط · ${overview.services.total} خدمة`
-                  : `${overview.apps.accountsHealthy} healthy · ${overview.apps.accountsNeedsReconnect} reconnect · ${overview.services.total} services`
+                  ? `${overview.services.healthy} سليم · ${overview.services.unreachable} غير متاح`
+                  : `${overview.services.healthy} healthy · ${overview.services.unreachable} unavailable`
               }
-              tone={overview.apps.accountsNeedsReconnect > 0 ? "warning" : "neutral"}
+              tone={overview.services.unreachable > 0 ? "warning" : "neutral"}
               icon={<PlugZap className="h-4 w-4" />}
             />
             <KpiTile
@@ -272,21 +272,7 @@ export default function AdminOverviewPage() {
                     {stream.status?.runningJobs ?? overview.jobs.running} / {stream.status?.queuedJobs ?? overview.jobs.queued}
                   </dd>
                 </div>
-                <div className="flex items-center justify-between px-4 py-2.5">
-                  <dt className="text-muted-foreground">{ar ? "مشغلات الويب هوك" : "Webhook Triggers"}</dt>
-                  <dd className="tabular-nums text-foreground">
-                    {overview.apps.triggersEnabled}/{overview.apps.triggersTotal} ({overview.apps.triggerEventsTotal})
-                  </dd>
-                </div>
-                {overview.mcpGateway ? (
-                  <div className="flex items-center justify-between px-4 py-2.5">
-                    <dt className="text-muted-foreground">{ar ? "بوابات MCP" : "MCP Gateways"}</dt>
-                    <dd className="tabular-nums text-foreground">
-                      {overview.mcpGateway.gatewaysEnabled}/{overview.mcpGateway.gatewaysTotal} ·{" "}
-                      {overview.mcpGateway.logsTotal} {ar ? "استدعاء" : "calls"}
-                    </dd>
-                  </div>
-                ) : null}
+
               </dl>
             </SurfaceCard>
           </div>

@@ -6,8 +6,8 @@ import {
   Activity,
   AppWindow,
   ArrowRight,
-  Blocks,
   Boxes,
+  Blocks,
   Check,
   Copy,
   Cpu,
@@ -24,7 +24,6 @@ import {
   Menu,
   Moon,
   Network,
-  Store,
   Pause,
   Plus,
   Radio,
@@ -68,11 +67,10 @@ import {
 } from "./device-subpage-nav";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
-import { McpSection } from "./mcp-section";
 import { OverviewSection } from "./overview-section";
+import { ServiceConnectionsSection } from "./service-connections-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
-import { AppsMarketplaceSection } from "./apps-marketplace-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
@@ -83,22 +81,20 @@ export type NavTab =
   | "devices"
   | "telemetry"
   | "deviceDetail"
-  | "apps"
+  | "mcpConnections"
   | "vault"
   | "env"
   | "audit"
-  | "mcp"
   | "users";
 
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
   telemetry: "/telemetry",
-  apps: "/apps",
+  mcpConnections: "/mcp-connections",
   vault: "/vault",
   env: "/env",
   audit: "/audit",
-  mcp: "/mcp",
   users: "/accounts",
 };
 
@@ -121,11 +117,10 @@ function resolveTabFromPath(pathname: string): {
   }
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/telemetry") return { tab: "telemetry" };
-  if (pathname === "/apps") return { tab: "apps" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
-  if (pathname === "/mcp") return { tab: "mcp" };
+  if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };
 }
@@ -659,12 +654,7 @@ export function MyShellDashboard() {
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
-      ],
-    },
-    {
-      groupLabel: locale === "ar" ? "التطبيقات والخدمات" : "Apps & Integrations",
-      items: [
-        { id: "apps", label: t.nav.apps, icon: Store },
+        { id: "mcpConnections", label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
       ],
     },
     {
@@ -676,9 +666,8 @@ export function MyShellDashboard() {
       ],
     },
     {
-      groupLabel: t.navGroups.gateway,
+      groupLabel: locale === "ar" ? "الحساب" : "Account",
       items: [
-        { id: "mcp", label: t.nav.mcp, icon: Blocks },
         {
           id: "users" as const,
           label: locale === "ar" ? "الحساب والأمان" : "Account & Security",
@@ -694,10 +683,9 @@ export function MyShellDashboard() {
     icon: typeof LayoutDashboard;
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
-    { id: "apps", label: t.nav.apps, icon: Store },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
+    { id: "mcpConnections", label: locale === "ar" ? "MCP" : "MCP", icon: Blocks },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
-    { id: "mcp", label: t.nav.mcp, icon: Blocks },
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -710,11 +698,13 @@ export function MyShellDashboard() {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
       desc: getDeviceSubPageMeta(deviceSubPage, locale).desc,
     },
-    apps: { title: t.sections.appsTitle, desc: t.sections.appsDesc },
+    mcpConnections: {
+      title: locale === "ar" ? "اتصالات MCP اليدوية" : "Manual MCP Connections",
+      desc: locale === "ar" ? "إدارة خوادم MCP التي أضفتها يدوياً واكتشاف أدواتها والتحكم في صلاحياتها." : "Manage manually configured MCP endpoints, discover their tools, and control each connection allow-list.",
+    },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
-    mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
     users: {
       title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
       desc:
@@ -1257,7 +1247,7 @@ export function MyShellDashboard() {
               <div className="overflow-hidden rounded-lg border border-border bg-card fluent-card">
                 <div className="flex items-center justify-between border-b border-border/80 bg-surface-mica/70 px-5 py-3.5">
                   <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
-                  <span className="font-mono text-xs text-muted-foreground">MCP · OAuth 2.1</span>
+                  <span className="font-mono text-xs text-muted-foreground">OAuth 2.1</span>
                 </div>
 
                 <div className="divide-y divide-border/80" dir="ltr">
@@ -1268,19 +1258,6 @@ export function MyShellDashboard() {
                         <div className="text-sm font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
                         <div className="text-xs font-mono text-muted-foreground truncate">
                           PKCE + /.well-known/oauth-protected-resource
-                        </div>
-                      </div>
-                    </div>
-                    <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                  </div>
-
-                  <div className="flex items-center justify-between px-5 py-4">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Shield className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
-                        <div className="text-xs font-mono text-muted-foreground truncate">
-                          Apps Marketplace · Vault · Scoped Env · MCP Tools
                         </div>
                       </div>
                     </div>
@@ -1672,6 +1649,9 @@ export function MyShellDashboard() {
                     onDevicesChanged={fetchOverview}
                   />
                 )}
+                {activeTab === "mcpConnections" && (
+                  <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                )}
                 {activeTab === "telemetry" && (
                   <TelemetrySection
                     devices={overview.devices}
@@ -1689,7 +1669,6 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
-                {activeTab === "apps" && <AppsMarketplaceSection />}
 
                 {activeTab === "vault" && (
                   <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
@@ -1702,13 +1681,6 @@ export function MyShellDashboard() {
                     events={overview.recentAuditEvents}
                     approvals={overview.approvalRequests}
                     jobs={overview.jobs}
-                    devices={overview.devices}
-                    onUpdated={fetchOverview}
-                  />
-                )}
-                {activeTab === "mcp" && (
-                  <McpSection
-                    toolGroups={overview.mcpToolGroups}                    tokens={overview.mcpTokens}
                     devices={overview.devices}
                     onUpdated={fetchOverview}
                   />
@@ -1729,7 +1701,7 @@ export function MyShellDashboard() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t fluent-mica md:hidden"
       >
-        <div className="grid h-full grid-cols-5 items-center">
+        <div className="grid h-full grid-cols-4 items-center">
           {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active =
