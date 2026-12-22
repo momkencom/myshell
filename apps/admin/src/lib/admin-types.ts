@@ -43,17 +43,6 @@ export interface AdminOverviewResponse {
     healthy: number;
     unreachable: number;
   };
-  apps: {
-    installations: number;
-    accountsTotal: number;
-    accountsHealthy: number;
-    accountsNeedsReconnect: number;
-    accountsOAuth: number;
-    accountsToken: number;
-    triggersTotal: number;
-    triggersEnabled: number;
-    triggerEventsTotal: number;
-  };
   executions: {
     total: number;
     success: number;
