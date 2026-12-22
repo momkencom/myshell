@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTheme } from "next-themes";
 import { useLocale } from "@/components/providers";
 import {
   Activity,
@@ -16,11 +17,13 @@ import {
   Globe2,
   KeyRound,
   LockKeyhole,
+  Moon,
   Network,
   RefreshCw,
   Server,
   Shield,
   ShieldCheck,
+  Sun,
   Webhook,
   Zap,
 } from "lucide-react";
@@ -104,9 +107,17 @@ const services = [
 
 export default function HomePage() {
   const { locale, toggleLocale } = useLocale();
+  const { resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const ar = locale === "ar";
+  const [mounted, setMounted] = React.useState(false);
   const [redirectingToSetup, setRedirectingToSetup] = React.useState(false);
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const isDark = mounted && resolvedTheme === "dark";
 
   React.useEffect(() => {
     let active = true;
@@ -136,13 +147,13 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-background text-foreground">
-      <header className="sticky top-0 z-40 border-b border-border/80 bg-background/90 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-40 border-b border-border/80 fluent-mica">
+        <div className="mx-auto flex h-16 max-w-7xl 2xl:max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 lg:px-8 2xl:px-10">
           <Link
             href="/"
             className="flex items-center gap-2.5 text-base font-bold tracking-tight whitespace-nowrap shrink-0"
           >
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground fluent-shadow-sm">
               <Shield className="size-4" aria-hidden="true" />
             </span>
             <span>MyShell</span>
@@ -166,19 +177,35 @@ export default function HomePage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={toggleLocale}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 sm:px-3 text-xs font-medium text-foreground hover:bg-accent transition-colors whitespace-nowrap shrink-0 fluent-shadow-sm"
               aria-label={ar ? "Switch language to English" : "تغيير اللغة إلى العربية"}
             >
               <Globe2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span>{ar ? "English" : "العربية"}</span>
+              <span>{ar ? "EN" : "عربي"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              aria-label={
+                isDark
+                  ? ar
+                    ? "تبديل إلى الوضع الفاتح"
+                    : "Switch to light mode"
+                  : ar
+                    ? "تبديل إلى الوضع الداكن"
+                    : "Switch to dark mode"
+              }
+              className="inline-flex size-9 items-center justify-center rounded-md border border-border bg-card text-foreground hover:bg-accent transition-colors shrink-0 fluent-shadow-sm"
+            >
+              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </button>
             <Link
               href="/console"
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 sm:px-4 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors whitespace-nowrap shrink-0 fluent-shadow-sm"
             >
               <span>{ar ? "دخول المنصة" : "Open console"}</span>
               <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
@@ -194,7 +221,7 @@ export default function HomePage() {
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 surface-grid opacity-55 [mask-image:radial-gradient(ellipse_at_top,black_25%,transparent_75%)]"
           />
-          <div className="relative mx-auto grid max-w-6xl gap-12 px-4 py-16 sm:px-6 md:py-24 lg:grid-cols-12 lg:items-center lg:gap-14 lg:px-8">
+          <div className="relative mx-auto grid max-w-7xl 2xl:max-w-[1440px] gap-10 sm:gap-12 px-4 py-14 sm:px-6 md:py-20 lg:grid-cols-12 lg:items-center lg:gap-14 lg:px-8 2xl:px-10 2xl:py-24">
             <div className="lg:col-span-7 space-y-6">
               <p className="text-xs font-medium text-primary">
                 {ar
@@ -255,8 +282,8 @@ export default function HomePage() {
 
             {/* Clean architectural request flow panel (zero nested boxes or fake pills) */}
             <div className="lg:col-span-5">
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <div className="flex items-center justify-between border-b border-border/80 bg-surface-sunken/70 px-5 py-3.5 text-xs">
+              <div className="overflow-hidden rounded-lg border border-border bg-card fluent-card">
+                <div className="flex items-center justify-between border-b border-border/80 bg-surface-mica/70 px-5 py-3.5 text-xs">
                   <span className="font-medium text-foreground">
                     {ar ? "مسار التنفيذ والتحكم" : "Execution flow"}
                   </span>
@@ -310,8 +337,8 @@ export default function HomePage() {
         </section>
 
         {/* Platform capabilities — asymmetric editorial bento */}
-        <section id="platform" className="py-16 sm:py-24">
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+        <section id="platform" className="py-14 sm:py-20 lg:py-24">
+          <div className="mx-auto max-w-7xl 2xl:max-w-[1440px] px-4 sm:px-6 lg:px-8 2xl:px-10">
             <div className="max-w-2xl space-y-3">
               <p className="text-xs font-medium text-primary">
                 {ar ? "منصة متكاملة" : "Unified platform"}
@@ -326,13 +353,13 @@ export default function HomePage() {
               </p>
             </div>
 
-            <div className="mt-12 grid gap-4 md:grid-cols-3">
+            <div className="mt-10 sm:mt-12 grid gap-4 md:grid-cols-3">
               {features.map((f) => {
                 const Icon = f.icon;
                 return (
                   <article
                     key={f.en}
-                    className={`rounded-xl border border-border bg-card p-6 transition-colors duration-150 hover:border-foreground/20 ${f.span}`}
+                    className={`rounded-lg border border-border bg-card p-6 fluent-card transition-colors duration-150 hover:border-primary/40 ${f.span}`}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
@@ -354,8 +381,8 @@ export default function HomePage() {
         </section>
 
         {/* Services — balanced 2-column architectural band */}
-        <section id="services" className="border-t border-border/80 bg-surface-sunken/50 py-16 sm:py-24">
-          <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+        <section id="services" className="border-t border-border/80 bg-surface-mica/55 py-14 sm:py-20 lg:py-24">
+          <div className="mx-auto max-w-7xl 2xl:max-w-[1440px] px-4 sm:px-6 lg:px-8 2xl:px-10">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
               <div className="space-y-2">
                 <p className="text-xs font-medium text-primary">{ar ? "الخدمات" : "Services"}</p>
@@ -397,11 +424,11 @@ export default function HomePage() {
         {/* Security band */}
         <section
           id="security"
-          className="border-y border-border/80 bg-[oklch(0.14_0.018_258)] py-16 text-[oklch(0.96_0.005_248)] sm:py-24"
+          className="border-y border-border/80 bg-[#18202c] py-14 text-[#f5f5f5] dark:bg-surface-mica dark:text-foreground sm:py-20 lg:py-24"
         >
-          <div className="mx-auto grid max-w-6xl gap-10 px-4 sm:px-6 lg:grid-cols-12 lg:items-center lg:px-8">
+          <div className="mx-auto grid max-w-7xl 2xl:max-w-[1440px] gap-10 px-4 sm:px-6 lg:grid-cols-12 lg:items-center lg:px-8 2xl:px-10">
             <div className="lg:col-span-6 space-y-4">
-              <p className="text-xs font-medium text-[oklch(0.75_0.13_252)]">
+              <p className="text-xs font-medium text-[#6cb8f6] dark:text-primary">
                 {ar ? "الأمان والحوكمة" : "Security & governance"}
               </p>
               <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">
@@ -409,14 +436,14 @@ export default function HomePage() {
                   ? "السياسة المحلية هي خط الدفاع الأخير"
                   : "Your local policy is the final line of defense"}
               </h2>
-              <p className="max-w-xl text-base leading-8 text-[oklch(0.78_0.014_252)]">
+              <p className="max-w-xl text-base leading-8 text-[#c7d1de] dark:text-muted-foreground">
                 {ar
                   ? "تُقيّم العمليات على الجهاز نفسه. تبدأ الأجهزة الجديدة بوضع القراءة فقط، وتبقى العمليات الحساسة خاضعة للموافقة، ولا تستطيع السياسة السحابية توسيع صلاحيات الجهاز المحلية."
                   : "Operations are evaluated on the device itself. New devices start read-only, sensitive actions remain approval-gated, and cloud policy cannot expand local device permissions."}
               </p>
             </div>
 
-            <div className="lg:col-span-6 grid divide-y divide-white/10 border-t border-white/10 sm:grid-cols-2 sm:divide-y-0 sm:border-t-0 sm:gap-px sm:bg-white/10 sm:border sm:border-white/10 rounded-xl overflow-hidden">
+            <div className="lg:col-span-6 grid divide-y divide-white/10 dark:divide-border border-t border-white/10 sm:grid-cols-2 sm:divide-y-0 sm:border-t-0 sm:gap-px sm:bg-white/10 dark:sm:bg-border sm:border sm:border-white/10 dark:sm:border-border rounded-lg overflow-hidden">
               {[
                 { i: LockKeyhole, t: ar ? "سياسة Fail-Closed" : "Fail-closed policy" },
                 { i: Fingerprint, t: ar ? "اعتمادات محددة النطاق" : "Scoped credentials" },
@@ -427,9 +454,9 @@ export default function HomePage() {
                 return (
                   <div
                     key={x.t}
-                    className="flex items-center gap-3 bg-[oklch(0.14_0.018_258)] px-5 py-5"
+                    className="flex items-center gap-3 bg-[#18202c] dark:bg-card px-5 py-5"
                   >
-                    <Icon className="size-4 text-[oklch(0.75_0.13_252)] shrink-0" aria-hidden="true" />
+                    <Icon className="size-4 text-[#6cb8f6] dark:text-primary shrink-0" aria-hidden="true" />
                     <span className="text-sm font-medium">{x.t}</span>
                   </div>
                 );
@@ -474,8 +501,8 @@ export default function HomePage() {
         </section>
       </main>
 
-      <footer className="border-t border-border/80 bg-surface-sunken/40">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-7 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+      <footer className="border-t border-border/80 bg-surface-mica/55">
+        <div className="mx-auto flex max-w-7xl 2xl:max-w-[1440px] flex-col gap-4 px-4 py-7 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8 2xl:px-10">
           <span>
             © {new Date().getFullYear()} MyShell. {ar ? "جميع الحقوق محفوظة." : "All rights reserved."}
           </span>

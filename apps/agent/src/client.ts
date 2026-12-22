@@ -15,6 +15,7 @@ export interface AgentWireCommand {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  content?: string;
   pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
   approvalToken?: string;
@@ -35,6 +36,8 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "browser.click",
   "browser.type",
   "metrics.snapshot",
+  "proxy.probe",
+  "proxy.http_request",
   "plugin.install",
   "plugin.start",
   "plugin.stop",
@@ -86,6 +89,7 @@ export function isValidExecuteEnvelope(
     !boundedString(payload.text, 16_384) ||
     !boundedString(payload.sessionId, 128) ||
     (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
+    !boundedString(payload.content, 262_144) ||
     (payload.pluginPayload !== undefined &&
       (typeof payload.pluginPayload !== "object" || payload.pluginPayload === null)) ||
     !boundedString(payload.approvalToken, 1_024) ||

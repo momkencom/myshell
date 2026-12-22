@@ -3,6 +3,7 @@ import type { EnvVariableRecord } from "@myshell/contracts";
 import {
   buildAuthHeadersForService,
   filterAiReadableEnv,
+  isPrivateOrLoopbackHost,
   planTwoWayEnvSync,
   validateServiceEndpointUrl,
   resolveServiceTargetUrl,
@@ -37,6 +38,11 @@ describe("proxy-security", () => {
 
     const directPublic = validateServiceEndpointUrl("https://api.coolify.example.com", "direct-http");
     expect(directPublic.ok).toBe(true);
+
+    expect(isPrivateOrLoopbackHost("http://127.0.0.1:8000")).toBe(true);
+    expect(isPrivateOrLoopbackHost("http://localhost:3000/api")).toBe(true);
+    expect(isPrivateOrLoopbackHost("http://192.168.1.50")).toBe(true);
+    expect(isPrivateOrLoopbackHost("https://paper-api.alpaca.markets")).toBe(false);
   });
 
 

@@ -104,6 +104,7 @@ import {
 import {
   buildAuthHeadersForService,
   filterAiReadableEnv,
+  isPrivateOrLoopbackHost,
   planTwoWayEnvSync,
   validateServiceEndpointUrl,
   resolveServiceTargetUrl,
@@ -1993,17 +1994,119 @@ export class MyShellStore {
     return deletePrivateCustomApp(userUid, appId);
   }
 
+  private async createDeviceTunnelProbeDispatcher(userUid: string, appId: string) {
+    return async (
+      targetUrl: string,
+      transport: "direct-http" | "device-tunnel",
+    ): Promise<{
+      reachable: boolean;
+      httpStatus: number | null;
+      latencyMs: number;
+      error?: string;
+    }> => {
+      if (transport !== "device-tunnel") {
+        return { reachable: false, httpStatus: null, latencyMs: 0, error: "invalid-transport" };
+      }
+
+      // 1. Check if user has an installation of this app on a device with a live tunnel
+      const installations = await this.repo.listAppInstallations(userUid);
+      const cleanSlug = appId.trim().toLowerCase();
+      const inst = installations.find(
+        (i) => (i.appId === appId || i.appId === cleanSlug) && i.enabled && i.deviceId,
+      );
+
+      let targetDevice: DeviceRecord | undefined;
+      if (inst?.deviceId && this.relay.hasLiveAgent(inst.deviceId)) {
+        targetDevice = await this.repo.getDevice(userUid, inst.deviceId);
+      }
+
+      // 2. If not found on that installation device, find ANY online device of this user with a live agent
+      if (!targetDevice) {
+        const userDevices = await this.repo.listDevices(userUid);
+        targetDevice = userDevices.find((d) => d.status === "online" && this.relay.hasLiveAgent(d.id));
+      }
+
+      // 3. If still not found, check if any host device has a live tunnel
+      if (!targetDevice) {
+        const allDevices = await this.repo.listDevices(userUid);
+        const hostDev = allDevices.find((d) => d.region === "local-host" && this.relay.hasLiveAgent(d.id));
+        if (hostDev) targetDevice = hostDev;
+      }
+
+      if (!targetDevice) {
+        return {
+          reachable: false,
+          httpStatus: null,
+          latencyMs: 0,
+          error: "device-tunnel-offline",
+        };
+      }
+
+      const startedAt = Date.now();
+      try {
+        const envelope = this.relay.createEnvelope(targetDevice.id, {
+          toolName: "proxy.probe",
+          toolGroup: "proxy",
+          risk: "read" as OperationRisk,
+          policy: targetDevice.policy,
+          url: targetUrl,
+          source: "internal" as const,
+        });
+        const liveRes = await this.relay.dispatchToLiveAgent(envelope);
+        if (!liveRes.result || !liveRes.result.allowed) {
+          return {
+            reachable: false,
+            httpStatus: null,
+            latencyMs: Date.now() - startedAt,
+            error: liveRes.result?.reason ?? liveRes.error ?? "dispatch-failed",
+          };
+        }
+
+        const outText = liveRes.result.output ?? "{}";
+        try {
+          const parsed = JSON.parse(outText) as {
+            reachable?: boolean;
+            httpStatus?: number | null;
+            latencyMs?: number;
+            error?: string;
+          };
+          return {
+            reachable: Boolean(parsed.reachable),
+            httpStatus: typeof parsed.httpStatus === "number" ? parsed.httpStatus : null,
+            latencyMs: typeof parsed.latencyMs === "number" ? parsed.latencyMs : Date.now() - startedAt,
+            ...(parsed.error ? { error: parsed.error } : {}),
+          };
+        } catch {
+          return {
+            reachable: true,
+            httpStatus: 200,
+            latencyMs: Date.now() - startedAt,
+          };
+        }
+      } catch (err) {
+        return {
+          reachable: false,
+          httpStatus: null,
+          latencyMs: Date.now() - startedAt,
+          error: err instanceof Error ? err.message : "probe-failed",
+        };
+      }
+    };
+  }
+
   async probePrivateApp(userUid: string, appId: string) {
-    return probeMarketplaceAppEndpoint(appId, userUid);
+    const dispatcher = await this.createDeviceTunnelProbeDispatcher(userUid, appId);
+    return probeMarketplaceAppEndpoint(appId, userUid, dispatcher);
   }
 
   async probeMarketplaceApp(userUid: string, appId: string) {
     const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return null;
+    const dispatcher = await this.createDeviceTunnelProbeDispatcher(userUid, appId);
     if (manifest.isPrivate) {
-      return probeMarketplaceAppEndpoint(appId, userUid);
+      return probeMarketplaceAppEndpoint(appId, userUid, dispatcher);
     }
-    return probeMarketplaceAppEndpoint(appId);
+    return probeMarketplaceAppEndpoint(appId, undefined, dispatcher);
   }
 
   // --- First-Party App Accounts (OAuth 2.0 & Direct Token) ---
@@ -2227,10 +2330,24 @@ export class MyShellStore {
       }
     }
 
-    const urlCheck = validateServiceEndpointUrl(account.endpointUrl, "direct-http");
+    const isPrivate = isPrivateOrLoopbackHost(account.endpointUrl);
+    const transport: ServiceTransport = isPrivate ? "device-tunnel" : "direct-http";
+    const urlCheck = validateServiceEndpointUrl(account.endpointUrl, transport);
     if (!urlCheck.ok) {
       const updated = await this.repo.updateAppAccountStatus(userUid, accountId, "error", urlCheck.error);
       return { ok: false, status: "error", message: urlCheck.error, ...(updated ? { account: updated } : {}) };
+    }
+
+    if (transport === "device-tunnel") {
+      const dispatcher = await this.createDeviceTunnelProbeDispatcher(userUid, appId);
+      const probeRes = await dispatcher(urlCheck.url.toString(), "device-tunnel");
+      const ok = probeRes.reachable;
+      const status = ok ? "healthy" : "error";
+      const message = ok
+        ? `HTTP ${probeRes.httpStatus ?? 200} (Device Tunnel)`
+        : (probeRes.error ?? "Device tunnel offline");
+      const updated = await this.repo.updateAppAccountStatus(userUid, accountId, status, message);
+      return { ok, status, message, ...(updated ? { account: updated } : {}) };
     }
 
     try {

@@ -679,7 +679,7 @@ export function AppDetailSheet({
                         </>
                       ) : (
                         <>
-                          <ArrowUpRight className="size-4" aria-hidden="true" />
+                          <ArrowUpRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
                           <span>{isAr ? "تثبيت فقط" : "Install Only"}</span>
                         </>
                       )}

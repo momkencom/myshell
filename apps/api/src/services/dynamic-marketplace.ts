@@ -12,6 +12,7 @@ import type {
   MarketplacePromptDefinition,
   MarketplaceResourceDefinition,
   OperationRisk,
+  ServiceTransport,
 } from "@myshell/contracts";
 import {
   appAccounts,
@@ -23,6 +24,7 @@ import {
   maskSecretValue,
 } from "@myshell/database";
 import {
+  isPrivateOrLoopbackHost,
   readResponseTextLimited,
   validateServiceEndpointUrl,
 } from "../proxy-security.js";
@@ -669,9 +671,20 @@ export function buildUnifiedActionRequest(
  * Performs a real server-side SSRF-safe reachability probe against a
  * Marketplace catalog app's configured baseUrl using DNS-pinned fetch.
  */
+export type DeviceTunnelProbeDispatcher = (
+  targetUrl: string,
+  transport: "direct-http" | "device-tunnel",
+) => Promise<{
+  reachable: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  error?: string;
+}>;
+
 export async function probeMarketplaceAppEndpoint(
   appId: string,
   expectedOwnerUid?: string,
+  probeDispatcher?: DeviceTunnelProbeDispatcher,
 ): Promise<EndpointProbeResult | null> {
   const slugKey = normalizeSlug(appId);
   const row = expectedOwnerUid
@@ -707,7 +720,11 @@ export async function probeMarketplaceAppEndpoint(
     .all();
 
   const checkedAt = new Date().toISOString();
-  const urlCheck = validateServiceEndpointUrl(row.baseUrl, "direct-http");
+  const isPrivateHost = isPrivateOrLoopbackHost(row.baseUrl);
+  const transport: ServiceTransport =
+    row.recommendedTransport === "device-tunnel" || isPrivateHost ? "device-tunnel" : "direct-http";
+
+  const urlCheck = validateServiceEndpointUrl(row.baseUrl, transport);
   if (!urlCheck.ok) {
     return {
       appId: row.id,
@@ -716,6 +733,34 @@ export async function probeMarketplaceAppEndpoint(
       httpStatus: null,
       latencyMs: 0,
       error: urlCheck.error,
+      toolsCount: tools.length,
+      authType: row.authType,
+      checkedAt,
+    };
+  }
+
+  if (transport === "device-tunnel") {
+    if (probeDispatcher) {
+      const probeRes = await probeDispatcher(urlCheck.url.toString(), "device-tunnel");
+      return {
+        appId: row.id,
+        targetBaseUrl: row.baseUrl,
+        reachable: probeRes.reachable,
+        httpStatus: probeRes.httpStatus,
+        latencyMs: probeRes.latencyMs,
+        ...(probeRes.error ? { error: probeRes.error } : {}),
+        toolsCount: tools.length,
+        authType: row.authType,
+        checkedAt,
+      };
+    }
+    return {
+      appId: row.id,
+      targetBaseUrl: row.baseUrl,
+      reachable: false,
+      httpStatus: null,
+      latencyMs: 0,
+      error: "device-tunnel-offline",
       toolsCount: tools.length,
       authType: row.authType,
       checkedAt,

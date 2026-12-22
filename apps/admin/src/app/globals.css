@@ -29,73 +29,82 @@
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
   --color-surface-sunken: var(--surface-sunken);
+  --color-surface-mica: var(--surface-mica);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 8px);
   --ease-out-snappy: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Microsoft Fluent 2 Design Tokens — Light */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.982 0.004 252);
-  --surface-sunken: oklch(0.962 0.005 252);
-  --foreground: oklch(0.16 0.02 258);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.16 0.02 258);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.16 0.02 258);
-  --primary: oklch(0.49 0.175 256);
-  --primary-foreground: oklch(0.992 0.002 250);
-  --secondary: oklch(0.956 0.006 250);
-  --secondary-foreground: oklch(0.22 0.028 258);
-  --muted: oklch(0.956 0.006 250);
-  --muted-foreground: oklch(0.47 0.018 255);
-  --accent: oklch(0.942 0.012 252);
-  --accent-foreground: oklch(0.2 0.028 258);
-  --destructive: oklch(0.55 0.22 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.49 0.15 152);
-  --success-foreground: oklch(0.99 0 0);
-  --warning: oklch(0.58 0.16 70);
-  --warning-foreground: oklch(0.18 0.04 70);
-  --info: oklch(0.49 0.15 245);
-  --info-foreground: oklch(0.99 0 0);
-  --border: oklch(0.905 0.007 250);
-  --input: oklch(0.88 0.008 250);
-  --ring: oklch(0.52 0.17 256);
+  --radius: 0.5rem;
+  --background: #f5f5f5;
+  --surface-mica: #efefef;
+  --surface-sunken: #eaeaea;
+  --foreground: #242424;
+  --card: #ffffff;
+  --card-foreground: #242424;
+  --popover: #ffffff;
+  --popover-foreground: #242424;
+  --primary: #0f6cbd;
+  --primary-foreground: #ffffff;
+  --secondary: #f0f0f0;
+  --secondary-foreground: #242424;
+  --muted: #f0f0f0;
+  --muted-foreground: #616161;
+  --accent: #e8eef5;
+  --accent-foreground: #1b1b1b;
+  --destructive: #c4314b;
+  --destructive-foreground: #ffffff;
+  --success: #107c10;
+  --success-foreground: #ffffff;
+  --warning: #ca5010;
+  --warning-foreground: #ffffff;
+  --info: #0078d4;
+  --info-foreground: #ffffff;
+  --border: #e0e0e0;
+  --input: #d1d1d1;
+  --ring: #0f6cbd;
+  --fluent-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 1px rgba(0, 0, 0, 0.06);
+  --fluent-shadow-card: 0 2px 4px rgba(0, 0, 0, 0.04), 0 0 2px rgba(0, 0, 0, 0.06);
 }
 
+/* Microsoft Fluent 2 Design Tokens — Dark */
 .dark {
-  --background: oklch(0.125 0.015 258);
-  --surface-sunken: oklch(0.105 0.014 258);
-  --foreground: oklch(0.962 0.005 248);
-  --card: oklch(0.165 0.017 258);
-  --card-foreground: oklch(0.962 0.005 248);
-  --popover: oklch(0.165 0.017 258);
-  --popover-foreground: oklch(0.962 0.005 248);
-  --primary: oklch(0.7 0.145 254);
-  --primary-foreground: oklch(0.14 0.024 258);
-  --secondary: oklch(0.215 0.019 258);
-  --secondary-foreground: oklch(0.962 0.005 248);
-  --muted: oklch(0.21 0.018 258);
-  --muted-foreground: oklch(0.705 0.015 254);
-  --accent: oklch(0.235 0.022 256);
-  --accent-foreground: oklch(0.962 0.005 248);
-  --destructive: oklch(0.64 0.21 25);
-  --destructive-foreground: oklch(0.99 0 0);
-  --success: oklch(0.7 0.15 152);
-  --success-foreground: oklch(0.14 0.03 152);
-  --warning: oklch(0.78 0.15 78);
-  --warning-foreground: oklch(0.2 0.04 75);
-  --info: oklch(0.72 0.13 245);
-  --info-foreground: oklch(0.14 0.03 250);
-  --border: oklch(0.255 0.018 258);
-  --input: oklch(0.275 0.018 258);
-  --ring: oklch(0.7 0.145 254);
+  --background: #141414;
+  --surface-mica: #1a1a1a;
+  --surface-sunken: #101010;
+  --foreground: #f5f5f5;
+  --card: #1f1f1f;
+  --card-foreground: #f5f5f5;
+  --popover: #242424;
+  --popover-foreground: #f5f5f5;
+  --primary: #479ef5;
+  --primary-foreground: #0b1623;
+  --secondary: #292929;
+  --secondary-foreground: #f5f5f5;
+  --muted: #262626;
+  --muted-foreground: #adadad;
+  --accent: #2b313a;
+  --accent-foreground: #ffffff;
+  --destructive: #e37d80;
+  --destructive-foreground: #1f1112;
+  --success: #54b054;
+  --success-foreground: #0d1f0d;
+  --warning: #faa06b;
+  --warning-foreground: #261409;
+  --info: #6cb8f6;
+  --info-foreground: #0b1926;
+  --border: #333333;
+  --input: #404040;
+  --ring: #479ef5;
+  --fluent-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22), 0 0 1px rgba(255, 255, 255, 0.05);
+  --fluent-shadow-card: 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 1px rgba(255, 255, 255, 0.06);
 }
 
 @layer base {
@@ -106,11 +115,11 @@
     text-rendering: optimizeLegibility;
   }
   body {
-    @apply bg-background text-foreground antialiased selection:bg-primary/15 selection:text-foreground;
+    @apply bg-background text-foreground antialiased selection:bg-primary/18 selection:text-foreground;
     min-width: 320px;
   }
   .dark body {
-    letter-spacing: 0.006em;
+    letter-spacing: 0.004em;
   }
   button,
   a,
@@ -132,16 +141,29 @@
     height: 10px;
   }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in oklab, var(--muted-foreground) 26%, transparent);
+    background: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
     border: 3px solid transparent;
     border-radius: 999px;
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklab, var(--muted-foreground) 42%, transparent);
+    background: color-mix(in oklab, var(--muted-foreground) 44%, transparent);
     border: 3px solid transparent;
     background-clip: padding-box;
   }
+}
+
+.fluent-card {
+  box-shadow: var(--fluent-shadow-card);
+}
+
+.fluent-shadow-sm {
+  box-shadow: var(--fluent-shadow-sm);
+}
+
+.fluent-mica {
+  background-color: color-mix(in oklab, var(--surface-mica) 86%, transparent);
+  backdrop-filter: blur(20px) saturate(135%);
 }
 
 .tabular-nums {
@@ -150,8 +172,8 @@
 
 .surface-grid {
   background-image:
-    linear-gradient(to right, color-mix(in oklab, var(--border) 48%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--border) 48%, transparent) 1px, transparent 1px);
+    linear-gradient(to right, color-mix(in oklab, var(--border) 50%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklab, var(--border) 50%, transparent) 1px, transparent 1px);
   background-size: 40px 40px;
 }
 

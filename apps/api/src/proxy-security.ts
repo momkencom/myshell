@@ -20,6 +20,22 @@ function isPrivateOrLoopbackIpV4(host: string): boolean {
   return false;
 }
 
+export function isPrivateOrLoopbackHost(rawTarget: string): boolean {
+  if (!rawTarget || typeof rawTarget !== "string") return false;
+  let host = rawTarget.trim();
+  try {
+    const parsed = new URL(rawTarget.includes("://") ? rawTarget : `http://${rawTarget}`);
+    host = parsed.hostname;
+  } catch {}
+  host = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".local") || host === "::1") return true;
+  if (isIP(host) === 6) {
+    return host === "::1" || host.startsWith("fd") || host.startsWith("fc") || host.startsWith("fe80");
+  }
+  return isPrivateOrLoopbackIpV4(host);
+}
+
 /**
  * Validates proxy service URLs against SSRF:
  * - Always rejects non-http/https schemes and cloud metadata IPs (169.254.169.254 / metadata.google.internal).

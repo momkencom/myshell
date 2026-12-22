@@ -52,6 +52,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { AccountSecurityPanel } from "./account-security-panel";
 import { AuditSection } from "./audit-section";
@@ -728,7 +733,8 @@ export function MyShellDashboard() {
             <div className="px-3 pb-0.5 text-[11px] font-medium text-muted-foreground">
               {group.groupLabel}
             </div>
-            {group.items.map((item) => {              const Icon = item.icon;
+            {group.items.map((item) => {
+              const Icon = item.icon;
               const active =
                 activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
               const badgeCount =
@@ -744,21 +750,24 @@ export function MyShellDashboard() {
                     closeDrawer?.();
                   }}
                   aria-current={active ? "page" : undefined}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors min-h-[40px] whitespace-nowrap ${
+                  className={`relative flex w-full items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors min-h-[40px] whitespace-nowrap ${
                     active
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                      ? "bg-card text-foreground font-semibold fluent-shadow-sm dark:bg-accent/90 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:rounded-full before:bg-primary"
+                      : "font-medium text-muted-foreground hover:bg-accent/65 hover:text-foreground"
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="size-4 shrink-0" aria-hidden="true" />
+                    <Icon
+                      className={`size-4 shrink-0 ${active ? "text-primary" : ""}`}
+                      aria-hidden="true"
+                    />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {badgeCount > 0 && (
                     <span
                       className={`font-mono text-xs tabular-nums px-1.5 py-0.5 rounded ${
                         active
-                          ? "bg-primary-foreground/20 text-primary-foreground"
+                          ? "bg-primary/12 text-primary"
                           : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
                       }`}
                     >
@@ -772,6 +781,45 @@ export function MyShellDashboard() {
         ))}
       </nav>
     </div>
+  );
+
+  const renderTabletRailNav = () => (
+    <nav className="flex-1 space-y-1.5 px-2.5 py-3 overflow-y-auto" aria-label="Tablet navigation">
+      {navGroups.flatMap((g) => g.items).map((item) => {
+        const Icon = item.icon;
+        const active =
+          activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
+        const badgeCount =
+          item.id === "audit" && overview && overview.pendingApprovals > 0
+            ? overview.pendingApprovals
+            : 0;
+        return (
+          <Tooltip key={item.id}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
+                className={`relative flex size-11 w-full items-center justify-center rounded-md transition-colors ${
+                  active
+                    ? "bg-card text-primary fluent-shadow-sm dark:bg-accent/90 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:rounded-full before:bg-primary"
+                    : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-[18px] shrink-0" aria-hidden="true" />
+                {badgeCount > 0 && (
+                  <span className="absolute top-1.5 end-1.5 flex size-2 rounded-full bg-amber-500" />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side={dir === "rtl" ? "left" : "right"}>
+              {item.label}
+            </TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </nav>
   );
 
   if (authLoading) {
@@ -810,9 +858,9 @@ export function MyShellDashboard() {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 surface-grid opacity-50 [mask-image:radial-gradient(ellipse_at_top,black_25%,transparent_75%)]"
         />
-        <header className="relative z-10 flex h-16 items-center justify-between border-b border-border/80 bg-background/85 px-4 lg:px-10 backdrop-blur-md">
+        <header className="relative z-10 flex h-16 items-center justify-between border-b border-border/80 fluent-mica px-4 sm:px-6 lg:px-10">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground fluent-shadow-sm">
               <Shield className="size-4" aria-hidden="true" />
             </span>
             <span className="text-base font-bold tracking-tight whitespace-nowrap">MyShell</span>
@@ -823,7 +871,7 @@ export function MyShellDashboard() {
               variant="outline"
               size="sm"
               onClick={toggleLocale}
-              className="min-h-[38px] gap-1.5 whitespace-nowrap"
+              className="min-h-[38px] gap-1.5 whitespace-nowrap fluent-shadow-sm"
             >
               <Globe className="size-3.5" aria-hidden="true" />
               <span>{t.actions.switchLanguage}</span>
@@ -834,14 +882,14 @@ export function MyShellDashboard() {
               size="icon"
               onClick={() => setTheme(isDark ? "light" : "dark")}
               aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="size-[38px] shrink-0"
+              className="size-[38px] shrink-0 fluent-shadow-sm"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </Button>
           </div>
         </header>
 
-        <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl px-4 py-8 lg:px-10 lg:py-10 flex items-center">
+        <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl 2xl:max-w-7xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10 flex items-center">
           <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center">
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-3">
@@ -872,7 +920,7 @@ export function MyShellDashboard() {
               </div>
 
               <form
-                className="max-w-md space-y-3 rounded-xl border border-border bg-card p-5 sm:p-6"
+                className="max-w-md space-y-3 rounded-lg border border-border bg-card p-5 sm:p-6 fluent-card"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (authMode === "forgot") {
@@ -1206,8 +1254,8 @@ export function MyShellDashboard() {
             </div>
 
             <div className="lg:col-span-6">
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <div className="flex items-center justify-between border-b border-border/80 bg-surface-sunken/70 px-5 py-3.5">
+              <div className="overflow-hidden rounded-lg border border-border bg-card fluent-card">
+                <div className="flex items-center justify-between border-b border-border/80 bg-surface-mica/70 px-5 py-3.5">
                   <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
                   <span className="font-mono text-xs text-muted-foreground">MCP · OAuth 2.1</span>
                 </div>
@@ -1264,12 +1312,79 @@ export function MyShellDashboard() {
   }
 
   return (
-    <div className="min-h-dvh overflow-x-hidden bg-background text-foreground flex flex-col lg:flex-row">
+    <div className="min-h-dvh overflow-x-hidden bg-background text-foreground flex flex-col md:flex-row">
       <a href="#main-content" className="sr-only z-[100] rounded-md bg-primary px-4 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:start-4 focus:top-4">{locale === "ar" ? "تجاوز إلى المحتوى" : "Skip to content"}</a>
-      {/* Desktop Sidebar (256px logical-start) */}
-      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-e bg-card">
+
+      {/* Tablet Compact NavigationRail (md to < lg) */}
+      <aside className="hidden md:sticky md:top-0 md:flex lg:hidden md:h-dvh md:w-[76px] md:shrink-0 md:flex-col md:border-e md:bg-surface-mica">
+        <div className="flex h-14 items-center justify-center border-b border-border/80 shrink-0 px-2">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-label={t.navMobile.menu}
+            className="flex size-11 items-center justify-center rounded-md text-foreground hover:bg-accent/70 transition-colors"
+          >
+            <span className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground fluent-shadow-sm">
+              <Shield className="size-4" aria-hidden="true" />
+            </span>
+          </button>
+        </div>
+
+        {renderTabletRailNav()}
+
+        <div className="p-2.5 space-y-1.5 border-t border-border/80 shrink-0 flex flex-col items-center">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                aria-label={t.actions.switchLanguage}
+                className="flex size-10 items-center justify-center rounded-md border border-border bg-card text-xs font-semibold text-foreground hover:bg-accent fluent-shadow-sm"
+              >
+                {locale === "ar" ? "EN" : "ع"}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side={dir === "rtl" ? "left" : "right"}>
+              {t.actions.switchLanguage}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => setTheme(isDark ? "light" : "dark")}
+                aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+                className="flex size-10 items-center justify-center rounded-md border border-border bg-card text-foreground hover:bg-accent fluent-shadow-sm"
+              >
+                {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side={dir === "rtl" ? "left" : "right"}>
+              {isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => void signOutUser()}
+                aria-label={t.auth.signOut}
+                className="flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <LogOut className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side={dir === "rtl" ? "left" : "right"}>
+              {t.auth.signOut}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      </aside>
+
+      {/* Desktop & Large Screen Fluent NavigationView Sidebar (lg+) */}
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-[256px] 2xl:w-[276px] lg:shrink-0 lg:flex-col lg:overflow-y-auto lg:border-e lg:bg-surface-mica">
         <div className="flex h-14 items-center gap-2.5 px-5 border-b border-border/80 shrink-0">
-          <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground shrink-0">
+          <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground fluent-shadow-sm shrink-0">
             <Shield className="size-4" aria-hidden="true" />
           </span>
           <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
@@ -1361,44 +1476,36 @@ export function MyShellDashboard() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Mobile Top App Bar (56px sticky, overflow-safe at 360px+) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b bg-background/95 px-2.5 sm:px-4 backdrop-blur-md lg:hidden">
-          <div className="flex items-center gap-1.5 min-w-0">
+        {/* Mobile Top App Bar (< md) — clean spacing with >=40px targets and zero crowding */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b fluent-mica px-3 sm:px-4 md:hidden">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label={t.navMobile.menu}
-              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md text-foreground hover:bg-muted shrink-0"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md text-foreground hover:bg-accent shrink-0"
             >
               <Menu className="size-5" aria-hidden="true" />
             </button>
-            <Shield className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground shrink-0">
+              <Shield className="size-3.5" aria-hidden="true" />
+            </span>
             <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setCommandOpen(true)}
               aria-label={locale === "ar" ? "بحث سريع" : "Search commands"}
-              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
             >
               <Search className="size-4" />
-            </button>
-            <button              type="button"
-              onClick={() => setAutoSync((prev) => !prev)}
-              aria-label={t.autoSync.toggleSyncAria}
-              aria-pressed={autoSync}
-              className={`min-h-[40px] min-w-[36px] flex items-center justify-center shrink-0 ${
-                autoSync ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
-              }`}
-            >
-              {autoSync ? <Radio className="size-4" /> : <Pause className="size-4" />}
             </button>
             <button
               type="button"
               onClick={toggleLocale}
-              className="min-h-[40px] px-1.5 flex items-center justify-center text-[11px] font-medium text-muted-foreground hover:text-foreground whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-2 flex items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-foreground whitespace-nowrap shrink-0"
             >
               {locale === "ar" ? "EN" : "ع"}
             </button>
@@ -1406,7 +1513,7 @@ export function MyShellDashboard() {
               type="button"
               onClick={() => setTheme(isDark ? "light" : "dark")}
               aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="min-h-[40px] min-w-[36px] flex items-center justify-center text-muted-foreground hover:text-foreground shrink-0"
+              className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
             >
               {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
             </button>
@@ -1414,16 +1521,16 @@ export function MyShellDashboard() {
               type="button"
               size="sm"
               onClick={() => setPairingOpen(true)}
-              className="min-h-[38px] px-2.5 text-xs whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-2.5 text-xs whitespace-nowrap shrink-0 fluent-shadow-sm"
             >
               <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{t.actions.pairDevice}</span>
+              <span className="hidden min-[380px]:inline">{t.actions.pairDevice}</span>
             </Button>
           </div>
         </header>
 
-        {/* Desktop Top Header */}
-        <header className="hidden lg:flex h-14 items-center justify-between gap-8 border-b bg-card/60 px-6">
+        {/* Tablet, Desktop & Large Screen Top Header (md+) */}
+        <header className="hidden md:flex sticky top-0 z-30 h-14 items-center justify-between gap-4 lg:gap-8 border-b fluent-mica px-5 lg:px-8 2xl:px-10">
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
             <span aria-hidden="true">/</span>
@@ -1448,21 +1555,21 @@ export function MyShellDashboard() {
                 )}
               </>
             ) : (
-              <span className="truncate">{activeSectionMeta.title}</span>
+              <span className="truncate font-medium text-foreground">{activeSectionMeta.title}</span>
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setCommandOpen(true)}
-              className="min-h-[38px] gap-2 text-muted-foreground whitespace-nowrap shrink-0"
+              className="min-h-[36px] gap-2 text-muted-foreground whitespace-nowrap shrink-0"
             >
               <Search className="size-3.5" aria-hidden="true" />
-              <span className="text-xs">{locale === "ar" ? "بحث سريع..." : "Search..."}</span>
-              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]" dir="ltr">
+              <span className="hidden lg:inline text-xs">{locale === "ar" ? "بحث سريع..." : "Search..."}</span>
+              <kbd className="hidden lg:inline rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]" dir="ltr">
                 ⌘K
               </kbd>
             </Button>
@@ -1472,14 +1579,14 @@ export function MyShellDashboard() {
               size="sm"
               aria-pressed={autoSync}
               onClick={() => setAutoSync((prev) => !prev)}
-              className="min-h-[38px] whitespace-nowrap shrink-0"
+              className="min-h-[36px] whitespace-nowrap shrink-0"
             >
               {autoSync ? (
                 <Radio className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
               ) : (
                 <Pause className="size-3.5 text-muted-foreground" aria-hidden="true" />
               )}
-              <span>{autoSync ? t.autoSync.liveSyncOn : t.autoSync.liveSyncPaused}</span>
+              <span className="hidden lg:inline">{autoSync ? t.autoSync.liveSyncOn : t.autoSync.liveSyncPaused}</span>
             </Button>
             <Button
               type="button"
@@ -1487,19 +1594,20 @@ export function MyShellDashboard() {
               size="sm"
               disabled={refreshing}
               onClick={() => void fetchOverview()}
-              className="min-h-[38px] whitespace-nowrap shrink-0"
+              aria-label={t.actions.refresh}
+              className="min-h-[36px] whitespace-nowrap shrink-0"
             >
               <RefreshCw
                 className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
                 aria-hidden="true"
               />
-              <span>{t.actions.refresh}</span>
+              <span className="hidden lg:inline">{t.actions.refresh}</span>
             </Button>
             <Button
               type="button"
               size="sm"
               onClick={() => setPairingOpen(true)}
-              className="min-h-[38px] whitespace-nowrap shrink-0"
+              className="min-h-[36px] whitespace-nowrap shrink-0 fluent-shadow-sm"
             >
               <Plus className="size-4" aria-hidden="true" />
               <span>{t.actions.pairDevice}</span>
@@ -1508,7 +1616,7 @@ export function MyShellDashboard() {
         </header>
 
         {/* Main Viewport */}
-        <main id="main-content" tabIndex={-1} className="flex-1 px-4 pt-5 pb-24 lg:px-8 lg:py-7 lg:pb-8 max-w-7xl w-full mx-auto space-y-6 outline-none">
+        <main id="main-content" tabIndex={-1} className="flex-1 px-3.5 pt-4 pb-24 sm:px-6 md:px-7 md:py-6 md:pb-8 lg:px-8 lg:py-7 2xl:px-10 2xl:py-8 max-w-[1440px] 2xl:max-w-[1520px] w-full mx-auto space-y-6 outline-none">
           {activeTab !== "deviceDetail" && (
             <div className="space-y-1">
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
@@ -1616,10 +1724,10 @@ export function MyShellDashboard() {
         </main>
       </div>
 
-      {/* Mobile Bottom Thumb-Zone Tab Bar (64px) — stays under 15% sticky budget */}
+      {/* Mobile Bottom Thumb-Zone Tab Bar (64px, < md only) — stays under 15% sticky budget */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t bg-background/95 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t fluent-mica md:hidden"
       >
         <div className="grid h-full grid-cols-5 items-center">
           {mobileBottomNavItems.map((item) => {
@@ -1633,7 +1741,9 @@ export function MyShellDashboard() {
                 onClick={() => navigateTab(item.id)}
                 aria-current={active ? "page" : undefined}
                 className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
-                  active ? "text-primary font-semibold" : "text-muted-foreground"
+                  active
+                    ? "text-primary font-semibold before:absolute before:top-0 before:h-[2.5px] before:w-7 before:rounded-b-full before:bg-primary"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <Icon className="size-5 shrink-0" aria-hidden="true" />
@@ -1644,24 +1754,41 @@ export function MyShellDashboard() {
         </div>
       </nav>
 
-      {/* Mobile Full Platform Navigation Drawer */}
+      {/* Mobile & Tablet Full Platform Navigation Drawer */}
       <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <SheetContent
           side={dir === "rtl" ? "right" : "left"}
-          className="w-72 p-0 flex flex-col overflow-hidden"
+          className="w-72 p-0 flex flex-col overflow-hidden bg-surface-mica"
         >
-          <SheetHeader className="px-4 py-3.5 border-b text-start">
+          <SheetHeader className="px-4 py-3.5 border-b border-border/80 text-start">
             <SheetTitle className="flex items-center gap-2 text-base font-bold">
-              <Shield className="size-4 text-primary" aria-hidden="true" />
+              <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                <Shield className="size-3.5" aria-hidden="true" />
+              </span>
               <span>{t.brand}</span>
             </SheetTitle>
           </SheetHeader>
           {renderSidebarNavContent(() => setMobileMenuOpen(false))}
-          {user.isAdmin ? (
-            <div className="px-3 pb-2">
+          <div className="px-3 pb-2 space-y-2">
+            <button
+              type="button"
+              onClick={() => setAutoSync((prev) => !prev)}
+              aria-pressed={autoSync}
+              className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs font-medium text-foreground fluent-shadow-sm"
+            >
+              <span className="flex items-center gap-2">
+                {autoSync ? (
+                  <Radio className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Pause className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                )}
+                <span>{autoSync ? t.autoSync.liveSyncOn : t.autoSync.liveSyncPaused}</span>
+              </span>
+            </button>
+            {user.isAdmin ? (
               <a
                 href="/admin"
-                className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/8 px-2.5 py-2 text-xs font-medium text-primary"
+                className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 text-xs font-medium text-primary"
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1669,9 +1796,9 @@ export function MyShellDashboard() {
                 </span>
                 <span className="font-mono text-[10px] opacity-80">/admin</span>
               </a>
-            </div>
-          ) : null}
-          <div className="p-3 border-t flex items-center justify-between gap-2">
+            ) : null}
+          </div>
+          <div className="p-3 border-t border-border/80 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-semibold truncate">{user.displayName ?? t.owner.name}</div>
               <div dir="ltr" className="text-[11px] text-muted-foreground truncate rtl:text-right ltr:text-left">{user.email}</div>

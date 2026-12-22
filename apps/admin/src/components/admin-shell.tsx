@@ -143,7 +143,7 @@ function AdminLoginGate() {
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-sm rounded-xl border border-border bg-card p-6 sm:p-7"
+        className="w-full max-w-sm rounded-lg border border-border bg-card p-6 sm:p-7 fluent-card"
       >
         <div className="flex items-center gap-3 border-b border-border/70 pb-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/15 text-primary">
@@ -229,7 +229,7 @@ function AdminLoginGate() {
             className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
           >
             <span>{ar ? "العودة للتطبيق" : "Back to app"}</span>
-            <ArrowUpRight className="h-3 w-3" />
+            <ArrowUpRight className="h-3 w-3 rtl:-scale-x-100" />
           </a>
         </div>
       </motion.div>
@@ -268,7 +268,7 @@ function AdminAccessDenied({ email }: { email: string }) {
             className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-4 text-xs font-medium text-foreground hover:bg-accent"
           >
             <span>{ar ? "العودة لوحدة التحكم" : "Open main app"}</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
+            <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
           </a>
           <button
             type="button"
@@ -326,10 +326,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             href={item.href}
             {...(onSelect ? { onClick: onSelect } : {})}
             className={cn(
-              "group flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors",
+              "relative group flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
               active
-                ? "bg-primary/12 text-primary"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                ? "bg-card text-foreground font-semibold fluent-shadow-sm dark:bg-accent/90 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:rounded-full before:bg-primary"
+                : "font-medium text-muted-foreground hover:bg-accent/65 hover:text-foreground",
             )}
           >
             <Icon className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "opacity-80")} />
@@ -347,8 +347,63 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-60 shrink-0 flex-col border-e border-border/80 bg-card lg:flex">
+      {/* Tablet Compact NavigationRail (md to < lg) */}
+      <aside className="hidden md:sticky md:top-0 md:flex lg:hidden md:h-dvh md:w-[72px] shrink-0 flex-col border-e border-border/80 bg-surface-mica">
+        <div className="flex h-14 items-center justify-center border-b border-border/80 px-2">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            aria-label="Open menu"
+            className="flex size-10 items-center justify-center rounded-md bg-primary/15 text-primary hover:bg-primary/20 transition-colors"
+          >
+            <ShieldCheck className="h-4 w-4" />
+          </button>
+        </div>
+        <nav className="flex-1 space-y-1.5 p-2.5 overflow-y-auto" aria-label="Tablet Admin Navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = isActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={ar ? item.labelAr : item.labelEn}
+                className={cn(
+                  "relative flex h-11 w-full items-center justify-center rounded-md transition-colors",
+                  active
+                    ? "bg-card text-primary fluent-shadow-sm dark:bg-accent/90 before:absolute before:inset-y-2 before:start-0 before:w-[3px] before:rounded-full before:bg-primary"
+                    : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                )}
+              >
+                <Icon className="h-[18px] w-[18px] shrink-0" />
+                {item.href === "/security" && stream.unreadAuditCount > 0 ? (
+                  <span className="absolute top-1.5 end-1.5 h-2 w-2 rounded-full bg-amber-500" />
+                ) : null}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="border-t border-border/80 p-2.5 flex flex-col items-center gap-1.5">
+          <a
+            href="/console"
+            title={ar ? "واجهة المستخدم" : "Tenant Console"}
+            className="flex h-10 w-10 items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:text-foreground"
+          >
+            <ArrowUpRight className="h-4 w-4 rtl:-scale-x-100" />
+          </a>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            title={ar ? "تسجيل الخروج" : "Sign out"}
+            className="flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </aside>
+
+      {/* Desktop & Large Screen Fluent Sidebar */}
+      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-64 2xl:w-[276px] shrink-0 flex-col border-e border-border/80 bg-surface-mica">
         <div className="flex h-14 items-center gap-2.5 border-b border-border/80 px-4">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary/15 text-primary shrink-0">
             <ShieldCheck className="h-4 w-4" />
@@ -366,10 +421,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         <div className="border-t border-border/80 p-3 space-y-2">
           <a
             href="/console"
-            className="flex items-center justify-between rounded-md border border-border/80 bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            className="flex items-center justify-between rounded-md border border-border/80 bg-card px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground fluent-shadow-sm"
           >
             <span>{ar ? "واجهة المستخدم" : "Tenant Console"}</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
+            <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
           </a>
           <div className="flex items-center justify-between gap-2 px-1 pt-1">
             <div className="min-w-0">
@@ -406,7 +461,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               animate={{ x: 0 }}
               exit={{ x: ar ? 260 : -260 }}
               transition={{ type: "spring", damping: 28, stiffness: 320 }}
-              className="fixed inset-y-0 start-0 z-50 flex w-64 flex-col border-e border-border bg-card lg:hidden"
+              className="fixed inset-y-0 start-0 z-50 flex w-64 flex-col border-e border-border bg-surface-mica lg:hidden"
             >
               <div className="flex h-14 items-center justify-between border-b border-border/80 px-4">
                 <div className="flex items-center gap-2">
@@ -426,10 +481,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <div className="border-t border-border/80 p-3 space-y-2">
                 <a
                   href="/console"
-                  className="flex items-center justify-between rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground"
+                  className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-muted-foreground"
                 >
                   <span>{ar ? "واجهة المستخدم" : "Tenant Console"}</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
                 </a>
                 <button
                   type="button"
@@ -447,12 +502,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border/80 bg-background/90 px-4 backdrop-blur-md lg:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border/80 fluent-mica px-4 md:px-6 lg:px-8 2xl:px-10">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-card text-foreground lg:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card text-foreground md:hidden"
               aria-label="Open menu"
             >
               <Menu className="h-4 w-4" />
@@ -595,7 +650,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1440px] 2xl:max-w-[1520px] flex-1 px-4 py-6 md:px-6 lg:px-8 2xl:px-10">{children}</main>
       </div>
     </div>
   );

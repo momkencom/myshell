@@ -7,6 +7,7 @@ import type {
 } from "@myshell/contracts";
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -253,15 +254,15 @@ export function AgentReleaseBanner({ onlineDevices = 0 }: AgentReleaseBannerProp
   };
 
   const tierStepLabel = (id: AgentReleaseFallbackTier["id"]) => {
-    if (id === "npm") return isAr ? "1. سجل npm" : "1. npm";
-    if (id === "github-release") return isAr ? "2. GitHub" : "2. GitHub";
-    return isAr ? "3. /agent.mjs" : "3. /agent.mjs";
+    if (id === "npm") return isAr ? "١. سجل npm" : "1. npm";
+    if (id === "github-release") return isAr ? "٢. مستودع GitHub" : "2. GitHub";
+    return isAr ? "٣. خادم agent.mjs" : "3. /agent.mjs";
   };
 
   return (
     <section
       aria-label={isAr ? "حالة توزيع الوكيل ونزاهة المثبّت" : "Agent release channels and installer integrity"}
-      className="rounded-xl border bg-card text-card-foreground shadow-none overflow-hidden"
+      className="rounded-lg border bg-card text-card-foreground fluent-card overflow-hidden"
     >
       {/* Compact Top Banner */}
       <div className="flex flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
@@ -299,15 +300,13 @@ export function AgentReleaseBanner({ onlineDevices = 0 }: AgentReleaseBannerProp
                   >
                     <span>{tierStepLabel(tier.id)}</span>
                     {tier.httpStatus ? (
-                      <span dir="ltr" className="font-mono opacity-80">
+                      <bdi dir="ltr" className="font-mono opacity-80">
                         ({tier.httpStatus})
-                      </span>
+                      </bdi>
                     ) : null}
                   </span>
                   {idx < status.fallbackChain.length - 1 && (
-                    <span className="text-muted-foreground" aria-hidden="true">
-                      →
-                    </span>
+                    <ArrowRight className="size-3 text-muted-foreground rtl:rotate-180 shrink-0" aria-hidden="true" />
                   )}
                 </React.Fragment>
               );

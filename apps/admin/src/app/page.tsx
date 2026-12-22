@@ -183,7 +183,7 @@ export default function AdminOverviewPage() {
                   className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                 >
                   <span>{ar ? "التكاملات" : "View integrations"}</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
                 </Link>
               }
             >

@@ -13,6 +13,7 @@ export interface LocalAgentExecutionInput {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
+  content?: string;
   pluginPayload?: DevicePluginRuntimePayload;
   approvalGranted?: boolean;
   source?: "mcp" | "console" | "internal";
@@ -43,9 +44,14 @@ const SUPPORTED_PLUGIN_TOOLS = new Set([
   "plugin.uninstall",
 ]);
 
+const SUPPORTED_PROXY_TOOLS = new Set([
+  "proxy.probe",
+  "proxy.http_request",
+]);
+
 /**
- * The Agent runtime supports browser automation, read-only host metrics, and
- * policy-gated managed Device Plugins (local loopback HTTP / stdio MCP).
+ * The Agent runtime supports browser automation, read-only host metrics,
+ * proxy tunnel endpoints, and policy-gated managed Device Plugins.
  */
 export async function executeLocalOsOperation(
   input: LocalAgentExecutionInput,
@@ -59,7 +65,13 @@ export async function executeLocalOsOperation(
   ]);
 
   const isPluginTool = SUPPORTED_PLUGIN_TOOLS.has(input.toolName);
-  if (input.toolName !== "metrics.snapshot" && !supportedBrowserTools.has(input.toolName) && !isPluginTool) {
+  const isProxyTool = SUPPORTED_PROXY_TOOLS.has(input.toolName);
+  if (
+    input.toolName !== "metrics.snapshot" &&
+    !supportedBrowserTools.has(input.toolName) &&
+    !isPluginTool &&
+    !isProxyTool
+  ) {
     return {
       allowed: false,
       reason: "unsupported-agent-tool",
@@ -103,6 +115,148 @@ export async function executeLocalOsOperation(
         redactedCount: redacted.redactedCount,
         truncated: redacted.truncated,
       };
+    }
+
+    if (input.toolName === "proxy.probe") {
+      if (!input.url) {
+        return { allowed: false, reason: "missing-probe-url", redactedCount: 0, truncated: false };
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.url);
+      } catch {
+        return { allowed: false, reason: "invalid-probe-url", redactedCount: 0, truncated: false };
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        return { allowed: false, reason: "unsupported-url-scheme", redactedCount: 0, truncated: false };
+      }
+      if (
+        parsedUrl.hostname === "169.254.169.254" ||
+        parsedUrl.hostname === "metadata.google.internal" ||
+        parsedUrl.hostname.endsWith(".internal")
+      ) {
+        return { allowed: false, reason: "metadata-host-blocked", redactedCount: 0, truncated: false };
+      }
+
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6_000);
+      try {
+        let res: Response;
+        try {
+          res = await fetch(parsedUrl.toString(), {
+            method: "HEAD",
+            headers: { Accept: "application/json, */*" },
+            signal: controller.signal,
+          });
+          if (res.status === 405) {
+            res = await fetch(parsedUrl.toString(), {
+              method: "GET",
+              headers: { Accept: "application/json, */*" },
+              signal: controller.signal,
+            });
+          }
+          const latencyMs = Date.now() - startedAt;
+          return {
+            allowed: true,
+            reason: "permitted",
+            output: JSON.stringify({
+              reachable: res.status < 500,
+              httpStatus: res.status,
+              latencyMs,
+            }),
+            redactedCount: 0,
+            truncated: false,
+          };
+        } catch (fetchErr) {
+          const latencyMs = Date.now() - startedAt;
+          const msg = fetchErr instanceof Error ? fetchErr.message : "probe-failed";
+          const isRefused = msg.includes("ECONNREFUSED") || msg.includes("fetch failed");
+          return {
+            allowed: true,
+            reason: "permitted",
+            output: JSON.stringify({
+              reachable: false,
+              httpStatus: null,
+              latencyMs,
+              error: isRefused ? "service-offline-on-device" : msg,
+            }),
+            redactedCount: 0,
+            truncated: false,
+          };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (input.toolName === "proxy.http_request") {
+      if (!input.url) {
+        return { allowed: false, reason: "missing-request-url", redactedCount: 0, truncated: false };
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.url);
+      } catch {
+        return { allowed: false, reason: "invalid-request-url", redactedCount: 0, truncated: false };
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        return { allowed: false, reason: "unsupported-url-scheme", redactedCount: 0, truncated: false };
+      }
+      if (
+        parsedUrl.hostname === "169.254.169.254" ||
+        parsedUrl.hostname === "metadata.google.internal" ||
+        parsedUrl.hostname.endsWith(".internal")
+      ) {
+        return { allowed: false, reason: "metadata-host-blocked", redactedCount: 0, truncated: false };
+      }
+
+      let method = "GET";
+      let headers: Record<string, string> = {};
+      let body: string | undefined;
+      if (input.content) {
+        try {
+          const parsed = JSON.parse(input.content) as {
+            method?: string;
+            headers?: Record<string, string>;
+            body?: string;
+          };
+          if (typeof parsed.method === "string") method = parsed.method.toUpperCase();
+          if (parsed.headers && typeof parsed.headers === "object") headers = parsed.headers;
+          if (parsed.body !== undefined) body = String(parsed.body);
+        } catch {}
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch(parsedUrl.toString(), {
+          method,
+          headers,
+          ...(body && method !== "GET" && method !== "HEAD" ? { body } : {}),
+          signal: controller.signal,
+        });
+        const text = (await res.text()).slice(0, 65_536);
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify({
+            status: res.status,
+            body: text,
+          }),
+          redactedCount: 0,
+          truncated: false,
+        };
+      } catch (err) {
+        return {
+          allowed: false,
+          reason: err instanceof Error ? err.message : "request-failed",
+          redactedCount: 0,
+          truncated: false,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     const result = await executePlaywrightOperation({

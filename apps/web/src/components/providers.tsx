@@ -78,7 +78,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const localeValue = React.useMemo(() => ({ locale, dir: locale === "ar" ? "rtl" as const : "ltr" as const, t: dictionaries[locale], setLocale, toggleLocale }), [locale, setLocale, toggleLocale]);
   const authValue = React.useMemo(() => ({ user, authLoading, signingIn, signIn, register, signOutUser, refreshUser }), [user, authLoading, signingIn, signIn, register, signOutUser, refreshUser]);
 
-  return <ThemeProvider attribute="class" defaultTheme="light" storageKey="theme" enableSystem={false}><LocaleContext.Provider value={localeValue}><AuthContext.Provider value={authValue}><TooltipProvider delayDuration={150}>{children}<Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} /></TooltipProvider></AuthContext.Provider></LocaleContext.Provider></ThemeProvider>;
+  return <ThemeProvider attribute="class" defaultTheme="system" storageKey="theme" enableSystem disableTransitionOnChange><LocaleContext.Provider value={localeValue}><AuthContext.Provider value={authValue}><TooltipProvider delayDuration={150}>{children}<Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} /></TooltipProvider></AuthContext.Provider></LocaleContext.Provider></ThemeProvider>;
 }
 export function useLocale() { const ctx = React.useContext(LocaleContext); if (!ctx) throw new Error("useLocale must be used inside AppProviders"); return ctx; }
 export function useAuth() { const ctx = React.useContext(AuthContext); if (!ctx) throw new Error("useAuth must be used inside AppProviders"); return ctx; }

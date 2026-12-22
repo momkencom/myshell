@@ -749,7 +749,7 @@ export class AdminPlatformController {
 
   @Post("marketplace-catalog/:id/probe")
   async probeMarketplaceApp(@Param("id") appId: string) {
-    const result = await probeMarketplaceAppEndpoint(appId);
+    const result = await this.store.probeMarketplaceApp("admin", appId);
     if (!result) throw new NotFoundException({ error: "marketplace-app-not-found" });
     return result;
   }

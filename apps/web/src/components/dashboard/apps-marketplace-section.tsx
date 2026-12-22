@@ -750,19 +750,21 @@ export function AppsMarketplaceSection() {
               <p className="font-medium text-foreground">
                 {subscription.exceeded
                   ? isAr
-                    ? `تم الوصول إلى حد الاستدعاءات الشهري (${subscription.tier})`
+                    ? <>تم الوصول إلى حد الاستدعاءات الشهري (<bdi dir="ltr">{subscription.tier}</bdi>)</>
                     : `Monthly tool-call quota reached (${subscription.tier} plan)`
                   : subscription.warning
                     ? isAr
-                      ? `تنبيه قرب بلوغ الحد الشهري (${subscription.percentUsed}% مستخدم)`
+                      ? <>تنبيه قرب بلوغ الحد الشهري (<bdi dir="ltr">{subscription.percentUsed}%</bdi> مستخدم)</>
                       : `Approaching monthly quota (${subscription.percentUsed}% used on ${subscription.tier} plan)`
                     : isAr
-                      ? `خطة الاشتراك: ${subscription.tier.toUpperCase()} · ${subscription.burstRateLimit}/دقيقة`
+                      ? <>خطة الاشتراك: <bdi dir="ltr" className="font-semibold">{subscription.tier.toUpperCase()}</bdi> · <bdi dir="ltr" className="tabular-nums">{subscription.burstRateLimit}</bdi>/دقيقة</>
                       : `Plan: ${subscription.tier.toUpperCase()} · ${subscription.burstRateLimit} calls/min burst`}
               </p>
-              <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                {subscription.currentCalls.toLocaleString()} / {subscription.monthlyQuota.toLocaleString()}{" "}
-                {isAr ? "استدعاء هذا الشهر" : "calls this cycle"}
+              <p className="text-[11px] tabular-nums text-muted-foreground">
+                <bdi dir="ltr" className="font-mono">
+                  {subscription.currentCalls.toLocaleString()} / {subscription.monthlyQuota.toLocaleString()}
+                </bdi>{" "}
+                <span>{isAr ? "استدعاء هذا الشهر" : "calls this cycle"}</span>
               </p>
             </div>
           </div>
@@ -814,8 +816,8 @@ export function AppsMarketplaceSection() {
       })()}
 
       {/* Section View Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-px">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-col gap-2 border-b border-border pb-px md:flex-row md:items-center md:justify-between">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto flex-nowrap md:flex-wrap">
           {([
             { id: "marketplace", icon: Package, en: "Marketplace", ar: "المتجر الرسمي", count: apps.length },
             { id: "custom", icon: Lock, en: "Private Apps", ar: "تطبيقاتي الخاصة", count: privateApps.length },
@@ -1201,9 +1203,9 @@ export function AppsMarketplaceSection() {
 
       {/* Toolkit Grid / List */}
       {loading ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="h-52 animate-pulse rounded-xl border bg-muted/30" />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, index) => (
+            <div key={index} className="h-52 animate-pulse rounded-lg border bg-muted/30" />
           ))}
         </div>
       ) : filteredApps.length === 0 ? (
@@ -1230,7 +1232,7 @@ export function AppsMarketplaceSection() {
         </div>
       ) : viewMode === "list" ? (
         <div className="space-y-4">
-          <div className="divide-y overflow-hidden rounded-xl border bg-card">
+          <div className="divide-y overflow-hidden rounded-lg border bg-card fluent-card">
             {visibleApps.map((app) => {
               const appAccounts = accountsByApp[app.id] ?? [];
               const isConnected = appAccounts.length > 0;
@@ -1369,7 +1371,7 @@ export function AppsMarketplaceSection() {
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {visibleApps.map((app) => {
               const appAccounts = accountsByApp[app.id] ?? [];
               const isConnected = appAccounts.length > 0;
@@ -1383,7 +1385,7 @@ export function AppsMarketplaceSection() {
               return (
                 <article
                   key={app.id}
-                  className="flex min-w-0 flex-col rounded-xl border bg-card p-5 transition-colors hover:border-foreground/20"
+                  className="flex min-w-0 flex-col rounded-lg border bg-card p-5 fluent-card transition-colors hover:border-primary/40"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <button

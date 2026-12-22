@@ -28,7 +28,6 @@ describe("Agent runtime capability boundary", () => {
       "systemctl.action",
       "env.sync_pull",
       "env.sync_push",
-      "proxy.http_request",
     ]) {
       const result = await executeLocalOsOperation({
         toolName,
@@ -39,6 +38,43 @@ describe("Agent runtime capability boundary", () => {
       expect(result.allowed, toolName).toBe(false);
       expect(result.reason, toolName).toBe("unsupported-agent-tool");
     }
+  });
+
+  it("supports proxy.probe and blocks metadata destinations", async () => {
+    const blocked = await executeLocalOsOperation({
+      toolName: "proxy.probe",
+      toolGroup: "proxy",
+      risk: "read",
+      url: "http://169.254.169.254/latest/meta-data",
+      policy: readOnlyPolicy,
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("metadata-host-blocked");
+
+    const validLoopback = await executeLocalOsOperation({
+      toolName: "proxy.probe",
+      toolGroup: "proxy",
+      risk: "read",
+      url: "http://127.0.0.1:59999/health",
+      policy: readOnlyPolicy,
+    });
+    expect(validLoopback.allowed).toBe(true);
+    expect(validLoopback.reason).toBe("permitted");
+    const parsed = JSON.parse(validLoopback.output ?? "{}");
+    expect(parsed.reachable).toBe(false);
+    expect(parsed.error).toBe("service-offline-on-device");
+  });
+
+  it("supports proxy.http_request and blocks metadata destinations", async () => {
+    const blocked = await executeLocalOsOperation({
+      toolName: "proxy.http_request",
+      toolGroup: "proxy",
+      risk: "read",
+      url: "http://metadata.google.internal/computeMetadata/v1",
+      policy: readOnlyPolicy,
+    });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toBe("metadata-host-blocked");
   });
 
   it("retains read-only host metrics for device overview", async () => {

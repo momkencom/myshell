@@ -48,7 +48,7 @@ export function OnboardingChecklist({
       authFetch("/v1/apps/accounts", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { accounts: [] }))
         .catch(() => ({ accounts: [] })),
-      authFetch("/v1/mcp/tokens", { cache: "no-store" })
+      authFetch("/v1/tokens", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { tokens: [] }))
         .catch(() => ({ tokens: [] })),
       authFetch("/v1/auth/passkeys", { cache: "no-store" })
