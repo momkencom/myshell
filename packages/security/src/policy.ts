@@ -97,3 +97,12 @@ export function evaluateDevicePolicy(policy: DevicePolicy, request: PolicyReques
   if (policy.requireApprovalFor.includes(request.risk) && request.approvalGranted !== true) return { allowed: false, reason: "approval-required" };
   return { allowed: true, reason: "permitted" };
 }
+/** Infer a conservative operation risk from a tool's public name. */
+export function inferToolRisk(toolName: string, explicitRisk?: OperationRisk): OperationRisk {
+  if (explicitRisk && KNOWN_RISKS.has(explicitRisk)) return explicitRisk;
+  const lower = toolName.toLowerCase();
+  if (/(^|[._-])(exec|shell|sudo|run_command|terminal|process_start|admin|chmod|chown|systemctl)/.test(lower)) return "privileged";
+  if (/(^|[._-])(delete|destroy|drop|purge|remove|terminate|kill|revoke|wipe|reset)/.test(lower)) return "destructive";
+  if (/(^|[._-])(create|update|write|patch|edit|post|put|send|trigger|deploy|restart|start|stop|set|add|merge|publish|invoke)/.test(lower)) return "write";
+  return "read";
+}
