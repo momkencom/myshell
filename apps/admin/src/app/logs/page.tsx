@@ -234,7 +234,6 @@ export default function AdminLogsPage() {
               <option value="privileged">privileged</option>
             </select>
 
-            {tab === "executions" ? (
               <>
                 <select
                   aria-label="Filter by source"
@@ -260,19 +259,6 @@ export default function AdminLogsPage() {
                   <option value="approval-required">approval-required</option>
                 </select>
               </>
-            ) : (
-              <select
-                aria-label="Filter by decision"
-                value={gwDecisionFilter}
-                onChange={(e) => setGwDecisionFilter(e.target.value)}
-                className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
-              >
-                <option value="all">{ar ? "كل القرارات" : "All decisions"}</option>
-                <option value="permitted">permitted</option>
-                <option value="denied">denied</option>
-                <option value="approval-required">approval-required</option>
-              </select>
-            )}
 
             <button
               type="button"
