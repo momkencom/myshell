@@ -771,20 +771,30 @@ export function AppDetailSheet({
                   <div className="grid grid-cols-2 gap-x-4 gap-y-4 border-b pb-5 sm:grid-cols-4">
                     <div className="space-y-1">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                        {isAr ? "المصادقة المدعومة" : "Auth Methods"}
+                        {isAr ? "نوع العنصر" : "Item Type"}
                       </p>
-                      <p dir="ltr" className="text-sm font-medium rtl:text-right ltr:text-left">
-                        {app.authMethods.map(formatAuthMethod).join(", ")}
+                      <p className="text-sm font-medium">
+                        {(app.itemType ?? "mcp-server") === "agent"
+                          ? isAr ? "وكيل ذكي" : "Agent"
+                          : (app.itemType ?? "mcp-server") === "skill"
+                            ? isAr ? "مهارة" : "Skill"
+                            : (app.itemType ?? "mcp-server") === "extension"
+                              ? isAr ? "إضافة" : "Extension"
+                              : isAr ? "خادم MCP" : "MCP Server"}
                       </p>
                     </div>
                     <div className="space-y-1">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                        {isAr ? "طريقة الربط" : "Connection"}
+                        {isAr ? "وضع التثبيت" : "Install Mode"}
                       </p>
                       <p className="text-sm font-medium">
-                        {app.oauthSupported
-                          ? isAr ? "موافقة OAuth مباشرة" : "Direct OAuth Popup"
-                          : isAr ? "مباشر عبر الرمز" : "Direct Token / API"}
+                        {(app.installMode ?? "remote-mcp") === "local-device"
+                          ? isAr ? "محلي على الجهاز" : "Local Device"
+                          : (app.installMode ?? "remote-mcp") === "agent-bundle"
+                            ? isAr ? "حزمة وكيل" : "Agent Bundle"
+                            : (app.installMode ?? "remote-mcp") === "skill-bundle"
+                              ? isAr ? "حزمة مهارة" : "Skill Bundle"
+                              : isAr ? "خدمة MCP بعيدة" : "Remote MCP"}
                       </p>
                     </div>
                     <div className="space-y-1">
@@ -797,15 +807,75 @@ export function AppDetailSheet({
                     </div>
                     <div className="space-y-1">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                        {isAr ? "مسار النقل" : "Transport"}
+                        {isAr ? "المصادقة" : "Auth"}
                       </p>
-                      <p className="text-sm font-medium">
-                        {app.recommendedTransport === "device-tunnel"
-                          ? isAr ? "نفق الجهاز المحلي" : "Device Tunnel"
-                          : isAr ? "HTTPS مباشر" : "Direct HTTPS"}
+                      <p dir="ltr" className="text-sm font-medium rtl:text-right ltr:text-left">
+                        {app.authMethods.map(formatAuthMethod).join(", ")}
                       </p>
                     </div>
                   </div>
+
+                  {app.instructionsMarkdown && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-foreground">
+                        {isAr ? "التعليمات (مورد MCP)" : "Instructions (exposed as MCP resource)"}
+                      </p>
+                      <pre
+                        dir="ltr"
+                        className="max-h-52 overflow-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap"
+                      >
+                        {app.instructionsMarkdown}
+                      </pre>
+                    </div>
+                  )}
+
+                  {app.prompts && app.prompts.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-foreground">
+                        {isAr
+                          ? `قوالب الأوامر (${app.prompts.length}) — prompts/list`
+                          : `MCP Prompts (${app.prompts.length})`}
+                      </p>
+                      <div className="divide-y rounded-lg border">
+                        {app.prompts.map((prompt) => (
+                          <div key={prompt.name} className="space-y-1 p-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">{prompt.title || prompt.name}</span>
+                              <code dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                                {prompt.name}
+                              </code>
+                            </div>
+                            <p className="text-muted-foreground">{prompt.description}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {app.resources && app.resources.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-medium text-foreground">
+                        {isAr
+                          ? `الموارد (${app.resources.length}) — resources/list`
+                          : `MCP Resources (${app.resources.length})`}
+                      </p>
+                      <div className="divide-y rounded-lg border">
+                        {app.resources.map((res) => (
+                          <div key={res.uri} className="space-y-1 p-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">{res.name}</span>
+                              <code dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                                {res.mimeType}
+                              </code>
+                            </div>
+                            <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground">
+                              {res.uri}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {app.defaultBaseUrl && (
                     <div className="space-y-2">

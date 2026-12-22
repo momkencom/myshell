@@ -9,6 +9,7 @@ import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
 import { DeviceManagementController } from "./devices/device-management.controller.js";
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
+import { HostDeviceService } from "./devices/host-device.service.js";
 import { PoliciesController } from "./policies/policies.controller.js";
 import { PairingController } from "./pairing/pairing.controller.js";
 import { AuditController } from "./audit/audit.controller.js";
@@ -22,7 +23,6 @@ import { EnvController } from "./env/env.controller.js";
 import { AppsController } from "./apps/apps.controller.js";
 import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
 import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
-import { DevicePluginsController } from "./plugins/device-plugins.controller.js";
 import { SshController } from "./ssh/ssh.controller.js";
 import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-seed.js";
 
@@ -31,7 +31,6 @@ import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-s
     OverviewController,
     DevicesController,
     DeviceManagementController,
-    DevicePluginsController,
     SshController,
     PoliciesController,
     PairingController,
@@ -49,8 +48,8 @@ import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-s
     McpGatewayController,
     SubscriptionsController,
   ],
-  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService],
-  exports: [MyShellStore, LocalSessionGuard],
+  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService],
+  exports: [MyShellStore, LocalSessionGuard, HostDeviceService],
 })
 export class AppModule implements OnModuleInit {
   onModuleInit(): void {

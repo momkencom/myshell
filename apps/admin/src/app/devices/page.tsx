@@ -2,8 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Search, Server } from "lucide-react";
-import { useAdmin } from "@/components/admin-providers";
+import { AlertTriangle, Search, Server } from "lucide-react";
+import { useAdmin, useAdminStream } from "@/components/admin-providers";
 import {
   EmptyState,
   InlineConfirmButton,
@@ -12,16 +12,31 @@ import {
   StatusDot,
   SurfaceCard,
 } from "@/components/admin-ui";
-import { adminFetch, type AdminDeviceRecord } from "@/lib/admin-types";
+import {
+  adminFetch,
+  type AdminDeviceRecord,
+  type AdminDeviceResourceAlert,
+} from "@/lib/admin-types";
 import { formatRelativeTime } from "@/lib/utils";
 
 export default function AdminDevicesPage() {
   const { ar, refreshNonce } = useAdmin();
+  const stream = useAdminStream();
   const [devices, setDevices] = useState<AdminDeviceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "revoked">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const alertsByDevice = useMemo(() => {
+    const map = new Map<string, AdminDeviceResourceAlert[]>();
+    for (const alert of stream.alerts) {
+      const list = map.get(alert.deviceId) ?? [];
+      list.push(alert);
+      map.set(alert.deviceId, list);
+    }
+    return map;
+  }, [stream.alerts]);
 
   const loadDevices = async () => {
     setLoading(true);
@@ -235,15 +250,35 @@ export default function AdminDevicesPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-muted-foreground">
-                        {device.metrics ? (
-                          <span>
-                            CPU {Math.round(device.metrics.cpuPercent ?? 0)}% · RAM{" "}
-                            {Math.round(device.metrics.memoryPercent ?? 0)}% · Disk{" "}
-                            {Math.round(device.metrics.diskPercent ?? 0)}%
-                          </span>
-                        ) : (
-                          <span>—</span>
-                        )}
+                        <div className="space-y-1">
+                          {device.metrics ? (
+                            <span>
+                              CPU {Math.round(device.metrics.cpuPercent ?? 0)}% · RAM{" "}
+                              {Math.round(device.metrics.memoryPercent ?? 0)}% · Disk{" "}
+                              {Math.round(device.metrics.diskPercent ?? 0)}%
+                            </span>
+                          ) : (
+                            <span>—</span>
+                          )}
+                          {(alertsByDevice.get(device.id) ?? []).length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {(alertsByDevice.get(device.id) ?? []).map((alert) => (
+                                <span
+                                  key={alert.id}
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                    alert.severity === "critical"
+                                      ? "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                      : "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                  }`}
+                                >
+                                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                  <span>{alert.kind.toUpperCase()}</span>
+                                  {alert.value !== null ? <span>{alert.value}%</span> : null}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <select

@@ -16,7 +16,15 @@ import {
   Res,
   UseGuards,
 } from "@nestjs/common";
-import type { AppProtocol, OperationRisk } from "@myshell/contracts";
+import type {
+  AppProtocol,
+  MarketplaceInstallMode,
+  MarketplaceItemType,
+  MarketplaceLocalConfig,
+  MarketplacePromptDefinition,
+  MarketplaceResourceDefinition,
+  OperationRisk,
+} from "@myshell/contracts";
 import type { Response } from "express";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import {
@@ -31,6 +39,18 @@ import {
 } from "../services/app-oauth.js";
 import { buildGitHubAppInstallUrl } from "../services/github-app.js";
 import { importOpenApiSpec } from "../services/openapi-importer.js";
+import {
+  attachLocalMcpToDevice,
+  deleteMarketplaceInstallationById,
+  discoverLocalMcpServersOnDevice,
+  getEnrichedInstallation,
+  invokeLocalMcpTool,
+  runLocalMcpAction,
+  updateMarketplaceInstallation,
+  type LocalMcpAuthInput,
+  type LocalMcpEnvInput,
+  type LocalMcpLifecycleAction,
+} from "../marketplace/local-mcp.service.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 @Controller("v1/apps")
@@ -145,8 +165,138 @@ export class AppsController {
   }
 
   @Get("installed")
-  async installed(@CurrentUid() uid: string) {
-    return this.store.listInstalledApps(uid);
+  async installed(@CurrentUid() uid: string, @Query("deviceId") deviceId?: string) {
+    return this.store.listInstalledApps(uid, deviceId?.trim() || undefined);
+  }
+
+  @Patch("installations/:installationId")
+  async updateInstallation(
+    @CurrentUid() uid: string,
+    @Param("installationId") installationId: string,
+    @Body()
+    body: {
+      enabled?: boolean;
+      exposeViaMcp?: boolean;
+      defaultRisk?: OperationRisk;
+      endpointUrl?: string;
+      localConfig?: Partial<MarketplaceLocalConfig>;
+      auth?: LocalMcpAuthInput;
+      env?: LocalMcpEnvInput[];
+      promptOverrides?: Record<string, string>;
+    },
+  ) {
+    const updated = updateMarketplaceInstallation(uid, installationId, body ?? {});
+    if (!updated) throw new NotFoundException({ error: "installation-not-found" });
+    return { ok: true, installation: updated };
+  }
+
+  @Delete("installations/:installationId")
+  async deleteInstallation(
+    @CurrentUid() uid: string,
+    @Param("installationId") installationId: string,
+  ) {
+    const deleted = deleteMarketplaceInstallationById(uid, installationId);
+    if (!deleted) throw new NotFoundException({ error: "installation-not-found" });
+    return { ok: true, deleted: true, installationId };
+  }
+
+  @Post("installations/:installationId/action")
+  async runInstallationAction(
+    @CurrentUid() uid: string,
+    @Param("installationId") installationId: string,
+    @Body() body: { action?: string },
+  ) {
+    const valid = new Set<LocalMcpLifecycleAction>([
+      "install",
+      "start",
+      "stop",
+      "restart",
+      "health",
+      "check-prereqs",
+      "discover",
+      "logs",
+      "uninstall",
+    ]);
+    const action = body?.action as LocalMcpLifecycleAction | undefined;
+    if (!action || !valid.has(action)) {
+      throw new BadRequestException({ error: "invalid-action" });
+    }
+    const existing = getEnrichedInstallation(uid, installationId);
+    if (!existing) throw new NotFoundException({ error: "installation-not-found" });
+    return runLocalMcpAction(this.store, uid, installationId, action, {
+      actor: "workspace-owner",
+      source: "console",
+    });
+  }
+
+  @Post("installations/:installationId/invoke")
+  async invokeInstallationTool(
+    @CurrentUid() uid: string,
+    @Param("installationId") installationId: string,
+    @Body() body: { toolName?: string; arguments?: Record<string, unknown> },
+  ) {
+    if (!body?.toolName?.trim()) {
+      throw new BadRequestException({ error: "tool-name-required" });
+    }
+    const existing = getEnrichedInstallation(uid, installationId);
+    if (!existing) throw new NotFoundException({ error: "installation-not-found" });
+    return invokeLocalMcpTool(
+      this.store,
+      uid,
+      installationId,
+      body.toolName.trim(),
+      body.arguments && typeof body.arguments === "object" ? body.arguments : {},
+      { actor: "workspace-owner", source: "console" },
+    );
+  }
+
+  @Post("devices/:deviceId/discover-local")
+  async discoverLocalOnDevice(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body() body?: { configJson?: string },
+  ) {
+    const devices = await this.store.listDevices(uid);
+    if (!devices.some((d) => d.id === deviceId)) {
+      throw new NotFoundException({ error: "device-not-found" });
+    }
+    return discoverLocalMcpServersOnDevice(this.store, uid, deviceId, body?.configJson);
+  }
+
+  @Post("devices/:deviceId/attach-local")
+  async attachLocalOnDevice(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body()
+    body: {
+      slug?: string;
+      name?: string;
+      description?: string;
+      localConfig?: MarketplaceLocalConfig;
+      auth?: LocalMcpAuthInput;
+      env?: LocalMcpEnvInput[];
+      defaultRisk?: OperationRisk;
+      exposeViaMcp?: boolean;
+    },
+  ) {
+    const devices = await this.store.listDevices(uid);
+    if (!devices.some((d) => d.id === deviceId)) {
+      throw new NotFoundException({ error: "device-not-found" });
+    }
+    if (!body?.name?.trim() || !body?.localConfig) {
+      throw new BadRequestException({ error: "name-and-local-config-required" });
+    }
+    const result = attachLocalMcpToDevice(uid, deviceId, {
+      slug: body.slug || body.name,
+      name: body.name,
+      ...(body.description ? { description: body.description } : {}),
+      localConfig: body.localConfig,
+      ...(body.auth ? { auth: body.auth } : {}),
+      ...(body.env ? { env: body.env } : {}),
+      ...(body.defaultRisk ? { defaultRisk: body.defaultRisk } : {}),
+      ...(typeof body.exposeViaMcp === "boolean" ? { exposeViaMcp: body.exposeViaMcp } : {}),
+    });
+    return { ok: true, ...result };
   }
 
   @Get("accounts")
@@ -199,6 +349,13 @@ export class AppsController {
       mcpEnabled?: boolean;
       allowedRisks?: OperationRisk[];
       requireApprovalFor?: OperationRisk[];
+      itemType?: MarketplaceItemType;
+      installMode?: MarketplaceInstallMode;
+      deviceId?: string;
+      localConfig?: MarketplaceLocalConfig | null;
+      instructionsMarkdown?: string | null;
+      prompts?: MarketplacePromptDefinition[];
+      resources?: MarketplaceResourceDefinition[];
       tools?: Array<{
         name: string;
         labelAr?: string;
@@ -233,6 +390,13 @@ export class AppsController {
         ...(Array.isArray(body.allowedRisks) ? { allowedRisks: body.allowedRisks } : {}),
         ...(Array.isArray(body.requireApprovalFor) ? { requireApprovalFor: body.requireApprovalFor } : {}),
         ...(Array.isArray(body.tools) ? { tools: body.tools } : {}),
+        ...(body.itemType ? { itemType: body.itemType } : {}),
+        ...(body.installMode ? { installMode: body.installMode } : {}),
+        ...(body.deviceId ? { deviceId: body.deviceId } : {}),
+        ...(body.localConfig !== undefined ? { localConfig: body.localConfig } : {}),
+        ...(body.instructionsMarkdown !== undefined ? { instructionsMarkdown: body.instructionsMarkdown } : {}),
+        ...(Array.isArray(body.prompts) ? { prompts: body.prompts } : {}),
+        ...(Array.isArray(body.resources) ? { resources: body.resources } : {}),
       });
       return { ok: true, app };
     } catch (error) {
@@ -266,6 +430,13 @@ export class AppsController {
       mcpEnabled?: boolean;
       allowedRisks?: OperationRisk[];
       requireApprovalFor?: OperationRisk[];
+      itemType?: MarketplaceItemType;
+      installMode?: MarketplaceInstallMode;
+      deviceId?: string;
+      localConfig?: MarketplaceLocalConfig | null;
+      instructionsMarkdown?: string | null;
+      prompts?: MarketplacePromptDefinition[];
+      resources?: MarketplaceResourceDefinition[];
       tools?: Array<{
         name: string;
         labelAr?: string;
@@ -301,6 +472,13 @@ export class AppsController {
         ...(Array.isArray(body.allowedRisks) ? { allowedRisks: body.allowedRisks } : {}),
         ...(Array.isArray(body.requireApprovalFor) ? { requireApprovalFor: body.requireApprovalFor } : {}),
         ...(Array.isArray(body.tools) ? { tools: body.tools } : {}),
+        ...(body.itemType ? { itemType: body.itemType } : {}),
+        ...(body.installMode ? { installMode: body.installMode } : {}),
+        ...(body.deviceId ? { deviceId: body.deviceId } : {}),
+        ...(body.localConfig !== undefined ? { localConfig: body.localConfig } : {}),
+        ...(body.instructionsMarkdown !== undefined ? { instructionsMarkdown: body.instructionsMarkdown } : {}),
+        ...(Array.isArray(body.prompts) ? { prompts: body.prompts } : {}),
+        ...(Array.isArray(body.resources) ? { resources: body.resources } : {}),
       });
       return { ok: true, app };
     } catch (error) {
@@ -596,10 +774,34 @@ export class AppsController {
   }
 
   @Post(":appId/install")
-  async install(@CurrentUid() uid: string, @Param("appId") appId: string) {
-    const result = await this.store.installMarketplaceApp(uid, appId);
-    if (result.error === "app-not-found") {
-      throw new NotFoundException({ error: result.error, appId });
+  async install(
+    @CurrentUid() uid: string,
+    @Param("appId") appId: string,
+    @Body()
+    body?: {
+      deviceId?: string;
+      endpointUrl?: string;
+      localConfig?: MarketplaceLocalConfig | null;
+      exposeViaMcp?: boolean;
+      defaultRisk?: OperationRisk;
+      authMode?: string;
+      promptOverrides?: Record<string, string>;
+    },
+  ) {
+    const deviceId = typeof body?.deviceId === "string" ? body.deviceId.trim() : "";
+    if (!deviceId) {
+      throw new BadRequestException({ error: "device-id-required" });
+    }
+    const result = await this.store.installMarketplaceApp(uid, appId, deviceId, {
+      ...(typeof body?.endpointUrl === "string" ? { endpointUrl: body.endpointUrl } : {}),
+      ...(body?.localConfig !== undefined ? { localConfig: body.localConfig } : {}),
+      ...(typeof body?.exposeViaMcp === "boolean" ? { exposeViaMcp: body.exposeViaMcp } : {}),
+      ...(body?.defaultRisk ? { defaultRisk: body.defaultRisk } : {}),
+      ...(body?.authMode ? { authMode: body.authMode } : {}),
+      ...(body?.promptOverrides ? { promptOverrides: body.promptOverrides } : {}),
+    });
+    if (result.error === "app-not-found" || result.error === "device-not-found") {
+      throw new NotFoundException({ error: result.error, appId, deviceId });
     }
     if (result.error || !result.installation) {
       throw new BadRequestException({ error: result.error ?? "app-install-failed" });
@@ -608,8 +810,12 @@ export class AppsController {
   }
 
   @Delete(":appId")
-  async uninstall(@CurrentUid() uid: string, @Param("appId") appId: string) {
-    const deleted = await this.store.uninstallMarketplaceApp(uid, appId);
+  async uninstall(
+    @CurrentUid() uid: string,
+    @Param("appId") appId: string,
+    @Query("deviceId") deviceId?: string,
+  ) {
+    const deleted = await this.store.uninstallMarketplaceApp(uid, appId, deviceId?.trim() || undefined);
     if (!deleted) throw new NotFoundException({ error: "app-installation-not-found", appId });
     return { deleted: true, appId };
   }

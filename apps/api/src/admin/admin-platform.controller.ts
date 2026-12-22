@@ -62,17 +62,18 @@ import {
   updateAdminDevicePolicy,
   updateAdminService,
   listAdminMarketplaceCatalog,
+  listAdminStreamSnapshot,
   publishAdminMarketplaceApp,
   syncOfficialAdminMarketplaceCatalog,
   upsertAdminMarketplaceApp,
   deleteAdminMarketplaceApp,
 } from "./admin-platform.service.js";
 import {
-  deleteAdminPluginRecipe,
-  listAllPluginRecipesForAdmin,
-  upsertAdminPluginRecipe,
-  type UpsertPluginRecipeInput,
-} from "../plugins/plugin-recipes.js";
+  alertsSignature,
+  diffAuditEvents,
+  jobsSignature,
+  statusSignature,
+} from "./admin-stream.js";
 
 @Controller("v1/admin")
 @UseGuards(AdminSessionGuard)
@@ -439,6 +440,100 @@ export class AdminPlatformController {
     res.on("close", cleanup);
   }
 
+  @Get("events/stream")
+  async streamEvents(@Req() req: Request, @Res() res: Response) {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    let closed = false;
+    let seq = 1;
+    let lastJobsSig = "";
+    let lastAlertsSig = "";
+    let lastStatusSig = "";
+    let seenAuditIds = new Set<string>();
+
+    const writeEvent = (event: string, data: unknown) => {
+      if (closed || res.writableEnded) return;
+      const id = seq++;
+      res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    res.write("retry: 3000\n\n");
+
+    try {
+      const initial = await listAdminStreamSnapshot(this.getLiveDeviceIds());
+      lastJobsSig = jobsSignature(initial.jobs);
+      lastAlertsSig = alertsSignature(initial.alerts);
+      lastStatusSig = statusSignature(initial.status);
+      seenAuditIds = new Set(initial.auditEvents.map((e) => e.id));
+      writeEvent("snapshot", initial);
+    } catch {
+      writeEvent("error", { error: "initial-events-stream-load-failed" });
+    }
+
+    const pollTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      void listAdminStreamSnapshot(this.getLiveDeviceIds())
+        .then((next) => {
+          if (closed || res.writableEnded) return;
+          const nextJobsSig = jobsSignature(next.jobs);
+          if (nextJobsSig !== lastJobsSig) {
+            lastJobsSig = nextJobsSig;
+            writeEvent("jobs_update", { jobs: next.jobs, timestamp: next.timestamp });
+          }
+
+          const nextAlertsSig = alertsSignature(next.alerts);
+          if (nextAlertsSig !== lastAlertsSig) {
+            lastAlertsSig = nextAlertsSig;
+            writeEvent("resource_alert", { alerts: next.alerts, timestamp: next.timestamp });
+          }
+
+          const nextStatusSig = statusSignature(next.status);
+          if (nextStatusSig !== lastStatusSig) {
+            lastStatusSig = nextStatusSig;
+            writeEvent("status_update", { status: next.status, timestamp: next.timestamp });
+          }
+
+          const freshAudit = diffAuditEvents(seenAuditIds, next.auditEvents);
+          if (freshAudit.length > 0) {
+            for (const ev of freshAudit) {
+              seenAuditIds.add(ev.id);
+            }
+            if (seenAuditIds.size > 200) {
+              seenAuditIds = new Set(next.auditEvents.map((e) => e.id));
+            }
+            writeEvent("audit_event", {
+              events: freshAudit,
+              auditEvents: next.auditEvents,
+              timestamp: next.timestamp,
+            });
+          }
+        })
+        .catch(() => {
+          // Keep SSE connection alive across transient read errors
+        });
+    }, 2000);
+
+    const pingTimer = setInterval(() => {
+      if (closed || res.writableEnded) return;
+      res.write(": ping\n\n");
+    }, 15_000);
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(pollTimer);
+      clearInterval(pingTimer);
+      if (!res.writableEnded) res.end();
+    };
+
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+  }
+
   @Get("platform-audit")
   async platformAudit(@Query("limit") rawLimit?: string) {
     const limit = rawLimit && /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : 120;
@@ -552,6 +647,12 @@ export class AdminPlatformController {
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
+      itemType?: string;
+      installMode?: string;
+      localConfig?: Record<string, unknown> | null;
+      instructionsMarkdown?: string | null;
+      prompts?: Array<Record<string, unknown>>;
+      resources?: Array<Record<string, unknown>>;
       tools?: Array<{
         actionKey?: string;
         name: string;
@@ -600,6 +701,12 @@ export class AdminPlatformController {
       baseUrl: string;
       isPublished?: boolean;
       iconUrl?: string;
+      itemType?: string;
+      installMode?: string;
+      localConfig?: Record<string, unknown> | null;
+      instructionsMarkdown?: string | null;
+      prompts?: Array<Record<string, unknown>>;
+      resources?: Array<Record<string, unknown>>;
       tools?: Array<{
         actionKey?: string;
         name: string;
@@ -711,39 +818,5 @@ export class AdminPlatformController {
     const updated = resetAdminSubscriptionUsage(targetUid);
     if (!updated) throw new NotFoundException({ error: "user-not-found" });
     return { ok: true, subscription: updated };
-  }
-
-  @Get("plugin-recipes")
-  pluginRecipes() {
-    return { recipes: listAllPluginRecipesForAdmin() };
-  }
-
-  @Post("plugin-recipes")
-  createPluginRecipe(@Body() body: UpsertPluginRecipeInput) {
-    try {
-      const recipe = upsertAdminPluginRecipe(body);
-      return { ok: true, recipe };
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "recipe-save-failed";
-      throw new BadRequestException({ error: code });
-    }
-  }
-
-  @Put("plugin-recipes/:id")
-  updatePluginRecipe(@Param("id") id: string, @Body() body: UpsertPluginRecipeInput) {
-    try {
-      const recipe = upsertAdminPluginRecipe({ ...body, id });
-      return { ok: true, recipe };
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "recipe-save-failed";
-      throw new BadRequestException({ error: code });
-    }
-  }
-
-  @Delete("plugin-recipes/:id")
-  deletePluginRecipe(@Param("id") id: string) {
-    const res = deleteAdminPluginRecipe(id);
-    if (!res.deleted) throw new NotFoundException({ error: "recipe-not-found" });
-    return { ok: true, ...res };
   }
 }

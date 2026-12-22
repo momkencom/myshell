@@ -14,7 +14,8 @@ import {
   LogOut,
   Menu,
   Moon,
-  Plug,
+  Pause,
+  Play,
   RefreshCw,
   ScrollText,
   Server,
@@ -24,7 +25,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useAdmin } from "@/components/admin-providers";
+import { useAdmin, useAdminStream } from "@/components/admin-providers";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -38,8 +39,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/", labelEn: "Overview", labelAr: "نظرة عامة", icon: LayoutDashboard },
   { href: "/users", labelEn: "Users & Sessions", labelAr: "المستخدمون والجلسات", icon: Users },
   { href: "/devices", labelEn: "Devices Fleet", labelAr: "أسطول الأجهزة", icon: Server },
-  { href: "/marketplace", labelEn: "App Marketplace", labelAr: "متجر التطبيقات", icon: Globe },
-  { href: "/plugin-recipes", labelEn: "Plugin Recipes", labelAr: "وصفات الإضافات", icon: Plug },
+  { href: "/marketplace", labelEn: "Marketplace", labelAr: "السوق الموحّد", icon: Globe },
   { href: "/subscriptions", labelEn: "Plans & Quotas", labelAr: "الاشتراكات والحدود", icon: CreditCard },
   { href: "/logs", labelEn: "Logs & Audit", labelAr: "السجلات والتدقيق", icon: ScrollText },
   { href: "/security", labelEn: "Security & Approvals", labelAr: "الأمان والموافقات", icon: ShieldCheck },
@@ -286,6 +286,7 @@ function AdminAccessDenied({ email }: { email: string }) {
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const { ar, user, authLoading, logout, toggleLocale, triggerRefresh } = useAdmin();
+  const stream = useAdminStream();
   const { resolvedTheme, setTheme } = useTheme();
   const pathname = usePathname() || "/";
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -332,7 +333,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             )}
           >
             <Icon className={cn("h-4 w-4 shrink-0", active ? "text-primary" : "opacity-80")} />
-            <span className="truncate">{ar ? item.labelAr : item.labelEn}</span>
+            <span className="truncate flex-1">{ar ? item.labelAr : item.labelEn}</span>
+            {item.href === "/security" && stream.unreadAuditCount > 0 ? (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                {stream.unreadAuditCount > 99 ? "99+" : stream.unreadAuditCount}
+              </span>
+            ) : null}
           </Link>
         );
       })}
@@ -455,10 +461,112 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               <span className="truncate text-xs font-medium text-muted-foreground">
                 {ar ? "لوحة التحكم المركزية · MyShell" : "MyShell Control Plane"}
               </span>
+              {stream.status ? (
+                <span
+                  className={cn(
+                    "hidden md:inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] font-medium",
+                    stream.status.health === "operational"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : stream.status.health === "degraded"
+                        ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      stream.status.health === "operational"
+                        ? "bg-emerald-500"
+                        : stream.status.health === "degraded"
+                          ? "bg-amber-500"
+                          : "bg-rose-500",
+                    )}
+                  />
+                  <span>
+                    {stream.status.health === "operational"
+                      ? ar
+                        ? "تشغيل مستقر"
+                        : "Operational"
+                      : stream.status.health === "degraded"
+                        ? ar
+                          ? "تراجع جزئي"
+                          : "Degraded"
+                        : ar
+                          ? "حالة حرجة"
+                          : "Critical"}
+                  </span>
+                </span>
+              ) : null}
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (stream.connectionState === "reconnecting") {
+                  stream.reconnectNow();
+                } else {
+                  stream.setPaused(!stream.paused);
+                }
+              }}
+              title={
+                stream.connectionState === "reconnecting"
+                  ? ar
+                    ? "إعادة الاتصال الآن"
+                    : "Reconnect now"
+                  : stream.paused
+                    ? ar
+                      ? "استئناف البث المباشر"
+                      : "Resume live stream"
+                    : ar
+                      ? "إيقاف البث مؤقتاً"
+                      : "Pause live stream"
+              }
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap",
+                stream.connectionState === "connected"
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15"
+                  : stream.connectionState === "reconnecting" ||
+                      stream.connectionState === "connecting"
+                    ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
+                    : "border-border bg-card text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  stream.connectionState === "connected"
+                    ? "bg-emerald-500"
+                    : stream.connectionState === "reconnecting" ||
+                        stream.connectionState === "connecting"
+                      ? "bg-amber-500 animate-pulse"
+                      : "bg-muted-foreground",
+                )}
+              />
+              <span className="hidden sm:inline tabular-nums">
+                {stream.connectionState === "connected"
+                  ? ar
+                    ? "بث مباشر"
+                    : "Live SSE"
+                  : stream.connectionState === "reconnecting"
+                    ? ar
+                      ? `إعادة #${stream.attempt}${stream.nextRetryMs ? ` (${Math.ceil(stream.nextRetryMs / 1000)}ث)` : ""}`
+                      : `Retry #${stream.attempt}${stream.nextRetryMs ? ` (${Math.ceil(stream.nextRetryMs / 1000)}s)` : ""}`
+                    : stream.connectionState === "connecting"
+                      ? ar
+                        ? "جارٍ الاتصال..."
+                        : "Connecting..."
+                      : ar
+                        ? "متوقف"
+                        : "Paused"}
+              </span>
+              {stream.paused ? (
+                <Play className="h-3 w-3 opacity-80" />
+              ) : stream.connectionState === "connected" ? (
+                <Pause className="h-3 w-3 opacity-80" />
+              ) : null}
+            </button>
             <button
               type="button"
               onClick={triggerRefresh}

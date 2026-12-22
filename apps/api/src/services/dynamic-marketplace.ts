@@ -6,6 +6,11 @@ import type {
   AppAuthMethod,
   AppManifestRecord,
   AppProtocol,
+  MarketplaceInstallMode,
+  MarketplaceItemType,
+  MarketplaceLocalConfig,
+  MarketplacePromptDefinition,
+  MarketplaceResourceDefinition,
   OperationRisk,
 } from "@myshell/contracts";
 import {
@@ -81,6 +86,12 @@ export interface PrivateCustomAppRecord {
   baseUrl: string;
   iconUrl: string | null;
   protocols: AppProtocol[];
+  itemType: MarketplaceItemType;
+  installMode: MarketplaceInstallMode;
+  localConfig: MarketplaceLocalConfig | null;
+  instructionsMarkdown: string | null;
+  prompts: MarketplacePromptDefinition[];
+  resources: MarketplaceResourceDefinition[];
   createdAt: string;
   updatedAt: string;
   tools: Array<typeof marketplaceAppToolDefinitions.$inferSelect>;
@@ -359,6 +370,14 @@ function dbRowToManifest(
     oauthReady: isOfficialOAuth ? Boolean(creds) : false,
     authStrategy: mapAuthTypeToStrategy(row.authType, creds?.authStrategy),
     toolsCount: tools.length,
+    itemType: (row.itemType as MarketplaceItemType) || "mcp-server",
+    installMode: (row.installMode as MarketplaceInstallMode) || "remote-mcp",
+    localConfig: row.localConfigJson ?? null,
+    instructionsMarkdown: row.instructionsMarkdown ?? null,
+    prompts: Array.isArray(row.promptsJson) ? (row.promptsJson as MarketplacePromptDefinition[]) : [],
+    resources: Array.isArray(row.resourcesJson) ? (row.resourcesJson as MarketplaceResourceDefinition[]) : [],
+    promptsCount: Array.isArray(row.promptsJson) ? row.promptsJson.length : 0,
+    resourcesCount: Array.isArray(row.resourcesJson) ? row.resourcesJson.length : 0,
   };
 }
 
@@ -785,6 +804,12 @@ export function listPrivateCustomApps(ownerUid: string): PrivateCustomAppRecord[
       baseUrl: row.baseUrl,
       iconUrl: row.iconUrl,
       protocols: parseProtocols(row.protocolsJson),
+      itemType: (row.itemType as MarketplaceItemType) || "mcp-server",
+      installMode: (row.installMode as MarketplaceInstallMode) || "remote-mcp",
+      localConfig: row.localConfigJson ?? null,
+      instructionsMarkdown: row.instructionsMarkdown ?? null,
+      prompts: Array.isArray(row.promptsJson) ? (row.promptsJson as MarketplacePromptDefinition[]) : [],
+      resources: Array.isArray(row.resourcesJson) ? (row.resourcesJson as MarketplaceResourceDefinition[]) : [],
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       tools: toolsByApp.get(row.id) ?? [],
@@ -827,6 +852,13 @@ export function upsertPrivateCustomApp(input: {
   allowedRisks?: OperationRisk[];
   requireApprovalFor?: OperationRisk[];
   tools?: PrivateCustomAppToolInput[];
+  itemType?: MarketplaceItemType;
+  installMode?: MarketplaceInstallMode;
+  deviceId?: string;
+  localConfig?: MarketplaceLocalConfig | null;
+  instructionsMarkdown?: string | null;
+  prompts?: MarketplacePromptDefinition[];
+  resources?: MarketplaceResourceDefinition[];
 }): PrivateCustomAppRecord {
   const cleanSlug = normalizeSlug(input.slug);
   if (!cleanSlug) throw new Error("invalid-app-slug");
@@ -933,6 +965,12 @@ export function upsertPrivateCustomApp(input: {
         authHeaderName: cleanHeaderName,
         baseUrl: baseUrlNormalized,
         iconUrl: cleanIconUrl,
+        ...(input.itemType ? { itemType: input.itemType } : {}),
+        ...(input.installMode ? { installMode: input.installMode } : {}),
+        ...(input.localConfig !== undefined ? { localConfigJson: input.localConfig } : {}),
+        ...(input.instructionsMarkdown !== undefined ? { instructionsMarkdown: input.instructionsMarkdown } : {}),
+        ...(Array.isArray(input.prompts) ? { promptsJson: input.prompts } : {}),
+        ...(Array.isArray(input.resources) ? { resourcesJson: input.resources } : {}),
         updatedAt: now,
       })
       .where(eq(marketplaceAppCatalog.id, appId))
@@ -960,9 +998,9 @@ export function upsertPrivateCustomApp(input: {
         visibility: "private",
         slug: cleanSlug,
         name: cleanName,
-        publisher: "Private Custom App",
+        publisher: "Private Custom Item",
         category: input.category?.trim().slice(0, 64) || "custom",
-        description: input.description?.trim().slice(0, 500) || "Private custom integration",
+        description: input.description?.trim().slice(0, 500) || "Private custom marketplace item",
         docsUrl: cleanDocsUrl,
         protocolsJson: protocols,
         authMethodsJson: authMethods,
@@ -976,6 +1014,12 @@ export function upsertPrivateCustomApp(input: {
         isPublished: true,
         iconUrl: cleanIconUrl,
         plannedTriggersJson: null,
+        itemType: input.itemType ?? "mcp-server",
+        installMode: input.installMode ?? (transport === "device-tunnel" ? "local-device" : "remote-mcp"),
+        localConfigJson: input.localConfig ?? null,
+        instructionsMarkdown: input.instructionsMarkdown ?? null,
+        promptsJson: Array.isArray(input.prompts) ? input.prompts : null,
+        resourcesJson: Array.isArray(input.resources) ? input.resources : null,
         createdAt: now,
         updatedAt: now,
       })
@@ -1026,24 +1070,40 @@ export function upsertPrivateCustomApp(input: {
     }
   }
 
-  // Ensure owner installation + encrypted credential account are ready to run immediately
-  const existingInstall = db
-    .select()
-    .from(appInstallations)
-    .where(and(eq(appInstallations.userUid, input.ownerUid), eq(appInstallations.appId, cleanSlug)))
-    .limit(1)
-    .get();
-  if (!existingInstall) {
-    db.insert(appInstallations)
-      .values({
-        id: `inst-${randomUUID().slice(0, 10)}`,
-        userUid: input.ownerUid,
-        appId: cleanSlug,
-        enabled: true,
-        installedAt: now,
-        updatedAt: now,
-      })
-      .run();
+  // Ensure device-scoped installation when a target deviceId is supplied
+  if (input.deviceId?.trim()) {
+    const targetDeviceId = input.deviceId.trim();
+    const existingInstall = db
+      .select()
+      .from(appInstallations)
+      .where(
+        and(
+          eq(appInstallations.userUid, input.ownerUid),
+          eq(appInstallations.appId, cleanSlug),
+          eq(appInstallations.deviceId, targetDeviceId),
+        ),
+      )
+      .limit(1)
+      .get();
+    if (!existingInstall) {
+      db.insert(appInstallations)
+        .values({
+          id: `appinst-${randomUUID().slice(0, 12)}`,
+          userUid: input.ownerUid,
+          appId: cleanSlug,
+          deviceId: targetDeviceId,
+          installMode: input.installMode ?? (transport === "device-tunnel" ? "local-device" : "remote-mcp"),
+          enabled: true,
+          status: "installed",
+          exposeViaMcp: input.mcpEnabled ?? true,
+          defaultRisk: "write",
+          endpointUrl: baseUrlNormalized,
+          localConfigJson: input.localConfig ?? null,
+          installedAt: now,
+          updatedAt: now,
+        })
+        .run();
+    }
   }
 
   const existingAccount = db

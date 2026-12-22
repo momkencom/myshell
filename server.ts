@@ -15,7 +15,7 @@ import {
   sha256Hex,
   resolvePublicOrigin,
 } from "./apps/api/src/agent-bundle.js";
-import { mountNestApi, MyShellStore } from "./apps/api/src/server.js";
+import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
 import {
   consumeAppOAuthState,
   OAUTH_CALLBACK_PATH,
@@ -172,6 +172,8 @@ async function bootstrap() {
   apiApp.use(express.urlencoded({ extended: false }));
   const nestApp = await mountNestApi(apiApp);
   const store = nestApp.get(MyShellStore);
+  const hostDeviceService = nestApp.get(HostDeviceService);
+  process.on("exit", () => hostDeviceService.stopLocalClient());
 
   const mcpApp = express();
   mcpApp.use(express.json({ limit: "64kb" }));
@@ -483,6 +485,16 @@ async function bootstrap() {
     console.log(
       `MyShell platform (${dev ? "dev" : "prod"}) listening on http://${HOST}:${PORT}`,
     );
+    void hostDeviceService
+      .startAutoConnectIfEnrolled(PORT)
+      .then((res) => {
+        if (res.connected) {
+          console.log(`Host device agent auto-connected (${res.deviceId})`);
+        }
+      })
+      .catch((err) => {
+        console.warn("Host device auto-connect skipped:", err);
+      });
   });
 }
 

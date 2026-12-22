@@ -65,6 +65,12 @@ interface MarketplaceAppRecord {
   oauthReady?: boolean;
   requiresOAuthReady?: boolean;
   iconUrl?: string;
+  itemType?: "agent" | "mcp-server" | "skill" | "extension";
+  installMode?: "local-device" | "remote-mcp" | "agent-bundle" | "skill-bundle";
+  localConfigJson?: Record<string, unknown> | null;
+  instructionsMarkdown?: string | null;
+  promptsJson?: unknown[];
+  resourcesJson?: unknown[];
   createdAt: string;
   updatedAt: string;
   tools: MarketplaceToolRecord[];
@@ -100,6 +106,7 @@ export default function AdminMarketplacePage() {
 
   // Filters
   const [search, setSearch] = useState("");
+  const [itemTypeFilter, setItemTypeFilter] = useState<"all" | "agent" | "mcp-server" | "skill" | "extension">("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft">("all");
 
@@ -112,6 +119,12 @@ export default function AdminMarketplacePage() {
   const [category, setCategory] = useState("AI & Developer Tools");
   const [description, setDescription] = useState("");
   const [docsUrl, setDocsUrl] = useState("");
+  const [itemType, setItemType] = useState<"agent" | "mcp-server" | "skill" | "extension">("mcp-server");
+  const [installMode, setInstallMode] = useState<"local-device" | "remote-mcp" | "agent-bundle" | "skill-bundle">("remote-mcp");
+  const [localConfigText, setLocalConfigText] = useState("");
+  const [instructionsMarkdown, setInstructionsMarkdown] = useState("");
+  const [promptsJsonText, setPromptsJsonText] = useState("[]");
+  const [resourcesJsonText, setResourcesJsonText] = useState("[]");
   const [authType, setAuthType] = useState("bearer_token");
   const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
   const [authMethods, setAuthMethods] = useState<string[]>(["token"]);
@@ -156,6 +169,8 @@ export default function AdminMarketplacePage() {
   const filteredApps = useMemo(() => {
     const q = search.trim().toLowerCase();
     return apps.filter((app) => {
+      const appType = app.itemType ?? "mcp-server";
+      if (itemTypeFilter !== "all" && appType !== itemTypeFilter) return false;
       if (categoryFilter !== "all" && app.category !== categoryFilter) return false;
       if (statusFilter === "published" && !app.isPublished) return false;
       if (statusFilter === "draft" && app.isPublished) return false;
@@ -166,13 +181,15 @@ export default function AdminMarketplacePage() {
         app.category,
         app.publisher ?? "",
         app.baseUrl,
+        appType,
+        app.installMode ?? "remote-mcp",
         ...app.tools.map((t) => t.name),
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [apps, search, categoryFilter, statusFilter]);
+  }, [apps, search, itemTypeFilter, categoryFilter, statusFilter]);
 
   const totalToolsCount = useMemo(
     () => apps.reduce((sum, app) => sum + app.tools.length, 0),
@@ -218,6 +235,12 @@ export default function AdminMarketplacePage() {
     setRecommendedTransport("direct-http");
     setFeatured(true);
     setBaseUrl("https://api.example.com");
+    setItemType("mcp-server");
+    setInstallMode("remote-mcp");
+    setLocalConfigText("");
+    setInstructionsMarkdown("");
+    setPromptsJsonText("[]");
+    setResourcesJsonText("[]");
     setIsPublished(false);
     setIconUrl("");
     setShowOpenApiImport(false);
@@ -251,6 +274,12 @@ export default function AdminMarketplacePage() {
     setCategory(app.category);
     setDescription(app.description);
     setDocsUrl(app.docsUrl ?? "");
+    setItemType(app.itemType ?? "mcp-server");
+    setInstallMode(app.installMode ?? "remote-mcp");
+    setLocalConfigText(app.localConfigJson ? JSON.stringify(app.localConfigJson, null, 2) : "");
+    setInstructionsMarkdown(app.instructionsMarkdown ?? "");
+    setPromptsJsonText(JSON.stringify(Array.isArray(app.promptsJson) ? app.promptsJson : [], null, 2));
+    setResourcesJsonText(JSON.stringify(Array.isArray(app.resourcesJson) ? app.resourcesJson : [], null, 2));
     setAuthType(app.authType);
     setAuthHeaderName(app.authHeaderName || "X-API-Key");
     setAuthMethods(
@@ -358,6 +387,38 @@ export default function AdminMarketplacePage() {
       return;
     }
 
+    let parsedLocalConfig: Record<string, unknown> | null = null;
+    if (localConfigText.trim()) {
+      try {
+        parsedLocalConfig = JSON.parse(localConfigText) as Record<string, unknown>;
+      } catch {
+        toast.error(ar ? "صيغة JSON لإعداد الخادم المحلي غير صالحة" : "Invalid Local Config JSON");
+        return;
+      }
+    }
+    let parsedPrompts: unknown[] = [];
+    if (promptsJsonText.trim()) {
+      try {
+        const val = JSON.parse(promptsJsonText);
+        if (!Array.isArray(val)) throw new Error("not-array");
+        parsedPrompts = val;
+      } catch {
+        toast.error(ar ? "يجب أن تكون الأوامر مصفوفة JSON صالحة" : "Prompts must be a valid JSON array");
+        return;
+      }
+    }
+    let parsedResources: unknown[] = [];
+    if (resourcesJsonText.trim()) {
+      try {
+        const val = JSON.parse(resourcesJsonText);
+        if (!Array.isArray(val)) throw new Error("not-array");
+        parsedResources = val;
+      } catch {
+        toast.error(ar ? "يجب أن تكون الموارد مصفوفة JSON صالحة" : "Resources must be a valid JSON array");
+        return;
+      }
+    }
+
     setSaving(true);
     const serializedTools = serializeVisualTools(visualTools);
     const payload = {
@@ -367,6 +428,12 @@ export default function AdminMarketplacePage() {
       category: category.trim(),
       description: description.trim(),
       docsUrl: docsUrl.trim() || null,
+      itemType,
+      installMode,
+      localConfig: parsedLocalConfig,
+      instructionsMarkdown: instructionsMarkdown.trim() || null,
+      prompts: parsedPrompts,
+      resources: parsedResources,
       protocols,
       authMethods,
       featured,
@@ -798,6 +865,100 @@ export default function AdminMarketplacePage() {
               </div>
             </div>
 
+            {/* Unified Marketplace Type, Install Mode, Instructions, Prompts & Resources */}
+            <div className="space-y-4 border-t border-border/70 pt-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "نوع العنصر في السوق" : "Marketplace Item Type"}
+                  </label>
+                  <select
+                    value={itemType}
+                    onChange={(e) => setItemType(e.target.value as typeof itemType)}
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                  >
+                    <option value="mcp-server">{ar ? "خادم MCP" : "MCP Server"}</option>
+                    <option value="agent">{ar ? "وكيل ذكي" : "Agent"}</option>
+                    <option value="skill">{ar ? "مهارة" : "Skill"}</option>
+                    <option value="extension">{ar ? "إضافة" : "Extension"}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "وضع التثبيت" : "Install Mode"}
+                  </label>
+                  <select
+                    value={installMode}
+                    onChange={(e) => setInstallMode(e.target.value as typeof installMode)}
+                    className="mt-1 h-8.5 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                  >
+                    <option value="remote-mcp">{ar ? "خدمة MCP بعيدة" : "Remote MCP"}</option>
+                    <option value="local-device">{ar ? "محلي على الجهاز" : "Local Device"}</option>
+                    <option value="agent-bundle">{ar ? "حزمة وكيل" : "Agent Bundle"}</option>
+                    <option value="skill-bundle">{ar ? "حزمة مهارة" : "Skill Bundle"}</option>
+                  </select>
+                </div>
+              </div>
+
+              {installMode === "local-device" && (
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "إعداد الخادم المحلي (JSON)" : "Local Device Config (JSON)"}
+                  </label>
+                  <textarea
+                    rows={4}
+                    dir="ltr"
+                    value={localConfigText}
+                    onChange={(e) => setLocalConfigText(e.target.value)}
+                    placeholder='{"transport":"stdio-mcp","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/workspace"]}'
+                    className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-foreground">
+                  {ar ? "التعليمات (Markdown — تُعرض كمورد MCP)" : "Instructions Markdown (exposed as MCP resource)"}
+                </label>
+                <textarea
+                  rows={3}
+                  dir="ltr"
+                  value={instructionsMarkdown}
+                  onChange={(e) => setInstructionsMarkdown(e.target.value)}
+                  placeholder="# Agent / Skill instructions..."
+                  className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                />
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "قوالب الأوامر (Prompts JSON)" : "MCP Prompts (JSON Array)"}
+                  </label>
+                  <textarea
+                    rows={3}
+                    dir="ltr"
+                    value={promptsJsonText}
+                    onChange={(e) => setPromptsJsonText(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-foreground">
+                    {ar ? "الموارد (Resources JSON)" : "MCP Resources (JSON Array)"}
+                  </label>
+                  <textarea
+                    rows={3}
+                    dir="ltr"
+                    value={resourcesJsonText}
+                    onChange={(e) => setResourcesJsonText(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-input bg-background p-2 font-mono text-xs text-foreground"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* OpenAPI Import + Visual Tool Builder */}
             <div className="space-y-3 border-t border-border/70 pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1034,6 +1195,31 @@ export default function AdminMarketplacePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+            {(
+              [
+                { id: "all", en: "All", ar: "الكل" },
+                { id: "agent", en: "Agents", ar: "وكلاء" },
+                { id: "mcp-server", en: "MCP", ar: "MCP" },
+                { id: "skill", en: "Skills", ar: "مهارات" },
+                { id: "extension", en: "Extensions", ar: "إضافات" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setItemTypeFilter(tab.id)}
+                className={`rounded px-2.5 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  itemTypeFilter === tab.id
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {ar ? tab.ar : tab.en}
+              </button>
+            ))}
+          </div>
+
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
@@ -1122,9 +1308,11 @@ export default function AdminMarketplacePage() {
                         </p>
                       </td>
                       <td className="px-4 py-3">
-                        <p className="text-foreground">{app.category}</p>
+                        <p className="text-foreground">
+                          {app.itemType ?? "mcp-server"} · {app.installMode ?? "remote-mcp"}
+                        </p>
                         <p className="font-mono text-[11px] text-muted-foreground">
-                          {app.authType} · {app.recommendedTransport || "direct-http"}
+                          {app.category} · {app.authType}
                         </p>
                       </td>
                       <td className="px-4 py-3 tabular-nums text-foreground">

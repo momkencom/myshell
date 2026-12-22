@@ -36,6 +36,11 @@ import {
 import { isAppOAuthReady, listOAuthProviderStatuses } from "../services/app-oauth.js";
 import { ensureOfficialMarketplaceCatalogSeeded } from "../services/marketplace-seed.js";
 import { mapDbAuthTypeToMethods } from "../services/dynamic-marketplace.js";
+import {
+  computeDeviceResourceAlerts,
+  computeOperationalStatus,
+  type AdminStreamSnapshot,
+} from "./admin-stream.js";
 
 function resolveSqliteFileSizeBytes(): { dbPath: string; dbSizeBytes: number } {
   const candidates = [
@@ -1352,6 +1357,12 @@ export async function upsertAdminMarketplaceApp(input: {
   baseUrl: string;
   isPublished?: boolean;
   iconUrl?: string;
+  itemType?: string;
+  installMode?: string;
+  localConfig?: Record<string, unknown> | null;
+  instructionsMarkdown?: string | null;
+  prompts?: Array<Record<string, unknown>>;
+  resources?: Array<Record<string, unknown>>;
   tools?: Array<{
     actionKey?: string;
     name: string;
@@ -1501,6 +1512,12 @@ export async function upsertAdminMarketplaceApp(input: {
         baseUrl: baseUrlNormalized,
         isPublished,
         iconUrl: cleanIconUrl,
+        ...(input.itemType ? { itemType: input.itemType } : {}),
+        ...(input.installMode ? { installMode: input.installMode } : {}),
+        ...(input.localConfig !== undefined ? { localConfigJson: input.localConfig as never } : {}),
+        ...(input.instructionsMarkdown !== undefined ? { instructionsMarkdown: input.instructionsMarkdown } : {}),
+        ...(Array.isArray(input.prompts) ? { promptsJson: input.prompts as never } : {}),
+        ...(Array.isArray(input.resources) ? { resourcesJson: input.resources as never } : {}),
         updatedAt: now,
       })
       .where(eq(marketplaceAppCatalog.id, appId));
@@ -1527,6 +1544,12 @@ export async function upsertAdminMarketplaceApp(input: {
       baseUrl: baseUrlNormalized,
       isPublished,
       iconUrl: cleanIconUrl,
+      itemType: input.itemType ?? "mcp-server",
+      installMode: input.installMode ?? "remote-mcp",
+      localConfigJson: (input.localConfig ?? null) as never,
+      instructionsMarkdown: input.instructionsMarkdown ?? null,
+      promptsJson: (Array.isArray(input.prompts) ? input.prompts : null) as never,
+      resourcesJson: (Array.isArray(input.resources) ? input.resources : null) as never,
       createdAt: now,
       updatedAt: now,
     });
@@ -1611,5 +1634,74 @@ export async function deleteAdminMarketplaceApp(input: {
   return true;
 }
 
+export async function listAdminStreamSnapshot(
+  liveDeviceIds: Set<string>,
+): Promise<AdminStreamSnapshot> {
+  const nowIso = new Date().toISOString();
+  const [overview, deviceList, jobRows, auditData] = await Promise.all([
+    getAdminPlatformOverview(liveDeviceIds),
+    listAllAdminDevices(liveDeviceIds),
+    db.select().from(jobs).orderBy(desc(jobs.updatedAt)).limit(40),
+    listAllAdminPlatformAudit(25),
+  ]);
 
+  const alerts = computeDeviceResourceAlerts(
+    deviceList.map((d) => ({
+      id: d.id,
+      name: d.name,
+      ownerEmail: d.ownerEmail,
+      status: d.status,
+      lastHeartbeatAt: d.lastHeartbeatAt,
+      liveTunnelConnected: d.liveTunnelConnected,
+      metrics: d.metrics
+        ? {
+            ...(typeof (d.metrics as { cpuPercent?: unknown }).cpuPercent === "number"
+              ? { cpuPercent: (d.metrics as { cpuPercent: number }).cpuPercent }
+              : {}),
+            ...(typeof (d.metrics as { memoryPercent?: unknown }).memoryPercent === "number"
+              ? { memoryPercent: (d.metrics as { memoryPercent: number }).memoryPercent }
+              : {}),
+            ...(typeof (d.metrics as { diskPercent?: unknown }).diskPercent === "number"
+              ? { diskPercent: (d.metrics as { diskPercent: number }).diskPercent }
+              : {}),
+          }
+        : null,
+    })),
+  );
 
+  const status = computeOperationalStatus({
+    devices: {
+      total: overview.devices.total,
+      online: overview.devices.online,
+      offline: overview.devices.offline,
+      liveTunnels: overview.devices.liveTunnels,
+    },
+    pendingApprovals: overview.security.pendingApprovals,
+    runningJobs: overview.jobs.running,
+    queuedJobs: overview.jobs.queued,
+    alerts,
+    uptimeSeconds: overview.system.uptimeSeconds,
+    dbSizeBytes: overview.system.dbSizeBytes,
+    vaultKeyConfigured: overview.system.vaultKeyConfigured,
+    checkedAt: nowIso,
+  });
+
+  return {
+    jobs: jobRows.map((j) => ({
+      id: j.id,
+      deviceId: j.deviceId,
+      deviceName: j.deviceName,
+      toolName: j.toolName,
+      risk: j.risk,
+      status: j.status,
+      actor: j.actor,
+      summary: j.summary,
+      createdAt: j.createdAt,
+      updatedAt: j.updatedAt,
+    })),
+    alerts,
+    status,
+    auditEvents: auditData.auditEvents,
+    timestamp: nowIso,
+  };
+}

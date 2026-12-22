@@ -12,7 +12,7 @@ function basePayload(overrides: Partial<DevicePluginRuntimePayload> = {}): Devic
   return {
     pluginId: "plg_test",
     slug: "hexstrike-ai",
-    sourceType: "recipe",
+    sourceType: "catalog",
     transport: "local-http",
     httpHost: "127.0.0.1",
     httpPort: 8888,

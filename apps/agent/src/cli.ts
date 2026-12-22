@@ -163,7 +163,10 @@ Options:
   -c, --code <CODE>      Pairing code generated from the MyShell dashboard (e.g. MSH-6667-MJ3QZ8Z2BQ)
   -s, --server <URL>     MyShell platform server URL (defaults to MYSHELL_SERVER or http://127.0.0.1:3000)
   -n, --name <NAME>      Custom friendly display name for this device (defaults to system hostname)
-  --install-service      Install and start the connector as a persistent OS background service
+  --install-service      Install and start the connector as a persistent OS background service (user scope)
+  --install-system-service Install as a boot-level system service (systemd system / LaunchDaemon / Windows ONSTART)
+  --service-scope <SCOPE>  Service scope: "user" (default) or "system"
+  --service-user <USER>    OS user to run the Linux systemd system service as (optional)
   --uninstall-service    Stop and remove the installed OS background service
   --service-status       Show background service status (systemd / launchd / Windows Task)
   --start-service        Start the installed background service
@@ -271,36 +274,46 @@ async function main(): Promise<void> {
     return;
   }
 
+  const rawServiceScope = getArg("--service-scope", "--service-scope")?.toLowerCase();
+  const installSystemFlag = hasFlag("--install-system-service", "--install-system-service");
+  const explicitServiceScope =
+    installSystemFlag || rawServiceScope === "system"
+      ? ("system" as const)
+      : rawServiceScope === "user"
+        ? ("user" as const)
+        : undefined;
+  const serviceUserArg = getArg("--service-user", "--service-user");
+
   if (hasFlag("--service-status", "--service-status")) {
-    const svc = await getAgentServiceStatus();
+    const svc = await getAgentServiceStatus(undefined, explicitServiceScope);
     console.log(`[myshell-agent] Service (${svc.manager}): ${svc.status}`);
     console.log(`[myshell-agent] ${svc.message}`);
     return;
   }
 
   if (hasFlag("--uninstall-service", "--uninstall-service")) {
-    const svc = await uninstallAgentService();
+    const svc = await uninstallAgentService(undefined, explicitServiceScope);
     console.log(`[myshell-agent] ${svc.message}`);
     if (!svc.ok) process.exit(1);
     return;
   }
 
   if (hasFlag("--start-service", "--start-service")) {
-    const svc = await controlAgentService("start");
+    const svc = await controlAgentService("start", undefined, explicitServiceScope);
     console.log(`[myshell-agent] ${svc.message}`);
     if (!svc.ok) process.exit(1);
     return;
   }
 
   if (hasFlag("--stop-service", "--stop-service")) {
-    const svc = await controlAgentService("stop");
+    const svc = await controlAgentService("stop", undefined, explicitServiceScope);
     console.log(`[myshell-agent] ${svc.message}`);
     if (!svc.ok) process.exit(1);
     return;
   }
 
   if (hasFlag("--restart-service", "--restart-service")) {
-    const svc = await controlAgentService("restart");
+    const svc = await controlAgentService("restart", undefined, explicitServiceScope);
     console.log(`[myshell-agent] ${svc.message}`);
     if (!svc.ok) process.exit(1);
     return;
@@ -369,12 +382,14 @@ async function main(): Promise<void> {
 
   await ensureLocalPolicyFile(configDir);
 
-  if (hasFlag("--install-service", "--install-service")) {
+  if (hasFlag("--install-service", "--install-service") || installSystemFlag) {
     const scriptPath = process.argv[1] ? path.resolve(process.argv[1]) : path.join(configDir, "agent.mjs");
     const svc = await installAgentService({
       nodePath: process.execPath,
       agentScriptPath: scriptPath,
       configDir,
+      scope: explicitServiceScope ?? "user",
+      ...(serviceUserArg ? { serviceUser: serviceUserArg } : {}),
     });
     console.log(`[myshell-agent] ${svc.message}`);
     if (!svc.ok) process.exit(1);

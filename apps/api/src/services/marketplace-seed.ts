@@ -9,8 +9,9 @@ import {
 } from "@myshell/database";
 import { APP_MARKETPLACE } from "./apps-marketplace.catalog.js";
 import { APP_ACTIONS } from "./app-actions.js";
+import { UNIFIED_MARKETPLACE_SEED_ITEMS, type UnifiedCatalogSeedItem } from "./unified-marketplace-seed.js";
 
-const OFFICIAL_SEED_KEY = "official_marketplace_v2_100plus";
+const OFFICIAL_SEED_KEY = "official_marketplace_v3_unified";
 
 function synthesizeDefaultMcpActions(manifest: AppManifestRecord): AppActionDefinition[] {
   const slug = manifest.id;
@@ -151,6 +152,8 @@ function seedSingleManifestAndTools(
         logoUrl: manifest.logoUrl ?? null,
         sourceRepo: manifest.sourceRepo ?? null,
         plannedTriggersJson: manifest.plannedTriggers ?? null,
+        itemType: "mcp-server",
+        installMode: "remote-mcp",
         createdAt: now,
         updatedAt: now,
       })
@@ -227,8 +230,66 @@ function seedSingleManifestAndTools(
   return { insertedApp, insertedTools };
 }
 
+function seedUnifiedCatalogItem(item: UnifiedCatalogSeedItem, now: string): boolean {
+  const existing = db
+    .select({ id: marketplaceAppCatalog.id })
+    .from(marketplaceAppCatalog)
+    .where(and(eq(marketplaceAppCatalog.slug, item.slug), isNull(marketplaceAppCatalog.ownerUid)))
+    .limit(1)
+    .get();
+  if (existing) {
+    db.update(marketplaceAppCatalog)
+      .set({
+        itemType: item.itemType,
+        installMode: item.installMode,
+        localConfigJson: item.localConfig ?? null,
+        instructionsMarkdown: item.instructionsMarkdown ?? null,
+        promptsJson: item.prompts ?? null,
+        resourcesJson: item.resources ?? null,
+        updatedAt: now,
+      })
+      .where(eq(marketplaceAppCatalog.id, existing.id))
+      .run();
+    return false;
+  }
+
+  db.insert(marketplaceAppCatalog)
+    .values({
+      id: `official-${item.slug}`,
+      ownerUid: null,
+      visibility: "global",
+      slug: item.slug,
+      name: item.name,
+      publisher: item.publisher,
+      category: item.category,
+      description: item.description,
+      docsUrl: item.docsUrl ?? null,
+      protocolsJson: item.protocols,
+      authMethodsJson: item.authType === "none" ? ["none"] : ["bearer-token"],
+      capabilitiesJson: item.capabilities,
+      featured: item.featured,
+      recommendedTransport: item.recommendedTransport,
+      authType: item.authType,
+      authHeaderName: null,
+      authConfigJson: null,
+      baseUrl: item.baseUrl,
+      isPublished: true,
+      iconUrl: item.icon,
+      itemType: item.itemType,
+      installMode: item.installMode,
+      localConfigJson: item.localConfig ?? null,
+      instructionsMarkdown: item.instructionsMarkdown ?? null,
+      promptsJson: item.prompts ?? null,
+      resourcesJson: item.resources ?? null,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+  return true;
+}
+
 /**
- * Idempotently seeds all official marketplace apps and their actions into SQLite.
+ * Idempotently seeds all official marketplace items (MCP Servers, Agents, Skills, Extensions) into SQLite.
  * Runs once automatically unless forceMissing=true is triggered explicitly by an Admin sync action.
  */
 export function ensureOfficialMarketplaceCatalogSeeded(forceMissing = false): {
@@ -250,6 +311,11 @@ export function ensureOfficialMarketplaceCatalogSeeded(forceMissing = false): {
       const res = seedSingleManifestAndTools(manifest, actions, now);
       if (res.insertedApp) appsAdded += 1;
       toolsAdded += res.insertedTools;
+    }
+    for (const unifiedItem of UNIFIED_MARKETPLACE_SEED_ITEMS) {
+      if (seedUnifiedCatalogItem(unifiedItem, now)) {
+        appsAdded += 1;
+      }
     }
     writeOfficialSeedMarker(now);
   });

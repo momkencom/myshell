@@ -17,12 +17,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={(theme ?? "system") as NonNullable<ToasterProps["theme"]>}
       className="toaster group"
+      richColors
       icons={{
-        success: <CircleCheckIcon className="size-4" />,
+        success: <CircleCheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />,
         info: <InfoIcon className="size-4" />,
         warning: <TriangleAlertIcon className="size-4" />,
         error: <OctagonXIcon className="size-4" />,
-        loading: <Loader2Icon className="size-4 animate-spin" />,
+        loading: <Loader2Icon className="size-4 animate-spin text-primary" />,
       }}
       style={
         {

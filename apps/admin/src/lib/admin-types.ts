@@ -405,6 +405,72 @@ export interface AdminSubscriptionsResponse {
   tiers: SubscriptionTierPreset[];
 }
 
+export interface AdminStreamJobRecord {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  toolName: string;
+  risk: string;
+  status: string;
+  actor: string;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminDeviceResourceAlert {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  ownerEmail: string;
+  kind: "cpu" | "memory" | "disk" | "offline" | "tunnel";
+  severity: "warning" | "critical";
+  value: number | null;
+  threshold: number | null;
+  message: string;
+  detectedAt: string;
+}
+
+export interface AdminOperationalStatus {
+  health: "operational" | "degraded" | "critical";
+  liveTunnels: number;
+  onlineDevices: number;
+  offlineDevices: number;
+  totalDevices: number;
+  pendingApprovals: number;
+  runningJobs: number;
+  queuedJobs: number;
+  criticalAlerts: number;
+  warningAlerts: number;
+  uptimeSeconds: number;
+  dbSizeBytes: number;
+  vaultKeyConfigured: boolean;
+  checkedAt: string;
+}
+
+export interface AdminStreamAuditEvent {
+  id: string;
+  ownerEmail: string;
+  timestamp: string;
+  deviceId: string;
+  deviceName: string;
+  toolGroup: string;
+  action: string;
+  risk: string;
+  decision: string;
+  reason: string;
+  actor: string;
+  lifecycleState: string;
+}
+
+export interface AdminStreamSnapshot {
+  jobs: AdminStreamJobRecord[];
+  alerts: AdminDeviceResourceAlert[];
+  status: AdminOperationalStatus;
+  auditEvents: AdminStreamAuditEvent[];
+  timestamp: string;
+}
+
 export async function adminFetch<T>(
   input: string,
   init?: RequestInit,

@@ -60,16 +60,46 @@ export interface McpGatewayBackend {
     isError?: boolean;
     redactedCount: number;
   }>;
-  listDevicePluginToolsForMcp?(userUid: string): Array<{
-    namespacedName: string;
-    pluginName: string;
-    deviceId: string;
-    toolName: string;
-    description: string;
-    inputSchema?: Record<string, unknown>;
-    risk: OperationRisk;
-  }>;
-  invokeDevicePluginToolForMcp?(
+  listMarketplaceCapabilitiesForMcp?(userUid: string): {
+    tools: Array<{
+      namespacedName: string;
+      installationId: string;
+      itemName: string;
+      itemType: string;
+      deviceId: string;
+      deviceName: string;
+      toolName: string;
+      description: string;
+      inputSchema?: Record<string, unknown>;
+      risk: OperationRisk;
+    }>;
+    prompts: Array<{
+      name: string;
+      title?: string;
+      description: string;
+      itemName: string;
+      itemType: string;
+      deviceId: string;
+      deviceName: string;
+      installationId: string;
+      arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+      template: string;
+      overrides?: Record<string, string>;
+    }>;
+    resources: Array<{
+      uri: string;
+      name: string;
+      description: string;
+      mimeType: string;
+      content: string;
+      itemName: string;
+      itemType: string;
+      deviceId: string;
+      deviceName: string;
+      installationId: string;
+    }>;
+  };
+  invokeMarketplaceToolForMcp?(
     userUid: string,
     namespacedName: string,
     args: Record<string, unknown>,
@@ -77,8 +107,6 @@ export interface McpGatewayBackend {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    approvalRequired?: boolean;
-    approvalRequestId?: string;
     output?: string;
     redactedCount: number;
   }>;
@@ -562,11 +590,150 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           id,
           result: {
             protocolVersion: "2025-03-26",
-            capabilities: { tools: { listChanged: false } },
+            capabilities: {
+              tools: { listChanged: false },
+              prompts: { listChanged: false },
+              resources: { listChanged: false },
+            },
             serverInfo: {
               name: gateway ? `myshell-gateway:${gateway.slug}` : "myshell-mcp",
-              version: "0.3.0",
+              version: "0.4.0",
             },
+          },
+        });
+        return;
+      }
+
+      if (body.method === "prompts/list") {
+        const caps = backend.listMarketplaceCapabilitiesForMcp
+          ? backend.listMarketplaceCapabilitiesForMcp(userUid)
+          : { tools: [], prompts: [], resources: [] };
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            prompts: caps.prompts.map((p) => ({
+              name: p.name,
+              ...(p.title ? { title: p.title } : {}),
+              description: p.description,
+              ...(Array.isArray(p.arguments) ? { arguments: p.arguments } : {}),
+            })),
+          },
+        });
+        return;
+      }
+
+      if (body.method === "prompts/get") {
+        const promptName = typeof body.params?.name === "string" ? body.params.name.trim() : "";
+        if (!promptName) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: "Prompt name is required" },
+          });
+          return;
+        }
+        const caps = backend.listMarketplaceCapabilitiesForMcp
+          ? backend.listMarketplaceCapabilitiesForMcp(userUid)
+          : { tools: [], prompts: [], resources: [] };
+        const match = caps.prompts.find((p) => p.name === promptName);
+        if (!match) {
+          res.status(404).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Prompt not found: ${promptName}` },
+          });
+          return;
+        }
+        const rawArgs = isPlainRecord(body.params?.arguments) ? body.params.arguments : {};
+        const missing = (match.arguments ?? [])
+          .filter((a) => a.required && (rawArgs[a.name] === undefined || rawArgs[a.name] === null || rawArgs[a.name] === ""))
+          .map((a) => a.name);
+        if (missing.length > 0) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Missing required prompt argument(s): ${missing.join(", ")}` },
+          });
+          return;
+        }
+        const rendered = match.template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
+          if (rawArgs[key] !== undefined && rawArgs[key] !== null) {
+            return typeof rawArgs[key] === "string" ? rawArgs[key] : JSON.stringify(rawArgs[key]);
+          }
+          if (match.overrides?.[key] !== undefined) return match.overrides[key];
+          return `{{${key}}}`;
+        });
+        const redacted = redactSensitiveOutput(rendered);
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            description: match.description,
+            messages: [
+              {
+                role: "user",
+                content: { type: "text", text: redacted.text },
+              },
+            ],
+          },
+        });
+        return;
+      }
+
+      if (body.method === "resources/list") {
+        const caps = backend.listMarketplaceCapabilitiesForMcp
+          ? backend.listMarketplaceCapabilitiesForMcp(userUid)
+          : { tools: [], prompts: [], resources: [] };
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resources: caps.resources.map((r) => ({
+              uri: r.uri,
+              name: r.name,
+              description: r.description,
+              mimeType: r.mimeType,
+            })),
+          },
+        });
+        return;
+      }
+
+      if (body.method === "resources/read") {
+        const uri = typeof body.params?.uri === "string" ? body.params.uri.trim() : "";
+        if (!uri) {
+          res.status(400).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: "Resource uri is required" },
+          });
+          return;
+        }
+        const caps = backend.listMarketplaceCapabilitiesForMcp
+          ? backend.listMarketplaceCapabilitiesForMcp(userUid)
+          : { tools: [], prompts: [], resources: [] };
+        const match = caps.resources.find((r) => r.uri === uri);
+        if (!match) {
+          res.status(404).json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32002, message: `Resource not found: ${uri}` },
+          });
+          return;
+        }
+        const redacted = redactSensitiveOutput(match.content);
+        res.status(200).json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: match.uri,
+                mimeType: match.mimeType,
+                text: redacted.text,
+              },
+            ],
           },
         });
         return;
@@ -736,20 +903,20 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           }
         }
 
-        const devicePluginTools = backend.listDevicePluginToolsForMcp
+        const marketplaceTools = backend.listMarketplaceCapabilitiesForMcp
           ? backend
-              .listDevicePluginToolsForMcp(userUid)
-              .filter((item) => item.risk === "read" || hasScope(verifiedToken, ["services:invoke"]))
+              .listMarketplaceCapabilitiesForMcp(userUid)
+              .tools.filter((item) => item.risk === "read" || hasScope(verifiedToken, ["services:invoke"]))
               .map((item) => ({
                 name: item.namespacedName,
-                description: `[Plugin · ${item.pluginName}] ${item.description || item.toolName}`,
+                description: `[${item.itemType} · ${item.itemName} · ${item.deviceName}] ${item.description || item.toolName}`,
                 inputSchema: item.inputSchema ?? { type: "object", properties: {} },
               }))
           : [];
 
         // Approval is a server-side decision. Never expose a client-controlled
         // approvalGranted flag in the public MCP tool schemas.
-        const allTools = [...baseTools, ...dynamicTools, ...federatedTools, ...devicePluginTools].map((tool) => {
+        const allTools = [...baseTools, ...dynamicTools, ...federatedTools, ...marketplaceTools].map((tool) => {
           const schema = tool.inputSchema as
             | { properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown }
             | undefined;
@@ -835,7 +1002,13 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
         const upstreamDefinition = upstreamBinding?.discoveredTools.find(
           (tool) => tool.name === upstreamToolName,
         );
-        if (!builtInDefinition && !upstreamDefinition && !isToolkitTool(toolName) && !toolName.startsWith("app_")) {
+        if (
+          !builtInDefinition &&
+          !upstreamDefinition &&
+          !isToolkitTool(toolName) &&
+          !toolName.startsWith("app_") &&
+          !toolName.startsWith("mkt_")
+        ) {
           res.status(404).json({
             jsonrpc: "2.0",
             id,
@@ -912,12 +1085,13 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
           quotaWarningSuffix = `\n\n[Quota Warning] ${quotaConsumed.usage.currentCalls}/${quotaConsumed.usage.monthlyQuota} calls used (${quotaConsumed.usage.percentUsed}%) on ${quotaConsumed.usage.tier} plan.`;
         }
 
-        // 0. Route device-local plugin tools (plugin_<device>_<plugin>__<tool>) on both /mcp and /mcp/:slug
-        if (toolName.startsWith("plugin_") && backend.invokeDevicePluginToolForMcp) {
-          const pluginToolMeta = backend.listDevicePluginToolsForMcp
-            ? backend.listDevicePluginToolsForMcp(userUid).find((item) => item.namespacedName === toolName)
-            : undefined;
-          if (!pluginToolMeta) {
+        // 0. Route device-scoped Marketplace tools (mkt_<dev>_<item>__<tool>) on both /mcp and /mcp/:slug
+        if (toolName.startsWith("mkt_") && backend.invokeMarketplaceToolForMcp) {
+          const caps = backend.listMarketplaceCapabilitiesForMcp
+            ? backend.listMarketplaceCapabilitiesForMcp(userUid)
+            : { tools: [], prompts: [], resources: [] };
+          const toolMeta = caps.tools.find((item) => item.namespacedName === toolName);
+          if (!toolMeta) {
             if (gateway && backend.appendMcpGatewayLog) {
               await backend.appendMcpGatewayLog(userUid, {
                 gatewayId: gateway.id,
@@ -929,215 +1103,58 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
                 clientAgent,
                 rpcMethod: "tools/call",
                 upstreamType: "device-group",
-                upstreamId: "device-plugin",
-                upstreamName: "Device Plugin",
+                upstreamId: "marketplace",
+                upstreamName: "Unified Marketplace",
                 toolName,
                 originalToolName: toolName,
                 risk: "read",
                 decision: "denied",
-                policyReason: "plugin-tool-not-found",
+                policyReason: "marketplace-tool-not-found",
                 status: "error",
                 httpStatus: 404,
                 latencyMs: Date.now() - callStartedAt,
                 redactedCount: 0,
                 argsPreview,
-                resultPreview: `Plugin tool not found or disabled: ${toolName}`,
+                resultPreview: `Marketplace tool not found or disabled: ${toolName}`,
               });
             }
             res.status(200).json({
               jsonrpc: "2.0",
               id,
               result: {
-                content: [{ type: "text", text: `Plugin tool not found or disabled: ${toolName}` }],
+                content: [{ type: "text", text: `Marketplace tool not found or disabled: ${toolName}` }],
                 isError: true,
               },
             });
             return;
           }
           const requiredScopes =
-            pluginToolMeta.risk === "read" ? ["services:read", "services:invoke"] : ["services:invoke"];
+            toolMeta.risk === "read" ? ["services:read", "services:invoke"] : ["services:invoke"];
           if (!hasScope(verifiedToken, requiredScopes)) {
-            if (gateway && backend.appendMcpGatewayLog) {
-              await backend.appendMcpGatewayLog(userUid, {
-                gatewayId: gateway.id,
-                gatewaySlug: gateway.slug,
-                gatewayName: gateway.name,
-                tokenId: verifiedToken.id,
-                tokenName: verifiedToken.name,
-                tokenPrefix: verifiedToken.prefix,
-                clientAgent,
-                rpcMethod: "tools/call",
-                upstreamType: "device-group",
-                upstreamId: pluginToolMeta.deviceId,
-                upstreamName: pluginToolMeta.pluginName,
-                toolName,
-                originalToolName: pluginToolMeta.toolName,
-                risk: pluginToolMeta.risk,
-                decision: "denied",
-                policyReason: "insufficient-scope",
-                status: "denied",
-                httpStatus: 403,
-                latencyMs: Date.now() - callStartedAt,
-                redactedCount: 0,
-                argsPreview,
-                resultPreview: "Insufficient token scope",
-              });
-            }
             res.status(403).json({
               jsonrpc: "2.0",
               id,
               error: {
                 code: -32003,
-                message: `Insufficient scope: ${requiredScopes.join(" or ")} required for plugin tool.`,
+                message: `Insufficient scope: ${requiredScopes.join(" or ")} required for marketplace tool.`,
               },
             });
             return;
           }
-
-          if (gateway) {
-            const policyRes = evaluateGatewayToolPolicy({
-              gateway: {
-                enabled: gateway.enabled,
-                defaultDecision: gateway.defaultDecision,
-                maxRisk: gateway.maxRisk,
-                requireApprovalFor: gateway.requireApprovalFor,
-                rateLimitPerMin: gateway.rateLimitPerMin,
-                allowedTokenIds: gateway.allowedTokenIds,
-              },
-              server: {
-                enabled: true,
-                aiEnabled: true,
-                allowedTools: [],
-                blockedTools: [],
-                requireApprovalTools: [],
-                maxRisk: gateway.maxRisk,
-              },
-              toolName: pluginToolMeta.toolName,
-              explicitRisk: pluginToolMeta.risk,
-              tokenId: verifiedToken.id,
-              recentCallsInWindow: recentCalls,
-              approvalGranted: false,
-            });
-            if (policyRes.decision === "denied") {
-              const denialText = `Gateway Policy Denied (${policyRes.reason}) on ${pluginToolMeta.pluginName}/${pluginToolMeta.toolName}`;
-              if (backend.appendMcpGatewayLog) {
-                await backend.appendMcpGatewayLog(userUid, {
-                  gatewayId: gateway.id,
-                  gatewaySlug: gateway.slug,
-                  gatewayName: gateway.name,
-                  tokenId: verifiedToken.id,
-                  tokenName: verifiedToken.name,
-                  tokenPrefix: verifiedToken.prefix,
-                  clientAgent,
-                  rpcMethod: "tools/call",
-                  upstreamType: "device-group",
-                  upstreamId: pluginToolMeta.deviceId,
-                  upstreamName: pluginToolMeta.pluginName,
-                  toolName,
-                  originalToolName: pluginToolMeta.toolName,
-                  risk: policyRes.effectiveRisk,
-                  decision: "denied",
-                  policyReason: policyRes.reason,
-                  status: "denied",
-                  httpStatus: 403,
-                  latencyMs: Date.now() - callStartedAt,
-                  redactedCount: 0,
-                  argsPreview,
-                  resultPreview: denialText,
-                });
-              }
-              res.status(200).json({
-                jsonrpc: "2.0",
-                id,
-                result: {
-                  content: [{ type: "text", text: denialText }],
-                  isError: true,
-                  meta: {
-                    gatewayId: gateway.id,
-                    gatewaySlug: gateway.slug,
-                    upstreamId: pluginToolMeta.deviceId,
-                    decision: "denied",
-                    reason: policyRes.reason,
-                  },
-                },
-              });
-              return;
-            }
-            if (policyRes.decision === "approval-required") {
-              const approval = backend.queueGatewayApprovalRequest
-                ? await backend.queueGatewayApprovalRequest(userUid, {
-                    deviceId: pluginToolMeta.deviceId,
-                    deviceName: `${gateway.name} · ${pluginToolMeta.pluginName}`,
-                    toolName,
-                    risk: policyRes.effectiveRisk,
-                    requestedBy: verifiedToken.name,
-                    reason: `Gateway approval gate (${policyRes.reason})`,
-                    argsSummary: argsPreview,
-                  })
-                : undefined;
-              const waitText = `Gateway Approval Required (${policyRes.reason}) before invoking ${pluginToolMeta.toolName}.${approval ? ` Approve request ${approval.id} in MyShell Approvals.` : ""}`;
-              if (backend.appendMcpGatewayLog) {
-                await backend.appendMcpGatewayLog(userUid, {
-                  gatewayId: gateway.id,
-                  gatewaySlug: gateway.slug,
-                  gatewayName: gateway.name,
-                  tokenId: verifiedToken.id,
-                  tokenName: verifiedToken.name,
-                  tokenPrefix: verifiedToken.prefix,
-                  clientAgent,
-                  rpcMethod: "tools/call",
-                  upstreamType: "device-group",
-                  upstreamId: pluginToolMeta.deviceId,
-                  upstreamName: pluginToolMeta.pluginName,
-                  toolName,
-                  originalToolName: pluginToolMeta.toolName,
-                  risk: policyRes.effectiveRisk,
-                  decision: "approval-required",
-                  policyReason: policyRes.reason,
-                  status: "approval-required",
-                  httpStatus: 202,
-                  latencyMs: Date.now() - callStartedAt,
-                  redactedCount: 0,
-                  argsPreview,
-                  resultPreview: waitText,
-                });
-              }
-              res.status(200).json({
-                jsonrpc: "2.0",
-                id,
-                result: {
-                  content: [{ type: "text", text: waitText }],
-                  isError: true,
-                  meta: {
-                    gatewayId: gateway.id,
-                    gatewaySlug: gateway.slug,
-                    upstreamId: pluginToolMeta.deviceId,
-                    decision: "approval-required",
-                    reason: policyRes.reason,
-                    ...(approval ? { approvalId: approval.id } : {}),
-                  },
-                },
-              });
-              return;
-            }
-          }
-
           const safeArgs: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(args)) {
             if (k !== "approvalGranted") safeArgs[k] = v;
           }
-          const pluginRes = await backend.invokeDevicePluginToolForMcp(
+          const mktRes = await backend.invokeMarketplaceToolForMcp(
             userUid,
             toolName,
             safeArgs,
             verifiedToken.name,
           );
-          const failed = !pluginRes.allowed;
-          const text = pluginRes.allowed
-            ? (pluginRes.output ?? "OK")
-            : pluginRes.approvalRequired
-              ? `Approval required (${pluginRes.approvalRequestId ?? "pending"}). Approve in MyShell Console to execute.`
-              : `Plugin Error (${pluginRes.reason})`;
+          const failed = !mktRes.allowed;
+          const text = mktRes.allowed
+            ? (mktRes.output ?? "OK")
+            : `Marketplace Tool Error (${mktRes.reason})`;
           const redacted = redactSensitiveOutput(text);
           if (gateway && backend.appendMcpGatewayLog) {
             await backend.appendMcpGatewayLog(userUid, {
@@ -1150,17 +1167,17 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               clientAgent,
               rpcMethod: "tools/call",
               upstreamType: "device-group",
-              upstreamId: pluginToolMeta.deviceId,
-              upstreamName: pluginToolMeta.pluginName,
+              upstreamId: toolMeta.deviceId,
+              upstreamName: toolMeta.itemName,
               toolName,
-              originalToolName: pluginToolMeta.toolName,
-              risk: pluginToolMeta.risk,
-              decision: pluginRes.allowed ? "permitted" : pluginRes.approvalRequired ? "approval-required" : "denied",
-              policyReason: pluginRes.reason,
-              status: pluginRes.allowed ? "success" : pluginRes.approvalRequired ? "approval-required" : "error",
-              httpStatus: pluginRes.allowed ? 200 : pluginRes.approvalRequired ? 202 : 400,
+              originalToolName: toolMeta.toolName,
+              risk: toolMeta.risk,
+              decision: mktRes.allowed ? "permitted" : "denied",
+              policyReason: mktRes.reason,
+              status: mktRes.allowed ? "success" : "error",
+              httpStatus: mktRes.allowed ? 200 : 400,
               latencyMs: Date.now() - callStartedAt,
-              redactedCount: pluginRes.redactedCount + redacted.redactedCount,
+              redactedCount: mktRes.redactedCount + redacted.redactedCount,
               argsPreview,
               resultPreview: redacted.text.slice(0, 400),
             });
@@ -1173,10 +1190,8 @@ export function createMcpHttpHandler(backend: McpGatewayBackend) {
               isError: failed,
               meta: {
                 toolName,
-                ...(pluginRes.approvalRequired
-                  ? { approvalRequired: true, approvalId: pluginRes.approvalRequestId }
-                  : {}),
-                redactedCount: pluginRes.redactedCount + redacted.redactedCount,
+                deviceId: toolMeta.deviceId,
+                redactedCount: mktRes.redactedCount + redacted.redactedCount,
               },
             },
           });

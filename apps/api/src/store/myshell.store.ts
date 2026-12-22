@@ -14,8 +14,8 @@ import type {
   AuditEventRecord,
   DeviceMetricsRecord,
   DeviceMode,
-  DevicePluginRuntimePayload,
   DevicePolicyConfig,
+  LocalMcpRuntimePayload,
   DeviceRecord,
   EnvScope,
   EnvSyncDirection,
@@ -77,12 +77,12 @@ import {
   fetchGitHubInstallationProfile,
 } from "../services/github-app.js";
 import {
-  findDevicePluginToolByNamespacedName,
-  invokeDevicePluginTool,
-  listEnabledDevicePluginToolsForUser,
-  runDevicePluginAction,
-  type DevicePluginLifecycleAction,
-} from "../plugins/device-plugins.service.js";
+  invokeLocalMcpTool,
+  listEnrichedInstallations,
+  listMarketplaceCapabilitiesForMcp,
+  runLocalMcpAction,
+  type LocalMcpLifecycleAction,
+} from "../marketplace/local-mcp.service.js";
 import {
   runSshAgentOperation,
   SshValidationError,
@@ -340,6 +340,76 @@ export class MyShellStore {
   ): Promise<DeviceRecord | undefined> {
     const metrics = rawMetrics !== undefined ? sanitizeDeviceMetrics(rawMetrics) : undefined;
     return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString(), metrics);
+  }
+
+  async pingDeviceTunnel(
+    userUid: string,
+    deviceId: string,
+  ): Promise<{
+    ok: boolean;
+    status: "healthy" | "degraded" | "offline" | "revoked" | "error";
+    liveTunnelConnected: boolean;
+    latencyMs?: number;
+    checkedAt: string;
+    heartbeatAgeMs: number | null;
+    connectedAt?: string;
+    error?: string;
+    device?: DeviceRecord;
+  }> {
+    const checkedAt = new Date().toISOString();
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return {
+        ok: false,
+        status: "error",
+        liveTunnelConnected: false,
+        checkedAt,
+        heartbeatAgeMs: null,
+        error: "device-not-found",
+      };
+    }
+
+    const heartbeatTs = Date.parse(device.lastHeartbeatAt);
+    const heartbeatAgeMs = Number.isFinite(heartbeatTs)
+      ? Math.max(0, Date.now() - heartbeatTs)
+      : null;
+
+    if (device.status === "revoked") {
+      return {
+        ok: false,
+        status: "revoked",
+        liveTunnelConnected: false,
+        checkedAt,
+        heartbeatAgeMs,
+        error: "device-revoked",
+        device,
+      };
+    }
+
+    const ping = await this.relay.pingAgent(deviceId, 5_000);
+    if (!ping.ok) {
+      return {
+        ok: false,
+        status: ping.error === "ping-timeout" ? "degraded" : "offline",
+        liveTunnelConnected: ping.liveTunnelConnected,
+        checkedAt,
+        heartbeatAgeMs,
+        ...(ping.error ? { error: ping.error } : {}),
+        device,
+      };
+    }
+
+    const updated = await this.repo.recordHeartbeat(userUid, deviceId, checkedAt);
+    return {
+      ok: true,
+      status: "healthy",
+      liveTunnelConnected: true,
+      ...(ping.latencyMs !== undefined ? { latencyMs: ping.latencyMs } : {}),
+      checkedAt,
+      heartbeatAgeMs: 0,
+      ...(ping.connectedAt ? { connectedAt: ping.connectedAt } : {}),
+      device: updated ? { ...updated, liveTunnelConnected: true } : { ...device, liveTunnelConnected: true },
+    };
   }
 
   async collectDeviceMetrics(
@@ -1309,15 +1379,14 @@ export class MyShellStore {
           );
         }
         const payload = resolved.payload;
-        if (payload?.pluginId && payload?.pluginAction) {
-          if (payload.pluginAction === "invoke" && payload.pluginToolName) {
-            await invokeDevicePluginTool(
+        if (payload?.installationId && payload?.marketplaceAction) {
+          if (payload.marketplaceAction === "invoke" && payload.marketplaceToolName) {
+            await invokeLocalMcpTool(
               this,
               userUid,
-              resolved.deviceId,
-              payload.pluginId,
-              payload.pluginToolName,
-              payload.pluginArguments ?? {},
+              payload.installationId,
+              payload.marketplaceToolName,
+              payload.marketplaceArguments ?? {},
               {
                 actor: resolved.requestedBy,
                 approvalGranted: true,
@@ -1326,12 +1395,11 @@ export class MyShellStore {
               },
             );
           } else {
-            await runDevicePluginAction(
+            await runLocalMcpAction(
               this,
               userUid,
-              resolved.deviceId,
-              payload.pluginId,
-              payload.pluginAction as DevicePluginLifecycleAction,
+              payload.installationId,
+              payload.marketplaceAction as LocalMcpLifecycleAction,
               {
                 actor: resolved.requestedBy,
                 approvalGranted: true,
@@ -1345,7 +1413,7 @@ export class MyShellStore {
               userUid,
               resolved.jobId,
               "completed",
-              `Approved plugin action ${payload.pluginAction} executed.`,
+              `Approved marketplace action ${payload.marketplaceAction} executed.`,
             );
           }
           return job ? { approval: resolved, job } : { approval: resolved };
@@ -1795,20 +1863,42 @@ export class MyShellStore {
 
   // --- Apps Marketplace ---
 
-  async listMarketplaceApps(userUid: string): Promise<Array<AppManifestRecord & { installed: boolean; isDynamic?: boolean; isPublished?: boolean; authType?: string }>> {
-    const installations = await this.repo.listAppInstallations(userUid);
-    const installedIds = new Set(installations.filter((item) => item.enabled).map((item) => item.appId));
-    return getUnifiedMarketplaceApps().map((app) => ({ ...app, installed: installedIds.has(app.id) }));
+  async listMarketplaceApps(userUid: string): Promise<Array<AppManifestRecord & { installed: boolean; installedDeviceIds: string[]; isDynamic?: boolean; isPublished?: boolean; authType?: string }>> {
+    const installations = listEnrichedInstallations(userUid);
+    const deviceIdsByApp = new Map<string, string[]>();
+    for (const item of installations) {
+      if (!item.enabled) continue;
+      const list = deviceIdsByApp.get(item.appId) ?? [];
+      if (!list.includes(item.deviceId)) list.push(item.deviceId);
+      deviceIdsByApp.set(item.appId, list);
+    }
+    return getUnifiedMarketplaceApps().map((app) => {
+      const ids = deviceIdsByApp.get(app.id) ?? [];
+      return {
+        ...app,
+        installed: ids.length > 0,
+        installedDevicesCount: ids.length,
+        installedDeviceIds: ids,
+      };
+    });
   }
 
-  async listInstalledApps(userUid: string): Promise<{
+  async listInstalledApps(
+    userUid: string,
+    deviceId?: string,
+  ): Promise<{
     installations: AppInstallationRecord[];
     apps: AppManifestRecord[];
   }> {
-    const installations = await this.repo.listAppInstallations(userUid);
-    const apps = installations
-      .map((installation) => getUnifiedAppManifest(installation.appId, userUid))
-      .filter((app): app is NonNullable<ReturnType<typeof getUnifiedAppManifest>> => Boolean(app));
+    const installations = listEnrichedInstallations(userUid, deviceId ? { deviceId } : undefined);
+    const seen = new Set<string>();
+    const apps: AppManifestRecord[] = [];
+    for (const installation of installations) {
+      if (seen.has(installation.appId)) continue;
+      seen.add(installation.appId);
+      const manifest = getUnifiedAppManifest(installation.appId, userUid);
+      if (manifest) apps.push(manifest);
+    }
     return { installations, apps };
   }
 
@@ -1816,47 +1906,71 @@ export class MyShellStore {
     installed: boolean;
     connections: ServiceConnectionRecord[];
   }> {
-    const installations = await this.repo.listAppInstallations(userUid);
-    const installed = installations.some((item) => item.appId === appId && item.enabled);
+    const installations = listEnrichedInstallations(userUid, { appId });
+    const installed = installations.some((item) => item.enabled);
     if (!installed) return { installed: false, connections: [] };
     const connections = await this.repo.listServiceConnections(userUid, { appId });
     return { installed: true, connections };
   }
 
-  async installMarketplaceApp(userUid: string, appId: string): Promise<{
+  async installMarketplaceApp(
+    userUid: string,
+    appId: string,
+    deviceId: string,
+    options?: {
+      endpointUrl?: string;
+      localConfig?: AppInstallationRecord["localConfig"];
+      exposeViaMcp?: boolean;
+      defaultRisk?: OperationRisk;
+      authMode?: string;
+      promptOverrides?: Record<string, string>;
+    },
+  ): Promise<{
     installation?: AppInstallationRecord;
     error?: string;
   }> {
+    if (!deviceId?.trim()) return { error: "device-id-required" };
+    const device = await this.repo.getDevice(userUid, deviceId.trim());
+    if (!device) return { error: "device-not-found" };
     const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return { error: "app-not-found" };
-    const installation = await this.repo.installApp(userUid, appId);
+
+    const installation = await this.repo.installApp(userUid, appId, device.id, {
+      installMode: manifest.installMode ?? "remote-mcp",
+      ...(options?.endpointUrl ? { endpointUrl: options.endpointUrl } : manifest.defaultBaseUrl ? { endpointUrl: manifest.defaultBaseUrl } : {}),
+      localConfig: options?.localConfig ?? manifest.localConfig ?? null,
+      exposeViaMcp: options?.exposeViaMcp ?? true,
+      defaultRisk: options?.defaultRisk ?? manifest.localConfig?.defaultRisk ?? "write",
+      authMode: options?.authMode ?? manifest.localConfig?.defaultAuthMode ?? "none",
+      ...(options?.promptOverrides ? { promptOverrides: options.promptOverrides } : {}),
+    });
     await this.appendAudit(userUid, {
-      deviceId: "apps-marketplace",
-      deviceName: manifest.name,
-      toolGroup: "apps",
-      action: "app.install",
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "marketplace",
+      action: "marketplace.install",
       risk: "write",
       decision: "permitted",
-      reason: `appId=${appId}`,
+      reason: `appId=${appId};type=${manifest.itemType ?? "mcp-server"};mode=${manifest.installMode ?? "remote-mcp"}`,
       actor: "workspace-owner",
       lifecycleState: "completed",
     });
     return { installation };
   }
 
-  async uninstallMarketplaceApp(userUid: string, appId: string): Promise<boolean> {
+  async uninstallMarketplaceApp(userUid: string, appId: string, deviceId?: string): Promise<boolean> {
     const manifest = getUnifiedAppManifest(appId, userUid);
     if (!manifest) return false;
-    const deleted = await this.repo.uninstallApp(userUid, appId);
+    const deleted = await this.repo.uninstallApp(userUid, appId, deviceId);
     if (deleted) {
       await this.appendAudit(userUid, {
-        deviceId: "apps-marketplace",
+        deviceId: deviceId || "marketplace",
         deviceName: manifest.name,
-        toolGroup: "apps",
-        action: "app.uninstall",
+        toolGroup: "marketplace",
+        action: "marketplace.uninstall",
         risk: "write",
         decision: "permitted",
-        reason: `appId=${appId}`,
+        reason: `appId=${appId}${deviceId ? `;deviceId=${deviceId}` : ""}`,
         actor: "workspace-owner",
         lifecycleState: "completed",
       });
@@ -1918,8 +2032,11 @@ export class MyShellStore {
     );
     const profile = await fetchOAuthAccountProfile(provider, tokenData.accessToken, tokenData.raw);
 
-    // Automatically install the app on first successful OAuth connection
-    await this.repo.installApp(input.userUid, provider.appId);
+    // Automatically install the item on the user's first device if present
+    const userDevices = await this.repo.listDevices(input.userUid);
+    if (userDevices[0]) {
+      await this.repo.installApp(input.userUid, provider.appId, userDevices[0].id);
+    }
 
     const account = await this.repo.upsertOAuthAppAccount(input.userUid, {
       appId: provider.appId,
@@ -1969,7 +2086,10 @@ export class MyShellStore {
       tokenData.permissions,
     );
 
-    await this.repo.installApp(input.userUid, provider.appId);
+    const userDevices = await this.repo.listDevices(input.userUid);
+    if (userDevices[0]) {
+      await this.repo.installApp(input.userUid, provider.appId, userDevices[0].id);
+    }
 
     const account = await this.repo.upsertOAuthAppAccount(input.userUid, {
       appId: provider.appId,
@@ -2020,7 +2140,10 @@ export class MyShellStore {
     }
 
     const label = input.accountLabel.trim() || `${manifest.name} (${parsed.hostname})`;
-    await this.repo.installApp(userUid, appId);
+    const userDevices = await this.repo.listDevices(userUid);
+    if (userDevices[0]) {
+      await this.repo.installApp(userUid, appId, userDevices[0].id);
+    }
     const account = await this.repo.createTokenAppAccount(userUid, {
       appId,
       accountLabel: label.slice(0, 120),
@@ -4066,14 +4189,14 @@ export class MyShellStore {
     return reqRecord;
   }
 
-  async dispatchPluginCommand(
+  async dispatchLocalMcpCommand(
     userUid: string,
     input: {
       deviceId: string;
       toolName: string;
       risk: OperationRisk;
       actor: string;
-      pluginPayload: DevicePluginRuntimePayload;
+      runtimePayload: LocalMcpRuntimePayload;
       approvalGranted?: boolean;
       approvalRequestId?: string;
       source?: "mcp" | "console" | "internal";
@@ -4109,10 +4232,10 @@ export class MyShellStore {
           approvalId: input.approvalRequestId,
           deviceId: device.id,
           toolName: input.toolName,
-          pluginId: input.pluginPayload.pluginId,
+          pluginId: input.runtimePayload.pluginId,
           ...(pluginAction !== undefined ? { pluginAction } : {}),
-          ...(input.pluginPayload.toolName !== undefined
-            ? { pluginToolName: input.pluginPayload.toolName }
+          ...(input.runtimePayload.toolName !== undefined
+            ? { pluginToolName: input.runtimePayload.toolName }
             : {}),
         });
       }
@@ -4120,9 +4243,9 @@ export class MyShellStore {
 
     const envelope = this.relay.createEnvelope(device.id, {
       toolName: input.toolName,
-      toolGroup: "plugins",
+      toolGroup: "marketplace",
       risk: input.risk,
-      pluginPayload: input.pluginPayload,
+      pluginPayload: input.runtimePayload,
       source: input.source ?? "console",
       policy: device.policy,
       ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
@@ -4134,7 +4257,7 @@ export class MyShellStore {
     await this.appendAudit(userUid, {
       deviceId: device.id,
       deviceName: device.name,
-      toolGroup: "plugins",
+      toolGroup: "marketplace",
       action: input.toolName,
       risk: input.risk,
       decision: allowed ? "permitted" : "denied",
@@ -4151,34 +4274,26 @@ export class MyShellStore {
     };
   }
 
-  listDevicePluginToolsForMcp(userUid: string) {
-    return listEnabledDevicePluginToolsForUser(userUid).map(({ plugin, tool }) => ({
-      namespacedName: tool.namespacedName,
-      pluginName: plugin.name,
-      deviceId: plugin.deviceId,
-      toolName: tool.toolName,
-      description: tool.description,
-      ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
-      risk: tool.risk,
-    }));
+  listMarketplaceCapabilitiesForMcp(userUid: string) {
+    return listMarketplaceCapabilitiesForMcp(userUid);
   }
 
-  async invokeDevicePluginToolForMcp(
+  async invokeMarketplaceToolForMcp(
     userUid: string,
     namespacedName: string,
     args: Record<string, unknown>,
     actor: string,
   ) {
-    const match = findDevicePluginToolByNamespacedName(userUid, namespacedName);
+    const { tools } = listMarketplaceCapabilitiesForMcp(userUid);
+    const match = tools.find((item) => item.namespacedName === namespacedName);
     if (!match) {
-      return { allowed: false, reason: "plugin-tool-not-found", redactedCount: 0 };
+      return { allowed: false, reason: "marketplace-tool-not-found", redactedCount: 0 };
     }
-    return invokeDevicePluginTool(
+    return invokeLocalMcpTool(
       this,
       userUid,
-      match.plugin.deviceId,
-      match.plugin.id,
-      match.tool.toolName,
+      match.installationId,
+      match.toolName,
       args,
       { actor, source: "mcp" },
     );

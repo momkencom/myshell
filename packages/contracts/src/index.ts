@@ -110,10 +110,10 @@ export interface ApprovalExecutionPayload {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
-  pluginId?: string;
-  pluginAction?: string;
-  pluginToolName?: string;
-  pluginArguments?: Record<string, unknown>;
+  installationId?: string;
+  marketplaceAction?: string;
+  marketplaceToolName?: string;
+  marketplaceArguments?: Record<string, unknown>;
 }
 
 export interface ApprovalRequestRecord {
@@ -196,6 +196,80 @@ export interface EnvVariableRecord {
 export type AppProtocol = "rest" | "mcp";
 export type AppAuthMethod = "api-key" | "bearer-token" | "oauth2" | "basic" | "none";
 
+export type MarketplaceItemType = "agent" | "mcp-server" | "skill" | "extension";
+export type MarketplaceInstallMode = "local-device" | "remote-mcp" | "agent-bundle" | "skill-bundle";
+export type MarketplaceLocalTransport = "stdio-mcp" | "http-mcp" | "local-http" | "dual-http-mcp";
+export type MarketplaceInstallStatus =
+  | "not-installed"
+  | "pending-approval"
+  | "installing"
+  | "installed"
+  | "running"
+  | "stopped"
+  | "error";
+
+export interface MarketplaceInstallStep {
+  label: string;
+  command: string;
+  args: string[];
+  workingSubdir?: string;
+}
+
+export interface MarketplaceLocalConfig {
+  sourceType?: "catalog" | "github" | "package" | "local";
+  sourceUrl?: string;
+  sourceRef?: string;
+  packageSpec?: string;
+  localPath?: string;
+  transport: MarketplaceLocalTransport;
+  installSteps?: MarketplaceInstallStep[];
+  prerequisites?: string[];
+  command?: string;
+  args?: string[];
+  workingSubdir?: string;
+  httpHost?: string;
+  httpPort?: number;
+  healthPath?: string;
+  mcpCommand?: string;
+  mcpArgs?: string[];
+  mcpEndpointPath?: string;
+  suggestedEnvKeys?: string[];
+  defaultRisk?: OperationRisk;
+  defaultAuthMode?: "none" | "bearer" | "api-key" | "basic" | "custom-headers" | "oauth2";
+}
+
+export interface MarketplacePromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface MarketplacePromptDefinition {
+  name: string;
+  title?: string;
+  description: string;
+  arguments?: MarketplacePromptArgument[];
+  template: string;
+}
+
+export interface MarketplaceResourceDefinition {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+  content: string;
+}
+
+export interface MarketplaceInstalledToolRecord {
+  toolName: string;
+  namespacedName: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  risk: OperationRisk;
+  enabled: boolean;
+  lastDiscoveredAt?: string;
+}
+
 export interface AppManifestRecord {
   id: string;
   name: string;
@@ -226,14 +300,46 @@ export interface AppManifestRecord {
   logoUrl?: string;
   sourceRepo?: string;
   packageName?: string;
+  itemType?: MarketplaceItemType;
+  installMode?: MarketplaceInstallMode;
+  localConfig?: MarketplaceLocalConfig | null;
+  instructionsMarkdown?: string | null;
+  prompts?: MarketplacePromptDefinition[];
+  resources?: MarketplaceResourceDefinition[];
+  promptsCount?: number;
+  resourcesCount?: number;
+  installedDevicesCount?: number;
 }
 
 export interface AppInstallationRecord {
   id: string;
   appId: string;
+  deviceId: string;
+  deviceName?: string;
+  itemType?: MarketplaceItemType;
+  itemName?: string;
+  itemSlug?: string;
+  itemIcon?: string;
+  installMode: MarketplaceInstallMode;
+  enabled: boolean;
+  status: MarketplaceInstallStatus;
+  exposeViaMcp: boolean;
+  defaultRisk: OperationRisk;
+  endpointUrl?: string;
+  localConfig?: MarketplaceLocalConfig | null;
+  authMode?: string;
+  auth?: DevicePluginAuthPublic;
+  env?: DevicePluginEnvPublic[];
+  promptOverrides?: Record<string, string>;
+  discoveredTools?: MarketplaceInstalledToolRecord[];
+  lastHealthAt?: string;
+  lastHealthMessage?: string;
+  lastError?: string;
+  lastLogs?: string[];
+  promptsCount?: number;
+  resourcesCount?: number;
   installedAt: string;
   updatedAt: string;
-  enabled: boolean;
 }
 
 export type AppAccountAuthMethod = "oauth2" | "token";
@@ -477,24 +583,12 @@ export interface PlatformOverviewResponse {
   jobs: JobRecord[];
 }
 
-export type DevicePluginSourceType = "recipe" | "github" | "package" | "local";
+export type LocalMcpSourceType = "catalog" | "github" | "package" | "local";
+export type DevicePluginSourceType = LocalMcpSourceType;
 export type DevicePluginTransport = "stdio-mcp" | "http-mcp" | "local-http" | "dual-http-mcp";
 export type DevicePluginAuthMode = "none" | "bearer" | "api-key" | "basic" | "custom-headers";
-export type DevicePluginStatus =
-  | "not-installed"
-  | "pending-approval"
-  | "installing"
-  | "installed"
-  | "running"
-  | "stopped"
-  | "error";
-
-export interface DevicePluginInstallStep {
-  label: string;
-  command: string;
-  args: string[];
-  workingSubdir?: string;
-}
+export type DevicePluginStatus = MarketplaceInstallStatus;
+export type DevicePluginInstallStep = MarketplaceInstallStep;
 
 export interface DevicePluginCustomHeaderPublic {
   name: string;
@@ -529,94 +623,35 @@ export interface DevicePluginEnvPublic {
   vaultSecretId?: string;
 }
 
-export interface DevicePluginToolRecord {
-  id: string;
+export interface LocalMcpRuntimePayload {
   pluginId: string;
-  deviceId: string;
-  toolName: string;
-  namespacedName: string;
-  description: string;
-  inputSchema?: Record<string, unknown>;
-  risk: OperationRisk;
-  enabled: boolean;
-  lastDiscoveredAt: string;
-}
-
-export interface DevicePluginRecord {
-  id: string;
-  deviceId: string;
   slug: string;
-  name: string;
-  description: string;
-  recipeId?: string;
-  sourceType: DevicePluginSourceType;
+  sourceType: LocalMcpSourceType;
   sourceUrl?: string;
   sourceRef?: string;
   packageSpec?: string;
   localPath?: string;
   transport: DevicePluginTransport;
-  installSteps: DevicePluginInstallStep[];
+  prerequisites?: string[];
+  installSteps?: MarketplaceInstallStep[];
   command?: string;
-  args: string[];
+  args?: string[];
   workingSubdir?: string;
-  httpHost: string;
+  httpHost?: string;
   httpPort?: number;
-  healthPath: string;
+  healthPath?: string;
   mcpCommand?: string;
-  mcpArgs: string[];
-  mcpEndpointPath: string;
-  auth: DevicePluginAuthPublic;
-  env: DevicePluginEnvPublic[];
-  defaultRisk: OperationRisk;
-  exposeViaMcp: boolean;
-  status: DevicePluginStatus;
-  lastHealthAt?: string;
-  lastHealthMessage?: string;
-  lastError?: string;
-  lastLogs: string[];
-  tools: DevicePluginToolRecord[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface DevicePluginRecipe {
-  id: string;
-  name: string;
-  category: string;
-  descriptionEn: string;
-  descriptionAr: string;
-  repoUrl?: string;
-  defaultBranch?: string;
-  sourceType: DevicePluginSourceType;
-  transport: DevicePluginTransport;
-  prerequisites: string[];
-  installSteps: DevicePluginInstallStep[];
-  command?: string;
-  args: string[];
-  workingSubdir?: string;
-  httpHost: string;
-  httpPort?: number;
-  healthPath: string;
-  mcpCommand?: string;
-  mcpArgs: string[];
-  mcpEndpointPath: string;
-  defaultRisk: OperationRisk;
-  defaultAuthMode: DevicePluginAuthMode;
-  suggestedEnvKeys: string[];
-  docsUrl?: string;
-  warningEn?: string;
-  warningAr?: string;
-  presetTools?: DevicePluginPresetTool[];
-  enabled?: boolean;
-  isBuiltin?: boolean;
-  updatedAt?: string;
-}
-
-export interface DevicePluginPresetTool {
-  toolName: string;
-  description: string;
-  risk: OperationRisk;
-  inputSchema?: Record<string, unknown>;
+  mcpArgs?: string[];
+  mcpEndpointPath?: string;
+  authMode: DevicePluginAuthMode;
+  resolvedHeaders?: Record<string, string>;
+  resolvedQueryParams?: Record<string, string>;
+  resolvedEnv?: Record<string, string>;
+  toolName?: string;
+  toolArguments?: Record<string, unknown>;
+  httpMethod?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  httpPath?: string;
+  httpBody?: unknown;
 }
 
 export interface DevicePluginPrerequisiteCheckItem {
@@ -672,36 +707,7 @@ export interface DeviceLocalDiscoveryReport {
   warnings: string[];
 }
 
-export interface DevicePluginRuntimePayload {
-  pluginId: string;
-  slug: string;
-  sourceType: DevicePluginSourceType;
-  sourceUrl?: string;
-  sourceRef?: string;
-  packageSpec?: string;
-  localPath?: string;
-  transport: DevicePluginTransport;
-  prerequisites?: string[];
-  installSteps?: DevicePluginInstallStep[];
-  command?: string;
-  args?: string[];
-  workingSubdir?: string;
-  httpHost?: string;
-  httpPort?: number;
-  healthPath?: string;
-  mcpCommand?: string;
-  mcpArgs?: string[];
-  mcpEndpointPath?: string;
-  authMode: DevicePluginAuthMode;
-  resolvedHeaders?: Record<string, string>;
-  resolvedQueryParams?: Record<string, string>;
-  resolvedEnv?: Record<string, string>;
-  toolName?: string;
-  toolArguments?: Record<string, unknown>;
-  httpMethod?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  httpPath?: string;
-  httpBody?: unknown;
-}
+export type DevicePluginRuntimePayload = LocalMcpRuntimePayload;
 
 export interface AgentReleaseFallbackTier {
   id: "npm" | "github-release" | "server";

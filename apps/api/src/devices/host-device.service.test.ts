@@ -1,0 +1,120 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { db, devices, users } from "@myshell/database";
+import { eq } from "drizzle-orm";
+import { MyShellStore } from "../store/myshell.store.js";
+import {
+  buildHostDeviceId,
+  detectHostPlatform,
+  getHostMachineInfo,
+  HostDeviceService,
+  isHostDeviceAllowed,
+} from "./host-device.service.js";
+
+describe("HostDeviceService", () => {
+  const createdUids: string[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const uid of createdUids.splice(0)) {
+      await db.delete(devices).where(eq(devices.userUid, uid));
+      await db.delete(users).where(eq(users.uid, uid));
+    }
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("maps platforms, produces deterministic IDs, and gates access by admin or env flag", () => {
+    expect(detectHostPlatform("linux")).toBe("linux");
+    expect(detectHostPlatform("darwin")).toBe("darwin");
+    expect(detectHostPlatform("win32")).toBe("windows");
+
+    const idA = buildHostDeviceId("u1", "srv-1", "linux", "x64");
+    const idB = buildHostDeviceId("u1", "srv-1", "linux", "x64");
+    const idC = buildHostDeviceId("u2", "srv-1", "linux", "x64");
+    expect(idA).toBe(idB);
+    expect(idA).not.toBe(idC);
+    expect(idA).toMatch(/^dev-host-[a-f0-9]{12}$/);
+
+    expect(isHostDeviceAllowed({ isAdmin: true }, {})).toBe(true);
+    expect(isHostDeviceAllowed({ isAdmin: false }, {})).toBe(false);
+    expect(isHostDeviceAllowed({ isAdmin: false }, { MYSHELL_ALLOW_HOST_DEVICE: "true" })).toBe(true);
+
+    const machine = getHostMachineInfo();
+    expect(machine.hostname.length).toBeGreaterThan(0);
+    expect(machine.cpus).toBeGreaterThan(0);
+    expect(machine.totalMemMb).toBeGreaterThan(0);
+  });
+
+  it("rejects non-admin enrollment when MYSHELL_ALLOW_HOST_DEVICE is not enabled", async () => {
+    const store = new MyShellStore();
+    const service = new HostDeviceService(store);
+    await expect(
+      service.enrollHostDevice({ uid: "non-admin-uid", isAdmin: false }, { connectTunnel: false }),
+    ).rejects.toThrow();
+  });
+
+  it("enrolls the current host device idempotently with real metrics and private credentials", async () => {
+    const uid = `usr-host-test-${crypto.randomUUID().slice(0, 8)}`;
+    createdUids.push(uid);
+    await db.insert(users).values({
+      uid,
+      email: `${uid}@local.myshell`,
+      role: "admin",
+      passwordHash: "test-hash",
+      createdAt: new Date().toISOString(),
+    });
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-host-svc-"));
+    tempDirs.push(tmp);
+    const credFile = path.join(tmp, ".host-agent.json");
+    const policyFile = path.join(tmp, ".host-agent-policy.json");
+
+    const store = new MyShellStore();
+    const service = new HostDeviceService(store);
+
+    const first = await service.enrollHostDevice(
+      { uid, isAdmin: true },
+      { name: "Primary Host", connectTunnel: false, credFile, policyFile },
+    );
+    expect(first.reconnected).toBe(false);
+    expect(first.device.name).toBe("Primary Host");
+    expect(first.device.region).toBe("local-host");
+    expect(first.device.policy.mode).toBe("read-only");
+    expect(first.device.policy.shellEnabled).toBe(false);
+    expect(fs.existsSync(credFile)).toBe(true);
+    expect(fs.existsSync(policyFile)).toBe(true);
+
+    const saved = JSON.parse(fs.readFileSync(credFile, "utf8")) as {
+      deviceId: string;
+      agentToken: string;
+    };
+    expect(saved.deviceId).toBe(first.device.id);
+    expect(saved.agentToken.startsWith("msh_dev_")).toBe(true);
+
+    const second = await service.enrollHostDevice(
+      { uid, isAdmin: true },
+      { connectTunnel: false, credFile, policyFile },
+    );
+    expect(second.reconnected).toBe(true);
+    expect(second.device.id).toBe(first.device.id);
+
+    const status = await service.getHostDeviceStatus({ uid, isAdmin: true });
+    expect(status.allowed).toBe(true);
+    expect(status.enrolled).toBe(true);
+    expect(status.device?.id).toBe(first.device.id);
+
+    const autoMissing = await service.startAutoConnectIfEnrolled(3000, {
+      credFile: path.join(tmp, "missing.json"),
+      policyFile,
+    });
+    expect(autoMissing.connected).toBe(false);
+    expect(autoMissing.reason).toBe("not-enrolled");
+
+    service.stopLocalClient();
+  });
+});

@@ -4,6 +4,7 @@ import {
   LAUNCHD_LABEL,
   renderLaunchdPlist,
   renderSystemdServiceUnit,
+  renderSystemdSystemServiceUnit,
   SYSTEMD_SERVICE_NAME,
   WINDOWS_TASK_NAME,
 } from "./service.js";
@@ -27,6 +28,25 @@ describe("agent OS background service templates", () => {
     expect(SYSTEMD_SERVICE_NAME).toBe("myshell-agent.service");
   });
 
+  it("renders a hardened systemd system unit with multi-user target and ProtectSystem", () => {
+    const unit = renderSystemdSystemServiceUnit({
+      ...baseOptions,
+      scope: "system",
+      serviceUser: "myshell",
+    });
+    expect(unit).toContain("User=myshell");
+    expect(unit).toContain("ProtectSystem=strict");
+    expect(unit).toContain("ReadWritePaths=/home/dev/.myshell");
+    expect(unit).toContain("WantedBy=multi-user.target");
+    expect(() =>
+      renderSystemdSystemServiceUnit({
+        ...baseOptions,
+        scope: "system",
+        serviceUser: "bad user;rm -rf /",
+      }),
+    ).toThrow("invalid-service-user");
+  });
+
   it("renders a macOS launchd plist with XML escaping and KeepAlive", () => {
     const plist = renderLaunchdPlist({
       nodePath: "/usr/local/bin/node",
@@ -41,13 +61,26 @@ describe("agent OS background service templates", () => {
     expect(plist).not.toContain("/Users/a&b/");
   });
 
-  it("builds safe schtasks arguments without shell interpolation", () => {
-    const args = buildWindowsTaskCreateArgs(baseOptions);
-    expect(args).toEqual([
+  it("builds safe schtasks arguments without shell interpolation for user and system scope", () => {
+    const userArgs = buildWindowsTaskCreateArgs(baseOptions);
+    expect(userArgs).toEqual([
       "/Create",
       "/F",
       "/SC",
       "ONLOGON",
+      "/TN",
+      WINDOWS_TASK_NAME,
+      "/TR",
+      '"/usr/local/bin/node" "/opt/myshell/agent.mjs"',
+    ]);
+    const sysArgs = buildWindowsTaskCreateArgs({ ...baseOptions, scope: "system" });
+    expect(sysArgs).toEqual([
+      "/Create",
+      "/F",
+      "/SC",
+      "ONSTART",
+      "/RU",
+      "SYSTEM",
       "/TN",
       WINDOWS_TASK_NAME,
       "/TR",

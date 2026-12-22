@@ -4,23 +4,23 @@ import Link from "next/link";
 import {
   History,
   LayoutDashboard,
-  Plug,
   Settings,
   ShieldCheck,
+  Store,
 } from "lucide-react";
 import { useLocale } from "@/components/providers";
 
 export type DeviceSubPage =
   | "overview"
   | "policy"
-  | "plugins"
+  | "marketplace"
   | "activity"
   | "settings";
 
 export const DEVICE_SUBPAGES: DeviceSubPage[] = [
   "overview",
   "policy",
-  "plugins",
+  "marketplace",
   "activity",
   "settings",
 ];
@@ -58,12 +58,12 @@ export function getDeviceSubPageMeta(
           ? "اضبط وضع الحماية والمسارات المسموحة وقواعد الموافقة واختبر القرارات مباشرة."
           : "Configure execution mode, allowed paths, approval rules, and simulate policy decisions.",
       };
-    case "plugins":
+    case "marketplace":
       return {
-        label: ar ? "الإضافات والخدمات" : "Plugins",
+        label: ar ? "السوق" : "Marketplace",
         desc: ar
-          ? "تثبيت وتشغيل وربط الخدمات المحلية وخوادم MCP مثل HexStrike-AI بأي نوع مصادقة."
-          : "Install, supervise, authenticate, and expose local services and MCP servers like HexStrike-AI.",
+          ? "الوكلاء وخوادم MCP المحلية والبعيدة والمهارات المرفقة بهذا الجهاز والمتاحة عبر خادم MyShell MCP."
+          : "Agents, local and remote MCP servers, skills, and extensions attached to this device.",
       };
     case "activity":
       return {
@@ -85,7 +85,7 @@ export function getDeviceSubPageMeta(
 const SUBPAGE_ICONS: Record<DeviceSubPage, typeof LayoutDashboard> = {
   overview: LayoutDashboard,
   policy: ShieldCheck,
-  plugins: Plug,
+  marketplace: Store,
   activity: History,
   settings: Settings,
 };

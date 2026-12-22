@@ -5,6 +5,9 @@ import type {
   AppAccountRecord,
   AppInstallationRecord,
   AppOAuthProviderStatus,
+  DeviceRecord,
+  MarketplaceInstallMode,
+  MarketplaceItemType,
 } from "@myshell/contracts";
 import {
   AlertTriangle,
@@ -24,6 +27,7 @@ import {
   Webhook,
   Wrench,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import { AppConnectDialog } from "@/components/dashboard/app-connect-dialog";
 import {
@@ -43,6 +47,7 @@ import {
   CustomAppsPanel,
   type PrivateCustomAppRecord,
 } from "@/components/dashboard/custom-apps-panel";
+import { MarketplaceInstallDialog } from "@/components/dashboard/marketplace-install-dialog";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import {
@@ -91,6 +96,7 @@ export function AppsMarketplaceSection() {
   const [apps, setApps] = React.useState<MarketplaceApp[]>([]);
   const [privateApps, setPrivateApps] = React.useState<PrivateCustomAppRecord[]>([]);
   const [installations, setInstallations] = React.useState<AppInstallationRecord[]>([]);
+  const [devices, setDevices] = React.useState<DeviceRecord[]>([]);
   const [accountsByApp, setAccountsByApp] = React.useState<Record<string, AppAccountRecord[]>>({});
   const [legacyConnectionsByApp, setLegacyConnectionsByApp] = React.useState<
     Record<string, LinkedConnection[]>
@@ -112,6 +118,9 @@ export function AppsMarketplaceSection() {
   const [logRefreshSignal, setLogRefreshSignal] = React.useState(0);
   const [query, setQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | "connected" | "installed" | "available">("all");
+  const [itemTypeFilter, setItemTypeFilter] = React.useState<"all" | MarketplaceItemType>("all");
+  const [installModeFilter, setInstallModeFilter] = React.useState<"all" | MarketplaceInstallMode>("all");
+  const [deviceFilter, setDeviceFilter] = React.useState<string>("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
   const [protocolFilter, setProtocolFilter] = React.useState<"all" | "mcp" | "rest">("all");
   const [sortMode, setSortMode] = React.useState<SortMode>("featured");
@@ -128,6 +137,18 @@ export function AppsMarketplaceSection() {
 
   // Connect dialog (OAuth setup guide OR direct token connect)
   const [connectDialogApp, setConnectDialogApp] = React.useState<MarketplaceApp | null>(null);
+  // Mandatory single-device install dialog
+  const [installDialogApp, setInstallDialogApp] = React.useState<MarketplaceApp | null>(null);
+  const [recentlyInstalledAppId, setRecentlyInstalledAppId] = React.useState<string | null>(null);
+  const installedFlashRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (installedFlashRef.current !== null) {
+        window.clearTimeout(installedFlashRef.current);
+      }
+    };
+  }, []);
 
   // Detail sheet state
   const [detailAppId, setDetailAppId] = React.useState<string | null>(null);
@@ -149,7 +170,7 @@ export function AppsMarketplaceSection() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [marketplaceRes, installedRes, accountsRes, providersRes, subRes, customRes] =
+      const [marketplaceRes, installedRes, accountsRes, providersRes, subRes, customRes, devicesRes] =
         await Promise.all([
           authFetch("/v1/apps/marketplace", { cache: "no-store" }),
           authFetch("/v1/apps/installed", { cache: "no-store" }),
@@ -157,6 +178,7 @@ export function AppsMarketplaceSection() {
           authFetch("/v1/apps/oauth/providers", { cache: "no-store" }),
           authFetch("/v1/subscriptions/me", { cache: "no-store" }),
           authFetch("/v1/apps/custom", { cache: "no-store" }),
+          authFetch("/v1/devices", { cache: "no-store" }),
         ]);
       if (!marketplaceRes.ok || !installedRes.ok) throw new Error("marketplace-load-failed");
 
@@ -191,12 +213,16 @@ export function AppsMarketplaceSection() {
       const customPayload = customRes.ok
         ? ((await customRes.json()) as { apps?: PrivateCustomAppRecord[] })
         : { apps: [] };
+      const devicesPayload = devicesRes.ok
+        ? ((await devicesRes.json()) as { devices?: DeviceRecord[] })
+        : { devices: [] };
 
       const nextApps = Array.isArray(marketplace.apps) ? marketplace.apps : [];
       const nextInstallations = Array.isArray(installed.installations) ? installed.installations : [];
       setApps(nextApps);
       setPrivateApps(Array.isArray(customPayload.apps) ? customPayload.apps : []);
       setInstallations(nextInstallations);
+      setDevices(Array.isArray(devicesPayload.devices) ? devicesPayload.devices : []);
       setRedirectUri(providersPayload.redirectUri ?? marketplace.redirectUri ?? "");
       if (subPayload.subscription) setSubscription(subPayload.subscription);
 
@@ -393,11 +419,43 @@ export function AppsMarketplaceSection() {
     return featured.slice(0, 8);
   }, [apps]);
 
+  const installedByAppDevices = React.useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const item of installations) {
+      if (!item.enabled) continue;
+      const list = map.get(item.appId) ?? [];
+      if (!list.includes(item.deviceId)) list.push(item.deviceId);
+      map.set(item.appId, list);
+    }
+    return map;
+  }, [installations]);
+
+  const itemTypeCounts = React.useMemo(() => {
+    const counts: Record<"all" | MarketplaceItemType, number> = {
+      all: apps.length,
+      agent: 0,
+      "mcp-server": 0,
+      skill: 0,
+      extension: 0,
+    };
+    for (const app of apps) {
+      const t = app.itemType ?? "mcp-server";
+      counts[t] = (counts[t] ?? 0) + 1;
+    }
+    return counts;
+  }, [apps]);
+
   const filteredApps = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
     const list = apps.filter((app) => {
       const isConnected = connectedAppIds.has(app.id);
       const isInstalled = installedIds.has(app.id);
+      const itemType = app.itemType ?? "mcp-server";
+      const installMode = app.installMode ?? "remote-mcp";
+      const appDevices = installedByAppDevices.get(app.id) ?? [];
+      const matchesType = itemTypeFilter === "all" || itemType === itemTypeFilter;
+      const matchesMode = installModeFilter === "all" || installMode === installModeFilter;
+      const matchesDevice = deviceFilter === "all" || appDevices.includes(deviceFilter);
       const matchesStatus =
         statusFilter === "all" ||
         (statusFilter === "connected"
@@ -416,13 +474,23 @@ export function AppsMarketplaceSection() {
           app.sourceRepo ?? "",
           app.category,
           app.description,
+          itemType,
+          installMode,
           ...app.capabilities,
           ...(app.actionIds ?? []),
         ]
           .join(" ")
           .toLowerCase()
           .includes(needle);
-      return matchesStatus && matchesCategory && matchesProtocol && matchesQuery;
+      return (
+        matchesType &&
+        matchesMode &&
+        matchesDevice &&
+        matchesStatus &&
+        matchesCategory &&
+        matchesProtocol &&
+        matchesQuery
+      );
     });
 
     return [...list].sort((a, b) => {
@@ -442,11 +510,24 @@ export function AppsMarketplaceSection() {
       if (featDiff !== 0) return featDiff;
       return (b.actionsCount ?? 0) - (a.actionsCount ?? 0) || a.name.localeCompare(b.name);
     });
-  }, [apps, categoryFilter, connectedAppIds, installedIds, protocolFilter, query, sortMode, statusFilter]);
+  }, [
+    apps,
+    categoryFilter,
+    connectedAppIds,
+    deviceFilter,
+    installModeFilter,
+    installedByAppDevices,
+    installedIds,
+    itemTypeFilter,
+    protocolFilter,
+    query,
+    sortMode,
+    statusFilter,
+  ]);
 
   React.useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [categoryFilter, protocolFilter, query, sortMode, statusFilter]);
+  }, [categoryFilter, deviceFilter, installModeFilter, itemTypeFilter, protocolFilter, query, sortMode, statusFilter]);
 
   const visibleApps = React.useMemo(
     () => filteredApps.slice(0, visibleCount),
@@ -504,20 +585,17 @@ export function AppsMarketplaceSection() {
   };
 
   const toggleInstall = async (app: MarketplaceApp, currentlyInstalled: boolean) => {
+    if (!currentlyInstalled) {
+      setInstallDialogApp(app);
+      return;
+    }
     setBusyAppId(app.id);
     try {
-      const response = await authFetch(
-        currentlyInstalled
-          ? `/v1/apps/${encodeURIComponent(app.id)}`
-          : `/v1/apps/${encodeURIComponent(app.id)}/install`,
-        { method: currentlyInstalled ? "DELETE" : "POST" },
-      );
+      const response = await authFetch(`/v1/apps/${encodeURIComponent(app.id)}`, {
+        method: "DELETE",
+      });
       if (!response.ok) throw new Error("marketplace-action-failed");
-      toast.success(
-        currentlyInstalled
-          ? isAr ? "تمت إزالة المجموعة." : "Toolkit uninstalled."
-          : isAr ? "تم تثبيت المجموعة." : "Toolkit installed.",
-      );
+      toast.success(isAr ? "تمت إزالة العنصر." : "Item uninstalled.");
       await load();
     } catch {
       toast.error(isAr ? "تعذر تنفيذ العملية." : "The operation could not be completed.");
@@ -980,6 +1058,72 @@ export function AppsMarketplaceSection() {
         </div>
       </div>
 
+      {/* Unified Marketplace Type Tabs + Install Mode & Device Filters */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          className="flex flex-wrap items-center gap-1"
+          role="group"
+          aria-label={isAr ? "تصفية حسب نوع العنصر" : "Filter by Marketplace type"}
+        >
+          {([
+            ["all", isAr ? "الكل" : "All"],
+            ["agent", isAr ? "الوكلاء" : "Agents"],
+            ["mcp-server", isAr ? "خوادم MCP" : "MCP Servers"],
+            ["skill", isAr ? "المهارات" : "Skills"],
+            ["extension", isAr ? "الإضافات" : "Extensions"],
+          ] as const).map(([value, label]) => (
+            <Button
+              key={value}
+              type="button"
+              size="sm"
+              variant={itemTypeFilter === value ? "secondary" : "ghost"}
+              aria-pressed={itemTypeFilter === value}
+              onClick={() => setItemTypeFilter(value)}
+              className="min-h-9 gap-1.5 whitespace-nowrap"
+            >
+              <span>{label}</span>
+              <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                {itemTypeCounts[value]}
+              </span>
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={installModeFilter}
+            onValueChange={(value) => setInstallModeFilter(value as "all" | MarketplaceInstallMode)}
+          >
+            <SelectTrigger aria-label={isAr ? "وضع التثبيت" : "Install mode"} className="min-h-9 w-[160px] text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{isAr ? "كل الأوضاع" : "All Modes"}</SelectItem>
+              <SelectItem value="local-device">{isAr ? "محلي على الجهاز" : "Local Device"}</SelectItem>
+              <SelectItem value="remote-mcp">{isAr ? "خدمة MCP بعيدة" : "Remote MCP"}</SelectItem>
+              <SelectItem value="agent-bundle">{isAr ? "حزمة وكيل" : "Agent Bundle"}</SelectItem>
+              <SelectItem value="skill-bundle">{isAr ? "حزمة مهارة" : "Skill Bundle"}</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {devices.length > 0 && (
+            <Select value={deviceFilter} onValueChange={setDeviceFilter}>
+              <SelectTrigger aria-label={isAr ? "تصفية حسب الجهاز" : "Filter by device"} className="min-h-9 w-[170px] text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{isAr ? "جميع الأجهزة" : "All Devices"}</SelectItem>
+                {devices.map((dev) => (
+                  <SelectItem key={dev.id} value={dev.id}>
+                    {dev.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={isAr ? "تصفية حسب البروتوكول" : "Filter by protocol"}>
         <span className="text-xs font-medium text-muted-foreground">{isAr ? "البروتوكول:" : "Protocol:"}</span>
         {([
@@ -1074,6 +1218,9 @@ export function AppsMarketplaceSection() {
             onClick={() => {
               setQuery("");
               setStatusFilter("all");
+              setItemTypeFilter("all");
+              setInstallModeFilter("all");
+              setDeviceFilter("all");
               setCategoryFilter("all");
               setProtocolFilter("all");
             }}
@@ -1256,15 +1403,44 @@ export function AppsMarketplaceSection() {
                           {app.name}
                         </h3>
                         <p className="truncate text-[11px] text-muted-foreground">
-                          <span dir="ltr" className="font-medium">
-                            {protocolText}
+                          <span className="font-medium">
+                            {(app.itemType ?? "mcp-server") === "agent"
+                              ? isAr ? "وكيل" : "Agent"
+                              : (app.itemType ?? "mcp-server") === "skill"
+                                ? isAr ? "مهارة" : "Skill"
+                                : (app.itemType ?? "mcp-server") === "extension"
+                                  ? isAr ? "إضافة" : "Extension"
+                                  : isAr ? "خادم MCP" : "MCP Server"}
+                          </span>
+                          <span> · </span>
+                          <span>
+                            {(app.installMode ?? "remote-mcp") === "local-device"
+                              ? isAr ? "محلي" : "Local"
+                              : (app.installMode ?? "remote-mcp") === "agent-bundle"
+                                ? isAr ? "حزمة وكيل" : "Bundle"
+                                : (app.installMode ?? "remote-mcp") === "skill-bundle"
+                                  ? isAr ? "حزمة مهارة" : "Bundle"
+                                  : isAr ? "بعيد" : "Remote"}
                           </span>
                           <span> · </span>
                           <span className="tabular-nums">
                             {actionsCount > 0
-                              ? `${actionsCount} ${isAr ? "إجراءات" : "tools"}`
-                              : isAr ? "مخصص" : "Custom"}
+                              ? `${actionsCount} ${isAr ? "أداة" : "tools"}`
+                              : (app.promptsCount ?? 0) > 0
+                                ? `${app.promptsCount} ${isAr ? "أمر" : "prompts"}`
+                                : (app.resourcesCount ?? 0) > 0
+                                  ? `${app.resourcesCount} ${isAr ? "مورد" : "res"}`
+                                  : protocolText}
                           </span>
+                          {(installedByAppDevices.get(app.id)?.length ?? 0) > 0 && (
+                            <>
+                              <span> · </span>
+                              <span className="tabular-nums">
+                                {installedByAppDevices.get(app.id)?.length}{" "}
+                                {isAr ? "جهاز" : "dev"}
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
                     </button>
@@ -1360,25 +1536,52 @@ export function AppsMarketplaceSection() {
                       <Button
                         type="button"
                         size="sm"
-                        variant={isConnected ? "secondary" : "default"}
-                        className="min-h-10 shrink-0 whitespace-nowrap"
+                        variant={
+                          recentlyInstalledAppId === app.id
+                            ? "outline"
+                            : isInstalled || isConnected
+                              ? "secondary"
+                              : "default"
+                        }
+                        className={`min-h-10 shrink-0 whitespace-nowrap transition-colors ${
+                          recentlyInstalledAppId === app.id
+                            ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                            : ""
+                        }`}
                         disabled={isOAuthBusy}
-                        onClick={() => handleConnectClick(app)}
+                        onClick={() => setInstallDialogApp(app)}
                       >
-                        {app.oauthSupported ? (
-                          <ShieldCheck className="size-3.5" aria-hidden="true" />
-                        ) : (
-                          <Plus className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>
-                          {isOAuthBusy
-                            ? isAr ? "جارٍ..." : "Opening..."
-                            : isConnected
-                              ? isAr ? "إضافة حساب" : "Add Account"
-                              : app.authStrategy === "github-app" || oauthProviders[app.id]?.authStrategy === "github-app"
-                                ? isAr ? "تثبيت وربط" : "Install & Connect"
-                                : isAr ? "ربط" : "Connect"}
-                        </span>
+                        <AnimatePresence mode="wait" initial={false}>
+                          {recentlyInstalledAppId === app.id ? (
+                            <motion.span
+                              key="just-installed"
+                              initial={{ scale: 0.7, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              exit={{ scale: 0.85, opacity: 0 }}
+                              transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                              className="inline-flex items-center gap-1.5"
+                            >
+                              <Check className="size-3.5" aria-hidden="true" />
+                              <span>{isAr ? "تم التثبيت" : "Installed"}</span>
+                            </motion.span>
+                          ) : (
+                            <motion.span
+                              key="install-default"
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              exit={{ opacity: 0 }}
+                              transition={{ duration: 0.14 }}
+                              className="inline-flex items-center gap-1.5"
+                            >
+                              <Plus className="size-3.5" aria-hidden="true" />
+                              <span>
+                                {isInstalled
+                                  ? isAr ? "تثبيت على جهاز" : "Attach Device"
+                                  : isAr ? "تثبيت" : "Install"}
+                              </span>
+                            </motion.span>
+                          )}
+                        </AnimatePresence>
                       </Button>
                     </div>
                   </div>
@@ -1423,6 +1626,27 @@ export function AppsMarketplaceSection() {
         onLaunchOAuth={launchOAuthPopup}
         onOpenCustomApps={() => setActiveView("custom")}
         connectingOAuth={Boolean(connectDialogApp && connectingOAuthAppId === connectDialogApp.id)}
+      />
+
+      {/* Mandatory Single-Device Marketplace Install Dialog */}
+      <MarketplaceInstallDialog
+        app={installDialogApp}
+        devices={devices}
+        {...(deviceFilter !== "all" ? { defaultDeviceId: deviceFilter } : {})}
+        onClose={() => setInstallDialogApp(null)}
+        onInstalled={async (_deviceId, appId) => {
+          if (appId) {
+            setRecentlyInstalledAppId(appId);
+            if (installedFlashRef.current !== null) {
+              window.clearTimeout(installedFlashRef.current);
+            }
+            installedFlashRef.current = window.setTimeout(() => {
+              setRecentlyInstalledAppId(null);
+              installedFlashRef.current = null;
+            }, 2800);
+          }
+          await load();
+        }}
       />
 
       {/* 5-Tab Toolkit Detail Drawer */}

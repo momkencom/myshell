@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import type {
   CorrelationEnvelope,
-  DevicePluginRuntimePayload,
   DevicePolicyConfig,
   LifecycleState,
+  LocalMcpRuntimePayload,
   OperationRisk,
 } from "@myshell/contracts";
 import type WebSocket from "ws";
@@ -35,7 +36,7 @@ export interface LiveAgentCommandPayload {
   text?: string;
   sessionId?: string;
   fullPage?: boolean;
-  pluginPayload?: DevicePluginRuntimePayload;
+  pluginPayload?: LocalMcpRuntimePayload;
   approvalGranted?: boolean;
   approvalToken?: string;
   source?: "mcp" | "console" | "internal";
@@ -51,6 +52,16 @@ export interface LiveAgentResponsePayload {
   imageMimeType?: string;
   redactedCount: number;
   truncated?: boolean;
+}
+
+export interface AgentTunnelPingResult {
+  ok: boolean;
+  deviceId: string;
+  liveTunnelConnected: boolean;
+  latencyMs?: number;
+  connectedAt?: string;
+  lastHeartbeatAt?: string;
+  error?: "agent-websocket-not-connected" | "ping-timeout" | "ping-failed";
 }
 
 interface PendingDispatch {
@@ -152,6 +163,108 @@ export class RelayCoordinator {
       }
     }
     return ids;
+  }
+
+  /**
+   * Sends an RFC 6455 WebSocket ping frame with a random nonce payload and measures
+   * the matching pong round-trip latency in milliseconds.
+   */
+  async pingAgent(deviceId: string, timeoutMs = 5_000): Promise<AgentTunnelPingResult> {
+    const entry = this.sockets.get(deviceId);
+    if (!entry || entry.socket.readyState !== 1) {
+      return {
+        ok: false,
+        deviceId,
+        liveTunnelConnected: false,
+        error: "agent-websocket-not-connected",
+      };
+    }
+
+    const nonce = crypto.randomBytes(16);
+    const startMs = performance.now();
+
+    return new Promise<AgentTunnelPingResult>((resolve) => {
+      let settled = false;
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        entry.socket.off("pong", onPong);
+        entry.socket.off("close", onClose);
+        entry.socket.off("error", onError);
+      };
+
+      const finish = (result: AgentTunnelPingResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+
+      const onPong = (data: Buffer) => {
+        if (!Buffer.isBuffer(data) || !data.equals(nonce)) return;
+        const latencyMs = Math.max(0, Math.round((performance.now() - startMs) * 10) / 10);
+        this.touchAgentHeartbeat(deviceId);
+        finish({
+          ok: true,
+          deviceId,
+          liveTunnelConnected: true,
+          latencyMs,
+          connectedAt: entry.connectedAt,
+          lastHeartbeatAt: entry.lastHeartbeatAt,
+        });
+      };
+
+      const onClose = () => {
+        finish({
+          ok: false,
+          deviceId,
+          liveTunnelConnected: false,
+          error: "agent-websocket-not-connected",
+        });
+      };
+
+      const onError = () => {
+        finish({
+          ok: false,
+          deviceId,
+          liveTunnelConnected: entry.socket.readyState === 1,
+          error: "ping-failed",
+        });
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          deviceId,
+          liveTunnelConnected: entry.socket.readyState === 1,
+          error: "ping-timeout",
+        });
+      }, timeoutMs);
+
+      entry.socket.on("pong", onPong);
+      entry.socket.once("close", onClose);
+      entry.socket.once("error", onError);
+
+      try {
+        entry.socket.ping(nonce, undefined, (err) => {
+          if (err) {
+            finish({
+              ok: false,
+              deviceId,
+              liveTunnelConnected: entry.socket.readyState === 1,
+              error: "ping-failed",
+            });
+          }
+        });
+      } catch {
+        finish({
+          ok: false,
+          deviceId,
+          liveTunnelConnected: entry.socket.readyState === 1,
+          error: "ping-failed",
+        });
+      }
+    });
   }
 
   handleAgentResponse(payload: LiveAgentResponsePayload): void {

@@ -4,7 +4,9 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
+  Cpu,
   Database,
   KeyRound,
   PlugZap,
@@ -12,7 +14,7 @@ import {
   ShieldAlert,
   Users,
 } from "lucide-react";
-import { useAdmin } from "@/components/admin-providers";
+import { useAdmin, useAdminStream } from "@/components/admin-providers";
 import {
   EmptyState,
   KpiTile,
@@ -31,6 +33,7 @@ import { formatBytes, formatRelativeTime, formatUptime } from "@/lib/utils";
 
 export default function AdminOverviewPage() {
   const { ar, refreshNonce } = useAdmin();
+  const stream = useAdminStream();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [recentLogs, setRecentLogs] = useState<AdminExecutionLogRecord[]>([]);
   const [recentAudit, setRecentAudit] = useState<AdminPlatformAuditResponse["auditEvents"]>([]);
@@ -111,13 +114,13 @@ export default function AdminOverviewPage() {
             />
             <KpiTile
               label={ar ? "الأجهزة والأنفاق الحية" : "Devices & Live Tunnels"}
-              value={overview.devices.total}
+              value={stream.status?.totalDevices ?? overview.devices.total}
               meta={
                 ar
-                  ? `${overview.devices.online} متصل · ${overview.devices.liveTunnels} نفق حي · ${overview.devices.revoked} ملغى`
-                  : `${overview.devices.online} online · ${overview.devices.liveTunnels} live WS · ${overview.devices.revoked} revoked`
+                  ? `${stream.status?.onlineDevices ?? overview.devices.online} متصل · ${stream.status?.liveTunnels ?? overview.devices.liveTunnels} نفق حي · ${overview.devices.revoked} ملغى`
+                  : `${stream.status?.onlineDevices ?? overview.devices.online} online · ${stream.status?.liveTunnels ?? overview.devices.liveTunnels} live WS · ${overview.devices.revoked} revoked`
               }
-              tone={overview.devices.liveTunnels > 0 ? "positive" : "neutral"}
+              tone={(stream.status?.liveTunnels ?? overview.devices.liveTunnels) > 0 ? "positive" : "neutral"}
               icon={<Server className="h-4 w-4" />}
             />
             <KpiTile
@@ -144,13 +147,13 @@ export default function AdminOverviewPage() {
             />
             <KpiTile
               label={ar ? "الموافقات المعلقة" : "Pending Approvals"}
-              value={overview.security.pendingApprovals}
+              value={stream.status?.pendingApprovals ?? overview.security.pendingApprovals}
               meta={
                 ar
                   ? `من إجمالي ${overview.security.totalApprovals} · ${overview.security.deniedOps} عملية مرفوضة`
                   : `of ${overview.security.totalApprovals} total · ${overview.security.deniedOps} denied ops`
               }
-              tone={overview.security.pendingApprovals > 0 ? "warning" : "neutral"}
+              tone={(stream.status?.pendingApprovals ?? overview.security.pendingApprovals) > 0 ? "warning" : "neutral"}
               icon={<ShieldAlert className="h-4 w-4" />}
             />
             <KpiTile
@@ -266,7 +269,7 @@ export default function AdminOverviewPage() {
                 <div className="flex items-center justify-between px-4 py-2.5">
                   <dt className="text-muted-foreground">{ar ? "المهام الجارية" : "Jobs (Running/Queued)"}</dt>
                   <dd className="tabular-nums text-foreground">
-                    {overview.jobs.running} / {overview.jobs.queued}
+                    {stream.status?.runningJobs ?? overview.jobs.running} / {stream.status?.queuedJobs ?? overview.jobs.queued}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between px-4 py-2.5">
@@ -284,6 +287,158 @@ export default function AdminOverviewPage() {
                     </dd>
                   </div>
                 ) : null}
+              </dl>
+            </SurfaceCard>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-3">
+            <SurfaceCard
+              title={ar ? "المهام في الخلفية (مباشر)" : "Background Jobs (Live)"}
+              description={
+                stream.hasSnapshot
+                  ? ar
+                    ? `${stream.status?.runningJobs ?? 0} قيد التشغيل · ${stream.status?.queuedJobs ?? 0} بالانتظار`
+                    : `${stream.status?.runningJobs ?? 0} running · ${stream.status?.queuedJobs ?? 0} queued`
+                  : ar
+                    ? "بانتظار البث المباشر..."
+                    : "Waiting for SSE stream..."
+              }
+            >
+              {!stream.hasSnapshot ? (
+                <LoadingBlock rows={3} />
+              ) : stream.jobs.length === 0 ? (
+                <EmptyState
+                  icon={<Activity className="h-5 w-5" />}
+                  title={ar ? "لا توجد مهام خلفية حالياً" : "No background jobs yet"}
+                />
+              ) : (
+                <div className="divide-y divide-border/60 max-h-72 overflow-y-auto">
+                  {stream.jobs.slice(0, 8).map((job) => (
+                    <div key={job.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <p className="truncate font-mono font-medium text-foreground">
+                          {job.toolName}
+                        </p>
+                        <p className="truncate text-muted-foreground">
+                          {job.deviceName} · {formatRelativeTime(job.updatedAt, ar)}
+                        </p>
+                      </div>
+                      <StatusDot
+                        tone={
+                          job.status === "completed" || job.status === "succeeded"
+                            ? "positive"
+                            : job.status === "failed" || job.status === "error"
+                              ? "danger"
+                              : "warning"
+                        }
+                        label={job.status}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SurfaceCard>
+
+            <SurfaceCard
+              title={ar ? "تنبيهات موارد الأجهزة" : "Device Resource Alerts"}
+              description={
+                stream.hasSnapshot
+                  ? ar
+                    ? `${stream.status?.criticalAlerts ?? 0} حرج · ${stream.status?.warningAlerts ?? 0} تحذير`
+                    : `${stream.status?.criticalAlerts ?? 0} critical · ${stream.status?.warningAlerts ?? 0} warning`
+                  : ar
+                    ? "فحص مستمر عبر SSE"
+                    : "Live threshold monitoring"
+              }
+              actions={
+                <Link href="/devices" className="text-xs font-medium text-primary hover:underline">
+                  {ar ? "الأجهزة" : "Fleet"}
+                </Link>
+              }
+            >
+              {!stream.hasSnapshot ? (
+                <LoadingBlock rows={3} />
+              ) : stream.alerts.length === 0 ? (
+                <EmptyState
+                  icon={<Cpu className="h-5 w-5" />}
+                  title={ar ? "جميع موارد الأجهزة ضمن الحدود" : "All devices within healthy thresholds"}
+                />
+              ) : (
+                <div className="divide-y divide-border/60 max-h-72 overflow-y-auto">
+                  {stream.alerts.slice(0, 8).map((alert) => (
+                    <div key={alert.id} className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 font-medium text-foreground">
+                          <AlertTriangle
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              alert.severity === "critical"
+                                ? "text-rose-500"
+                                : "text-amber-500"
+                            }`}
+                          />
+                          <span className="truncate">{alert.deviceName}</span>
+                        </p>
+                        <p className="truncate text-muted-foreground">{alert.message}</p>
+                      </div>
+                      <StatusDot
+                        tone={alert.severity === "critical" ? "danger" : "warning"}
+                        label={alert.severity}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </SurfaceCard>
+
+            <SurfaceCard
+              title={ar ? "الحالة التشغيلية المباشرة" : "Operational Status"}
+              description={
+                stream.connectionState === "connected"
+                  ? ar
+                    ? "متصل عبر Server-Sent Events"
+                    : "Connected via Server-Sent Events"
+                  : ar
+                    ? `حالة الاتصال: ${stream.connectionState}`
+                    : `Stream state: ${stream.connectionState}`
+              }
+            >
+              <dl className="divide-y divide-border/60 text-xs">
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <dt className="text-muted-foreground">{ar ? "الحالة العامة" : "Platform Health"}</dt>
+                  <dd>
+                    <StatusDot
+                      tone={
+                        stream.status?.health === "operational"
+                          ? "positive"
+                          : stream.status?.health === "critical"
+                            ? "danger"
+                            : "warning"
+                      }
+                      label={stream.status?.health ?? "connecting"}
+                    />
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <dt className="text-muted-foreground">{ar ? "أنفاق WS الحية" : "Live WS Tunnels"}</dt>
+                  <dd className="tabular-nums font-medium text-foreground">
+                    {stream.status?.liveTunnels ?? overview.devices.liveTunnels} /{" "}
+                    {stream.status?.totalDevices ?? overview.devices.total}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <dt className="text-muted-foreground">{ar ? "حالة اتصال SSE" : "SSE Transport"}</dt>
+                  <dd className="font-mono text-foreground">{stream.connectionState}</dd>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <dt className="text-muted-foreground">{ar ? "محاولات إعادة الاتصال" : "Reconnect Attempts"}</dt>
+                  <dd className="tabular-nums text-foreground">{stream.attempt}</dd>
+                </div>
+                <div className="flex items-center justify-between px-4 py-2.5">
+                  <dt className="text-muted-foreground">{ar ? "آخر تحديث بث" : "Last Stream Event"}</dt>
+                  <dd className="tabular-nums text-muted-foreground">
+                    {stream.lastEventAt ? formatRelativeTime(stream.lastEventAt, ar) : "—"}
+                  </dd>
+                </div>
               </dl>
             </SurfaceCard>
           </div>

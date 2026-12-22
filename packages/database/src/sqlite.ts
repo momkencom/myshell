@@ -1489,17 +1489,31 @@ export class MyShellSqliteRepository {
 
   // --- Apps Marketplace ---
 
-  async listAppInstallations(userUid: string): Promise<AppInstallationRecord[]> {
+  async listAppInstallations(userUid: string, deviceId?: string): Promise<AppInstallationRecord[]> {
     try {
+      const cond = deviceId
+        ? and(eq(appInstallations.userUid, userUid), eq(appInstallations.deviceId, deviceId))
+        : eq(appInstallations.userUid, userUid);
       const rows = await db
         .select()
         .from(appInstallations)
-        .where(eq(appInstallations.userUid, userUid))
+        .where(cond)
         .orderBy(desc(appInstallations.installedAt));
       return rows.map((row) => ({
         id: row.id,
         appId: row.appId,
+        deviceId: row.deviceId,
+        installMode: (row.installMode as AppInstallationRecord["installMode"]) || "remote-mcp",
         enabled: row.enabled,
+        status: (row.status as AppInstallationRecord["status"]) || "installed",
+        exposeViaMcp: row.exposeViaMcp,
+        defaultRisk: (row.defaultRisk as AppInstallationRecord["defaultRisk"]) || "write",
+        ...(row.endpointUrl ? { endpointUrl: row.endpointUrl } : {}),
+        localConfig: row.localConfigJson ?? null,
+        authMode: row.authMode,
+        ...(row.lastHealthAt ? { lastHealthAt: row.lastHealthAt } : {}),
+        ...(row.lastHealthMessage ? { lastHealthMessage: row.lastHealthMessage } : {}),
+        ...(row.lastError ? { lastError: row.lastError } : {}),
         installedAt: row.installedAt,
         updatedAt: row.updatedAt,
       }));
@@ -1508,7 +1522,20 @@ export class MyShellSqliteRepository {
     }
   }
 
-  async installApp(userUid: string, appId: string): Promise<AppInstallationRecord> {
+  async installApp(
+    userUid: string,
+    appId: string,
+    deviceId: string,
+    options?: {
+      installMode?: AppInstallationRecord["installMode"];
+      endpointUrl?: string;
+      localConfig?: AppInstallationRecord["localConfig"];
+      exposeViaMcp?: boolean;
+      defaultRisk?: AppInstallationRecord["defaultRisk"];
+      authMode?: string;
+      promptOverrides?: Record<string, string>;
+    },
+  ): Promise<AppInstallationRecord> {
     try {
       const now = new Date().toISOString();
       const id = `appinst-${crypto.randomUUID().slice(0, 12)}`;
@@ -1516,23 +1543,46 @@ export class MyShellSqliteRepository {
         id,
         userUid,
         appId,
+        deviceId,
+        installMode: options?.installMode ?? "remote-mcp",
         enabled: true,
+        status: "installed",
+        exposeViaMcp: options?.exposeViaMcp ?? true,
+        defaultRisk: options?.defaultRisk ?? "write",
+        endpointUrl: options?.endpointUrl ?? null,
+        localConfigJson: options?.localConfig ?? null,
+        authMode: options?.authMode ?? "none",
+        promptOverridesJson: options?.promptOverrides ? JSON.stringify(options.promptOverrides) : null,
         installedAt: now,
         updatedAt: now,
       }).onConflictDoNothing({
-        target: [appInstallations.userUid, appInstallations.appId],
+        target: [appInstallations.userUid, appInstallations.appId, appInstallations.deviceId],
       });
       const rows = await db
         .select()
         .from(appInstallations)
-        .where(and(eq(appInstallations.userUid, userUid), eq(appInstallations.appId, appId)))
+        .where(
+          and(
+            eq(appInstallations.userUid, userUid),
+            eq(appInstallations.appId, appId),
+            eq(appInstallations.deviceId, deviceId),
+          ),
+        )
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("app-installation-not-created");
       return {
         id: row.id,
         appId: row.appId,
+        deviceId: row.deviceId,
+        installMode: (row.installMode as AppInstallationRecord["installMode"]) || "remote-mcp",
         enabled: row.enabled,
+        status: (row.status as AppInstallationRecord["status"]) || "installed",
+        exposeViaMcp: row.exposeViaMcp,
+        defaultRisk: (row.defaultRisk as AppInstallationRecord["defaultRisk"]) || "write",
+        ...(row.endpointUrl ? { endpointUrl: row.endpointUrl } : {}),
+        localConfig: row.localConfigJson ?? null,
+        authMode: row.authMode,
         installedAt: row.installedAt,
         updatedAt: row.updatedAt,
       };
@@ -1541,11 +1591,18 @@ export class MyShellSqliteRepository {
     }
   }
 
-  async uninstallApp(userUid: string, appId: string): Promise<boolean> {
+  async uninstallApp(userUid: string, appId: string, deviceId?: string): Promise<boolean> {
     try {
+      const cond = deviceId
+        ? and(
+            eq(appInstallations.userUid, userUid),
+            eq(appInstallations.appId, appId),
+            eq(appInstallations.deviceId, deviceId),
+          )
+        : and(eq(appInstallations.userUid, userUid), eq(appInstallations.appId, appId));
       const rows = await db
         .delete(appInstallations)
-        .where(and(eq(appInstallations.userUid, userUid), eq(appInstallations.appId, appId)))
+        .where(cond)
         .returning({ id: appInstallations.id });
       return rows.length > 0;
     } catch (error) {

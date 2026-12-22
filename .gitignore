@@ -10,6 +10,8 @@ data/*.sqlite*
 **/data/*.sqlite*
 data/.myshell-vault.key
 **/data/.myshell-vault.key
+data/.host-agent*.json
+**/data/.host-agent*.json
 data/backups/
 **/data/backups/
 apps/*/node_modules

@@ -18,8 +18,9 @@ import {
 import type { Platform } from "@myshell/contracts";
 import type { Request } from "express";
 import { resolveLocalSession } from "../auth/local-auth.js";
-import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import { HostDeviceService } from "./host-device.service.js";
 import {
   getAgentDistributionStatus,
   resolvePublicOrigin,
@@ -57,7 +58,10 @@ function enforceEnrollmentRateLimit(req: Request): void {
 
 @Controller("v1")
 export class DevicesController {
-  constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+  constructor(
+    @Inject(MyShellStore) private readonly store: MyShellStore,
+    @Inject(HostDeviceService) private readonly hostDeviceService: HostDeviceService,
+  ) {}
 
   @UseGuards(LocalSessionGuard)
   @Get("devices")
@@ -74,6 +78,25 @@ export class DevicesController {
     if (status) filters.status = status;
     if (q) filters.q = q;
     return { devices: await this.store.listDevices(uid, filters) };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Get("devices/host/status")
+  async getHostDeviceStatus(@CurrentUser() user: { uid: string; isAdmin: boolean }) {
+    return this.hostDeviceService.getHostDeviceStatus(user);
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/host/enroll")
+  async enrollHostDevice(
+    @CurrentUser() user: { uid: string; isAdmin: boolean },
+    @Body() body?: { name?: string },
+  ) {
+    const name = typeof body?.name === "string" ? body.name.trim().slice(0, 64) : undefined;
+    return this.hostDeviceService.enrollHostDevice(user, {
+      ...(name ? { name } : {}),
+      connectTunnel: true,
+    });
   }
 
   @UseGuards(LocalSessionGuard)
@@ -103,6 +126,19 @@ export class DevicesController {
     @Param("id") id: string,
   ) {
     const result = await this.store.collectDeviceMetrics(uid, id, uid);
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
+    }
+    return result;
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/ping")
+  async pingDevice(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+  ) {
+    const result = await this.store.pingDeviceTunnel(uid, id);
     if (result.error === "device-not-found") {
       throw new NotFoundException({ error: "device-not-found", id });
     }

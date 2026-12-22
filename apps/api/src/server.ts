@@ -7,8 +7,9 @@ import { bootstrapPersistentVaultKey, getSqliteFilePath } from "@myshell/databas
 import { AppModule } from "./app.module.js";
 import { ApiExceptionFilter } from "./auth/http-exception.filter.js";
 import { MyShellStore } from "./store/myshell.store.js";
+import { HostDeviceService } from "./devices/host-device.service.js";
 
-export { MyShellStore };
+export { MyShellStore, HostDeviceService };
 
 export async function mountNestApi(expressApp: Express): Promise<INestApplication> {
   if (process.env["VITEST"] !== "true") {

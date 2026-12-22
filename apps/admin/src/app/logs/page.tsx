@@ -18,6 +18,7 @@ import {
   type AdminMcpGatewaysResponse,
   type AdminPlatformAuditResponse,
 } from "@/lib/admin-types";
+import { computeReconnectDelayMs } from "@/lib/sse-backoff";
 import { formatDateTime } from "@/lib/utils";
 
 type LogTab = "executions" | "gateway" | "audit" | "roles";
@@ -40,6 +41,8 @@ export default function AdminLogsPage() {
   const [loading, setLoading] = useState(true);
 
   const [streamConnected, setStreamConnected] = useState(false);
+  const [retryAttempt, setRetryAttempt] = useState(0);
+  const [nextRetryMs, setNextRetryMs] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +68,8 @@ export default function AdminLogsPage() {
 
     if (!liveStream) {
       setStreamConnected(false);
+      setRetryAttempt(0);
+      setNextRetryMs(null);
       void loadRest();
       return () => {
         cancelled = true;
@@ -76,10 +81,17 @@ export default function AdminLogsPage() {
     if (sourceFilter !== "all") streamParams.set("source", sourceFilter);
     if (statusFilter !== "all") streamParams.set("status", statusFilter);
     const streamQuery = streamParams.toString();
-    const sse = new EventSource(
-      `/v1/admin/logs/stream${streamQuery ? `?${streamQuery}` : ""}`,
-      { withCredentials: true },
-    );
+
+    let attempt = 0;
+    let sse: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
 
     const applyPayload = (raw: string) => {
       if (cancelled) return;
@@ -98,26 +110,58 @@ export default function AdminLogsPage() {
       }
     };
 
-    sse.onopen = () => {
-      if (!cancelled) setStreamConnected(true);
-    };
-    sse.addEventListener("snapshot", (ev) => {
-      if (!cancelled) setStreamConnected(true);
-      applyPayload((ev as MessageEvent<string>).data);
-    });
-    sse.addEventListener("update", (ev) => {
-      applyPayload((ev as MessageEvent<string>).data);
-    });
-    sse.onerror = () => {
-      if (!cancelled) {
+    const connect = () => {
+      if (cancelled) return;
+      clearRetry();
+      const es = new EventSource(
+        `/v1/admin/logs/stream${streamQuery ? `?${streamQuery}` : ""}`,
+        { withCredentials: true },
+      );
+      sse = es;
+
+      es.onopen = () => {
+        if (cancelled) return;
+        attempt = 0;
+        setRetryAttempt(0);
+        setNextRetryMs(null);
+        setStreamConnected(true);
+      };
+      es.addEventListener("snapshot", (ev) => {
+        if (cancelled) return;
+        attempt = 0;
+        setRetryAttempt(0);
+        setNextRetryMs(null);
+        setStreamConnected(true);
+        applyPayload((ev as MessageEvent<string>).data);
+      });
+      es.addEventListener("update", (ev) => {
+        applyPayload((ev as MessageEvent<string>).data);
+      });
+      es.onerror = () => {
+        if (cancelled) return;
+        es.close();
+        if (sse === es) sse = null;
         setStreamConnected(false);
         setLoading(false);
-      }
+        const delayMs = computeReconnectDelayMs(attempt);
+        attempt += 1;
+        setRetryAttempt(attempt);
+        setNextRetryMs(delayMs);
+        retryTimer = setTimeout(() => {
+          connect();
+        }, delayMs);
+      };
     };
+
+    connect();
 
     return () => {
       cancelled = true;
-      sse.close();
+      clearRetry();
+      if (sse) {
+        sse.close();
+        sse = null;
+      }
       setStreamConnected(false);
     };
   }, [refreshNonce, sourceFilter, statusFilter, liveStream]);
@@ -276,9 +320,13 @@ export default function AdminLogsPage() {
                     ? ar
                       ? "بث مباشر (SSE)"
                       : "Live SSE"
-                    : ar
-                      ? "جارٍ الاتصال..."
-                      : "Connecting..."
+                    : retryAttempt > 0
+                      ? ar
+                        ? `إعادة #${retryAttempt}${nextRetryMs ? ` (${Math.ceil(nextRetryMs / 1000)}ث)` : ""}`
+                        : `Retry #${retryAttempt}${nextRetryMs ? ` (${Math.ceil(nextRetryMs / 1000)}s)` : ""}`
+                      : ar
+                        ? "جارٍ الاتصال..."
+                        : "Connecting..."
                   : ar
                     ? "متوقف"
                     : "Paused"}

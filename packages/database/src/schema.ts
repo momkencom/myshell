@@ -230,16 +230,97 @@ export const envVariables = sqliteTable("env_variables", {
   index("idx_env_variables_key").on(table.userUid, table.key),
 ]);
 
+export interface DbMarketplaceInstallStep {
+  label: string;
+  command: string;
+  args: string[];
+  workingSubdir?: string;
+}
+
+export interface DbMarketplaceLocalConfig {
+  sourceType?: "catalog" | "github" | "package" | "local";
+  sourceUrl?: string;
+  sourceRef?: string;
+  packageSpec?: string;
+  localPath?: string;
+  transport: "stdio-mcp" | "http-mcp" | "local-http" | "dual-http-mcp";
+  installSteps?: DbMarketplaceInstallStep[];
+  prerequisites?: string[];
+  command?: string;
+  args?: string[];
+  workingSubdir?: string;
+  httpHost?: string;
+  httpPort?: number;
+  healthPath?: string;
+  mcpCommand?: string;
+  mcpArgs?: string[];
+  mcpEndpointPath?: string;
+  suggestedEnvKeys?: string[];
+  defaultRisk?: DbRisk;
+  defaultAuthMode?: "none" | "bearer" | "api-key" | "basic" | "custom-headers" | "oauth2";
+}
+
+export interface DbMarketplacePromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface DbMarketplacePrompt {
+  name: string;
+  title?: string;
+  description: string;
+  arguments?: DbMarketplacePromptArgument[];
+  template: string;
+}
+
+export interface DbMarketplaceResource {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+  content: string;
+}
+
+export interface DbDiscoveredItemTool {
+  toolName: string;
+  namespacedName: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  risk: DbRisk;
+  enabled: boolean;
+  lastDiscoveredAt?: string;
+}
+
 export const appInstallations = sqliteTable("app_installations", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   appId: text("app_id").notNull(),
+  deviceId: text("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
+  installMode: text("install_mode").notNull().default("remote-mcp"),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  status: text("status").notNull().default("installed"),
+  exposeViaMcp: integer("expose_via_mcp", { mode: "boolean" }).notNull().default(true),
+  defaultRisk: text("default_risk").notNull().default("write"),
+  endpointUrl: text("endpoint_url"),
+  localConfigJson: text("local_config_json", { mode: "json" }).$type<DbMarketplaceLocalConfig | null>(),
+  authMode: text("auth_mode").notNull().default("none"),
+  authConfigJson: text("auth_config_json"),
+  authSecretsJson: text("auth_secrets_json"),
+  envConfigJson: text("env_config_json"),
+  envSecretsJson: text("env_secrets_json"),
+  promptOverridesJson: text("prompt_overrides_json"),
+  discoveredToolsJson: text("discovered_tools_json", { mode: "json" }).$type<DbDiscoveredItemTool[] | null>(),
+  lastHealthAt: text("last_health_at"),
+  lastHealthMessage: text("last_health_message"),
+  lastError: text("last_error"),
+  lastLogsJson: text("last_logs_json"),
   installedAt: text("installed_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
   index("idx_app_installations_user_uid").on(table.userUid),
-  uniqueIndex("uq_app_installations_user_app").on(table.userUid, table.appId),
+  index("idx_app_installations_user_device").on(table.userUid, table.deviceId),
+  uniqueIndex("uq_app_installations_user_app_device").on(table.userUid, table.appId, table.deviceId),
 ]);
 
 export const appAccounts = sqliteTable("app_accounts", {
@@ -500,11 +581,18 @@ export const marketplaceAppCatalog = sqliteTable("marketplace_app_catalog", {
   logoUrl: text("logo_url"),
   sourceRepo: text("source_repo"),
   plannedTriggersJson: text("planned_triggers_json", { mode: "json" }).$type<string[]>(),
+  itemType: text("item_type").notNull().default("mcp-server"),
+  installMode: text("install_mode").notNull().default("remote-mcp"),
+  localConfigJson: text("local_config_json", { mode: "json" }).$type<DbMarketplaceLocalConfig | null>(),
+  instructionsMarkdown: text("instructions_markdown"),
+  promptsJson: text("prompts_json", { mode: "json" }).$type<DbMarketplacePrompt[] | null>(),
+  resourcesJson: text("resources_json", { mode: "json" }).$type<DbMarketplaceResource[] | null>(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
   index("idx_marketplace_catalog_owner_uid").on(table.ownerUid),
   index("idx_marketplace_catalog_visibility").on(table.visibility, table.isPublished),
+  index("idx_marketplace_catalog_item_type").on(table.itemType, table.installMode, table.isPublished),
 ]);
 
 export const marketplaceAppToolDefinitions = sqliteTable("marketplace_app_tool_definitions", {
@@ -535,100 +623,6 @@ export const webauthnCredentials = sqliteTable("webauthn_credentials", {
   lastUsedAt: text("last_used_at"),
 }, (table) => [
   index("idx_webauthn_credentials_user_uid").on(table.userUid),
-]);
-
-export const devicePlugins = sqliteTable("device_plugins", {
-  id: text("id").primaryKey(),
-  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
-  deviceId: text("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
-  slug: text("slug").notNull(),
-  name: text("name").notNull(),
-  description: text("description").notNull().default(""),
-  recipeId: text("recipe_id"),
-  sourceType: text("source_type").notNull(),
-  sourceUrl: text("source_url"),
-  sourceRef: text("source_ref"),
-  packageSpec: text("package_spec"),
-  localPath: text("local_path"),
-  transport: text("transport").notNull(),
-  installStepsJson: text("install_steps_json"),
-  command: text("command"),
-  argsJson: text("args_json"),
-  workingSubdir: text("working_subdir"),
-  httpHost: text("http_host").default("127.0.0.1"),
-  httpPort: integer("http_port"),
-  healthPath: text("health_path").default("/health"),
-  mcpCommand: text("mcp_command"),
-  mcpArgsJson: text("mcp_args_json"),
-  mcpEndpointPath: text("mcp_endpoint_path").default("/mcp"),
-  authMode: text("auth_mode").notNull().default("none"),
-  authConfigJson: text("auth_config_json"),
-  authSecretsJson: text("auth_secrets_json"),
-  envConfigJson: text("env_config_json"),
-  envSecretsJson: text("env_secrets_json"),
-  defaultRisk: text("default_risk").notNull().default("write"),
-  exposeViaMcp: integer("expose_via_mcp", { mode: "boolean" }).notNull().default(true),
-  status: text("status").notNull().default("not-installed"),
-  lastHealthAt: text("last_health_at"),
-  lastHealthMessage: text("last_health_message"),
-  lastError: text("last_error"),
-  lastLogsJson: text("last_logs_json"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-}, (table) => [
-  uniqueIndex("uidx_device_plugins_device_slug").on(table.deviceId, table.slug),
-  index("idx_device_plugins_user_device").on(table.userUid, table.deviceId),
-]);
-
-export const devicePluginTools = sqliteTable("device_plugin_tools", {
-  id: text("id").primaryKey(),
-  pluginId: text("plugin_id").notNull().references(() => devicePlugins.id, { onDelete: "cascade" }),
-  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
-  deviceId: text("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
-  toolName: text("tool_name").notNull(),
-  namespacedName: text("namespaced_name").notNull(),
-  description: text("description").notNull().default(""),
-  inputSchemaJson: text("input_schema_json"),
-  risk: text("risk").notNull().default("write"),
-  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
-  lastDiscoveredAt: text("last_discovered_at").notNull(),
-}, (table) => [
-  uniqueIndex("uidx_device_plugin_tools_plugin_name").on(table.pluginId, table.toolName),
-  index("idx_device_plugin_tools_user_enabled").on(table.userUid, table.enabled),
-]);
-
-export const devicePluginRecipes = sqliteTable("device_plugin_recipes", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  category: text("category").notNull().default("mcp"),
-  descriptionEn: text("description_en").notNull(),
-  descriptionAr: text("description_ar").notNull(),
-  repoUrl: text("repo_url"),
-  defaultBranch: text("default_branch"),
-  sourceType: text("source_type").notNull().default("recipe"),
-  transport: text("transport").notNull().default("stdio-mcp"),
-  prerequisitesJson: text("prerequisites_json").notNull().default("[]"),
-  installStepsJson: text("install_steps_json").notNull().default("[]"),
-  command: text("command"),
-  argsJson: text("args_json").notNull().default("[]"),
-  workingSubdir: text("working_subdir"),
-  httpHost: text("http_host").notNull().default("127.0.0.1"),
-  httpPort: integer("http_port"),
-  healthPath: text("health_path").notNull().default("/health"),
-  mcpCommand: text("mcp_command"),
-  mcpArgsJson: text("mcp_args_json").notNull().default("[]"),
-  mcpEndpointPath: text("mcp_endpoint_path").notNull().default("/mcp"),
-  defaultRisk: text("default_risk").notNull().default("write"),
-  defaultAuthMode: text("default_auth_mode").notNull().default("none"),
-  suggestedEnvKeysJson: text("suggested_env_keys_json").notNull().default("[]"),
-  docsUrl: text("docs_url"),
-  warningEn: text("warning_en"),
-  warningAr: text("warning_ar"),
-  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-}, (table) => [
-  index("idx_device_plugin_recipes_enabled").on(table.enabled, table.category),
 ]);
 
 export const sshConnections = sqliteTable("ssh_connections", {

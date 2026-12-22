@@ -414,7 +414,7 @@ export async function executeDevicePluginOperation(
       fs.mkdirSync(path.dirname(pluginDir), { recursive: true, mode: 0o700 });
       const logs: string[] = [];
 
-      if ((payload.sourceType === "github" || payload.sourceType === "recipe") && payload.sourceUrl) {
+      if ((payload.sourceType === "github" || payload.sourceType === "catalog") && payload.sourceUrl) {
         const parsed = new URL(payload.sourceUrl);
         if (parsed.protocol !== "https:") return fail("plugin-repo-requires-https");
         if (!fs.existsSync(path.join(pluginDir, ".git"))) {

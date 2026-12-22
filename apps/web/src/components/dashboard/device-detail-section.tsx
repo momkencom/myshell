@@ -20,8 +20,10 @@ import {
   FolderOpen,
   Globe,
   HardDrive,
+  Loader2,
   MemoryStick,
   Play,
+  Radio,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -29,6 +31,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -45,7 +48,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { authFetch, useLocale } from "@/components/providers";
 import { DeviceManagementActions } from "./device-management-actions";
-import { DevicePluginsSection } from "./device-plugins-section";
+import { DeviceMarketplaceSection } from "./device-marketplace-section";
 import {
   buildDeviceSubPageHref,
   type DeviceSubPage,
@@ -126,6 +129,14 @@ export function DeviceDetailSection({
   const [actionError, setActionError] = React.useState("");
   const [retryAction, setRetryAction] = React.useState<(() => void) | null>(null);
   const [heartbeating, setHeartbeating] = React.useState(false);
+  const [pinging, setPinging] = React.useState(false);
+  const [pingResult, setPingResult] = React.useState<{
+    ok: boolean;
+    status: "healthy" | "degraded" | "offline" | "revoked" | "error";
+    latencyMs?: number;
+    checkedAt: string;
+    error?: string;
+  } | null>(null);
   const [collectingMetrics, setCollectingMetrics] = React.useState(false);
   const [confirmingRevoke, setConfirmingRevoke] = React.useState(false);
   const [revoking, setRevoking] = React.useState(false);
@@ -139,6 +150,7 @@ export function DeviceDetailSection({
     setRotatedAgentToken(null);
     setCopiedAgentToken(false);
     setConfirmingAgentRepair(false);
+    setPingResult(null);
   }, [device?.id]);
 
   const lastDeviceIdRef = React.useRef<string | null>(null);
@@ -353,6 +365,90 @@ export function DeviceDetailSection({
     }
   };
 
+  const handleTestPing = async () => {
+    if (isRevoked) return;
+    const toastId = toast.loading(
+      ar
+        ? `جارٍ اختبار نفق WebSocket لـ "${device.name}"...`
+        : `Pinging WebSocket tunnel for ${device.name}...`,
+    );
+    setPinging(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/ping`, {
+        method: "POST",
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: "healthy" | "degraded" | "offline" | "revoked" | "error";
+        liveTunnelConnected?: boolean;
+        latencyMs?: number;
+        checkedAt?: string;
+        error?: string;
+      };
+      const status = payload.status ?? (res.ok && payload.ok ? "healthy" : "error");
+      const checkedAt = payload.checkedAt ?? new Date().toISOString();
+      setPingResult({
+        ok: Boolean(payload.ok),
+        status,
+        ...(payload.latencyMs !== undefined ? { latencyMs: payload.latencyMs } : {}),
+        checkedAt,
+        ...(payload.error ? { error: payload.error } : {}),
+      });
+
+      if (res.ok && payload.ok) {
+        const ms = payload.latencyMs !== undefined ? `${payload.latencyMs} ms` : "—";
+        toast.success(
+          ar
+            ? `النفق الحي سليم · ${ms}`
+            : `Tunnel healthy · ${ms}`,
+          {
+            id: toastId,
+            description: ar
+              ? `استجاب الجهاز "${device.name}" لإطار ping بنجاح.`
+              : `${device.name} responded to WebSocket ping frame.`,
+          },
+        );
+        await onUpdated();
+      } else if (status === "degraded" || payload.error === "ping-timeout") {
+        toast.warning(
+          ar ? "انتهت مهلة اختبار Ping (النفق بطيء أو غير مستجيب)" : "Ping timed out — tunnel degraded",
+          {
+            id: toastId,
+            description: ar
+              ? "مقبس WebSocket مفتوح لكن لم يصل رد pong خلال 5 ثوانٍ."
+              : "WebSocket is open, but no pong arrived within 5 seconds.",
+          },
+        );
+      } else {
+        toast.error(
+          ar ? "النفق الحي غير متصل" : "WebSocket tunnel offline",
+          {
+            id: toastId,
+            description:
+              payload.error === "agent-websocket-not-connected"
+                ? ar
+                  ? "لا يوجد اتصال WebSocket نشط لهذا الجهاز حالياً."
+                  : "No active WebSocket tunnel is connected for this device."
+                : payload.error ?? (ar ? "تعذر التحقق من صحة النفق." : "Could not verify tunnel health."),
+          },
+        );
+      }
+    } catch {
+      setPingResult({
+        ok: false,
+        status: "error",
+        checkedAt: new Date().toISOString(),
+        error: "network-error",
+      });
+      toast.error(
+        ar ? "تعذر الاتصال بالخادم لاختبار Ping." : "Unable to reach server for ping test.",
+        { id: toastId },
+      );
+    } finally {
+      setPinging(false);
+    }
+  };
+
   const handleSavePolicy = async () => {
     setActionError("");
     setRetryAction(() => () => {
@@ -546,6 +642,35 @@ export function DeviceDetailSection({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={pinging}
+                  onClick={() => void handleTestPing()}
+                  className={`min-h-[38px] whitespace-nowrap shrink-0 transition-colors ${
+                    pingResult?.ok
+                      ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                      : pingResult?.status === "degraded"
+                        ? "border-amber-500/40 text-amber-700 dark:text-amber-400"
+                        : ""
+                  }`}
+                >
+                  {pinging ? (
+                    <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden="true" />
+                  ) : (
+                    <Radio className="size-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {pinging
+                      ? ar
+                        ? "جارٍ الفحص..."
+                        : "Pinging..."
+                      : ar
+                        ? "اختبار Ping"
+                        : "Test Ping"}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={heartbeating}
                   onClick={() => void handleHeartbeat()}
                   className="min-h-[38px] whitespace-nowrap shrink-0"
@@ -663,6 +788,39 @@ export function DeviceDetailSection({
                     : t.statusLabels[device.status]
                 }
               />
+              <AnimatePresence mode="wait">
+                {pingResult && (
+                  <motion.span
+                    key={`${pingResult.checkedAt}-${pingResult.status}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.2 }}
+                    role="status"
+                    aria-live="polite"
+                    className={`inline-flex items-center gap-1.5 text-xs font-medium tabular-nums ${
+                      pingResult.ok
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : pingResult.status === "degraded"
+                          ? "text-amber-700 dark:text-amber-400"
+                          : "text-destructive"
+                    }`}
+                  >
+                    <span aria-hidden="true" className="text-muted-foreground">·</span>
+                    <span dir="ltr" className="font-mono">
+                      {pingResult.ok && pingResult.latencyMs !== undefined
+                        ? `${pingResult.latencyMs} ms`
+                        : pingResult.status === "degraded"
+                          ? ar
+                            ? "مهلة منتهية"
+                            : "Timeout"
+                          : ar
+                            ? "غير متصل"
+                            : "Offline"}
+                    </span>
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span>{t.filters[device.platform]}</span>
@@ -1594,7 +1752,7 @@ export function DeviceDetailSection({
         </div>
       )}
 
-      {subPage === "plugins" && <DevicePluginsSection device={device} />}
+      {subPage === "marketplace" && <DeviceMarketplaceSection device={device} />}
     </section>
   );
 }

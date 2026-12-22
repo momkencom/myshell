@@ -1,12 +1,31 @@
 "use client";
 
+import * as React from "react";
 import type { DeviceRecord, Platform } from "@myshell/contracts";
-import { Activity, Laptop, Server, ShieldAlert, ShieldCheck, Wifi } from "lucide-react";
+import { Activity, Laptop, RefreshCw, Server, ShieldAlert, ShieldCheck, Wifi } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useLocale } from "@/components/providers";
+import { authFetch, useLocale } from "@/components/providers";
 import { AgentReleaseBanner } from "./agent-release-banner";
 import { DevicesSection } from "./devices-section";
 import { SshConnectionsSection } from "./ssh-connections-section";
+
+interface HostDeviceStatusPayload {
+  allowed: boolean;
+  machine: {
+    hostname: string;
+    platform: Platform;
+    arch: string;
+    cpus: number;
+    totalMemMb: number;
+    nodeVersion: string;
+    agentVersion: string;
+  };
+  enrolled: boolean;
+  device?: DeviceRecord;
+  liveTunnelConnected: boolean;
+}
 
 interface DevicesOverviewSectionProps {
   devices: DeviceRecord[];
@@ -38,6 +57,68 @@ export function DevicesOverviewSection({
   onDevicesChanged,
 }: DevicesOverviewSectionProps) {
   const { locale } = useLocale();
+  const [hostStatus, setHostStatus] = React.useState<HostDeviceStatusPayload | null>(null);
+  const [enrollingHost, setEnrollingHost] = React.useState(false);
+
+  const loadHostStatus = React.useCallback(async () => {
+    try {
+      const res = await authFetch("/v1/devices/host/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as HostDeviceStatusPayload;
+      setHostStatus(data);
+    } catch {
+      // Optional status card; fail silently if unavailable
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadHostStatus();
+  }, [loadHostStatus, devices.length]);
+
+  const handleEnrollHost = async () => {
+    setEnrollingHost(true);
+    try {
+      const res = await authFetch("/v1/devices/host/enroll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        device?: DeviceRecord;
+        reconnected?: boolean;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.device) {
+        throw new Error(data?.error || (locale === "ar" ? "تعذر إضافة الجهاز المضيف." : "Failed to enroll host device."));
+      }
+      toast.success(
+        data.reconnected
+          ? locale === "ar"
+            ? `تم إعادة ربط الجهاز المضيف (${data.device.name}).`
+            : `Reconnected host device (${data.device.name}).`
+          : locale === "ar"
+            ? `تمت إضافة الجهاز المضيف (${data.device.name}) بنجاح.`
+            : `Added host device (${data.device.name}) to devices.`,
+      );
+      await onDevicesChanged?.();
+      await loadHostStatus();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : locale === "ar"
+            ? "تعذر إضافة الجهاز المضيف."
+            : "Could not add host device.",
+      );
+    } finally {
+      setEnrollingHost(false);
+    }
+  };
+
+  const showHostCard = Boolean(
+    hostStatus?.allowed &&
+      (!hostStatus.enrolled || !hostStatus.device || hostStatus.device.status !== "online" || !hostStatus.liveTunnelConnected),
+  );
   const online = devices.filter((device) => device.status === "online").length;
   const offline = devices.filter((device) => device.status === "offline").length;
   const revoked = devices.filter((device) => device.status === "revoked").length;
@@ -66,6 +147,62 @@ export function DevicesOverviewSection({
   return (
     <div className="space-y-6">
       <AgentReleaseBanner onlineDevices={online} />
+
+      {showHostCard && hostStatus && (
+        <Card className="border-primary/30 bg-primary/5 py-4 shadow-none">
+          <CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-background text-primary">
+                <Server className="size-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <h3 className="text-sm font-semibold text-foreground">
+                  {hostStatus.enrolled
+                    ? locale === "ar"
+                      ? "إعادة ربط الجهاز المضيف للمشروع"
+                      : "Reconnect hosting machine"
+                    : locale === "ar"
+                      ? "إضافة الجهاز المضيف الحالي للمشروع"
+                      : "Add current hosting machine"}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  <span dir="ltr" className="font-mono text-foreground">{hostStatus.machine.hostname}</span>
+                  {" · "}
+                  <span dir="ltr" className="font-mono">
+                    {hostStatus.machine.platform}/{hostStatus.machine.arch} · {hostStatus.machine.cpus} CPU · {(hostStatus.machine.totalMemMb / 1024).toFixed(1)} GB RAM
+                  </span>
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={enrollingHost}
+              onClick={() => void handleEnrollHost()}
+              className="min-h-[38px] shrink-0"
+            >
+              {enrollingHost ? (
+                <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Wifi className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {enrollingHost
+                  ? locale === "ar"
+                    ? "جارٍ الربط..."
+                    : "Connecting..."
+                  : hostStatus.enrolled
+                    ? locale === "ar"
+                      ? "إعادة الربط"
+                      : "Reconnect host"
+                    : locale === "ar"
+                      ? "إضافة الجهاز المضيف"
+                      : "Add this host"}
+              </span>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <SshConnectionsSection devices={devices} onDevicesChanged={onDevicesChanged} />
 

@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { KeyRound, Lock, ShieldCheck, Variable } from "lucide-react";
-import { useAdmin } from "@/components/admin-providers";
+import { KeyRound, Lock, Radio, ShieldCheck, Variable } from "lucide-react";
+import { useAdmin, useAdminStream } from "@/components/admin-providers";
 import {
   EmptyState,
   InlineConfirmButton,
@@ -15,14 +15,16 @@ import {
 import { adminFetch, type AdminSecurityResponse } from "@/lib/admin-types";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils";
 
-type SecurityTab = "approvals" | "tokens" | "vault" | "env";
+type SecurityTab = "approvals" | "audit-feed" | "tokens" | "vault" | "env";
 
 export default function AdminSecurityPage() {
   const { ar, refreshNonce } = useAdmin();
+  const stream = useAdminStream();
   const [data, setData] = useState<AdminSecurityResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<SecurityTab>("approvals");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const latestAuditId = stream.auditEvents[0]?.id ?? "";
 
   const loadData = async () => {
     setLoading(true);
@@ -34,7 +36,13 @@ export default function AdminSecurityPage() {
 
   useEffect(() => {
     void loadData();
-  }, [refreshNonce]);
+  }, [refreshNonce, latestAuditId]);
+
+  useEffect(() => {
+    if (tab === "audit-feed" && stream.unreadAuditCount > 0) {
+      stream.clearUnreadAudit();
+    }
+  }, [tab, stream.unreadAuditCount, stream.clearUnreadAudit]);
 
   const handleResolveApproval = async (id: string, resolution: "approved" | "rejected") => {
     setBusyId(id);
@@ -100,6 +108,13 @@ export default function AdminSecurityPage() {
                 ? `الموافقات (${pendingCount} معلق)`
                 : `Approvals (${pendingCount} pending)`,
               icon: ShieldCheck,
+            },
+            {
+              key: "audit-feed",
+              label: ar
+                ? `بث التدقيق الحي (${stream.auditEvents.length}${stream.unreadAuditCount > 0 ? ` · +${stream.unreadAuditCount}` : ""})`
+                : `Live Audit Feed (${stream.auditEvents.length}${stream.unreadAuditCount > 0 ? ` · +${stream.unreadAuditCount}` : ""})`,
+              icon: Radio,
             },
             {
               key: "tokens",
@@ -214,6 +229,98 @@ export default function AdminSecurityPage() {
                             {formatDateTime(a.resolvedAt, ar)}
                           </p>
                         )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : tab === "audit-feed" ? (
+          stream.auditEvents.length === 0 ? (
+            <EmptyState
+              icon={<Radio className="h-6 w-6" />}
+              title={ar ? "بانتظار أحداث التدقيق الحية..." : "Waiting for live audit events..."}
+              description={
+                ar
+                  ? `حالة البث: ${stream.connectionState}`
+                  : `SSE stream status: ${stream.connectionState}`
+              }
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <div className="flex items-center justify-between border-b border-border/80 bg-muted/20 px-4 py-2 text-xs">
+                <StatusDot
+                  tone={
+                    stream.connectionState === "connected"
+                      ? "positive"
+                      : stream.connectionState === "reconnecting" ||
+                          stream.connectionState === "connecting"
+                        ? "warning"
+                        : "neutral"
+                  }
+                  label={
+                    stream.connectionState === "connected"
+                      ? ar
+                        ? "بث تدقيق مباشر متصل"
+                        : "Live audit SSE connected"
+                      : stream.connectionState === "reconnecting"
+                        ? ar
+                          ? `إعادة الاتصال #${stream.attempt}`
+                          : `Reconnecting (attempt #${stream.attempt})`
+                        : stream.connectionState
+                  }
+                />
+                {stream.lastEventAt ? (
+                  <span className="tabular-nums text-muted-foreground">
+                    {ar ? "آخر حدث:" : "Last event:"} {formatRelativeTime(stream.lastEventAt, ar)}
+                  </span>
+                ) : null}
+              </div>
+              <table className="w-full min-w-[820px] text-start text-xs">
+                <thead className="border-b border-border/80 bg-muted/40 text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "الحدث والمجموعة" : "Action & Group"}</th>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "المالك والجهاز" : "Owner & Device"}</th>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "الخطورة" : "Risk"}</th>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "القرار" : "Decision"}</th>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "السبب" : "Reason"}</th>
+                    <th className="px-4 py-2.5 text-start font-medium">{ar ? "التوقيت" : "Time"}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {stream.auditEvents.map((ev) => (
+                    <tr key={ev.id} className="hover:bg-accent/40">
+                      <td className="px-4 py-2.5">
+                        <p className="font-mono font-medium text-foreground">{ev.action}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {ev.toolGroup} · {ev.actor}
+                        </p>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <p className="text-foreground">{ev.deviceName}</p>
+                        <p className="text-[11px] text-muted-foreground">{ev.ownerEmail}</p>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-muted-foreground">
+                        {ev.risk}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusDot
+                          tone={
+                            ev.decision === "permitted"
+                              ? "positive"
+                              : ev.decision === "denied"
+                                ? "danger"
+                                : "warning"
+                          }
+                          label={ev.decision}
+                        />
+                      </td>
+                      <td className="max-w-xs truncate px-4 py-2.5 font-mono text-[11px] text-muted-foreground">
+                        {ev.reason || "—"}
+                      </td>
+                      <td className="px-4 py-2.5 tabular-nums text-muted-foreground">
+                        {formatDateTime(ev.timestamp, ar)}
                       </td>
                     </tr>
                   ))}
