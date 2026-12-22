@@ -20,7 +20,6 @@ import { JobsController } from "./jobs/jobs.controller.js";
 import { OAuthController } from "./oauth/oauth.controller.js";
 import { VaultController } from "./vault/vault.controller.js";
 import { EnvController } from "./env/env.controller.js";
-import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
 import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
 import { SshController } from "./ssh/ssh.controller.js";
 
@@ -42,7 +41,6 @@ import { SshController } from "./ssh/ssh.controller.js";
     AdminPlatformController,
     VaultController,
     EnvController,
-    McpGatewayController,
     SubscriptionsController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService],
