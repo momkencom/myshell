@@ -626,7 +626,7 @@ export interface DeviceLocalDiscoveryReport {
 
 export type DevicePluginRuntimePayload = LocalMcpRuntimePayload;
 
-export type SshConnectionStatus = "unknown" | "success" | "error";
+export type SshConnectionStatus = "unknown" | "success" | "connected" | "error";
 export type SshAuthType = "password" | "private-key";
 export interface SshConnectionRecord {
   id: string;
