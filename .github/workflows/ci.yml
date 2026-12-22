@@ -79,6 +79,24 @@ jobs:
           fi
           node -e 'const h=require("/tmp/myshell-health.json"); if(h.status!=="ok" || h.database!=="sqlite") process.exit(1)'
 
+          echo "smoke: public routes and baseline response security headers"
+          for path in / /mcp-connections; do
+            code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:3300$path")"
+            if [ "$code" != "200" ]; then
+              echo "Expected HTTP 200 for $path, received $code"
+              exit 1
+            fi
+          done
+          headers="$(curl --connect-timeout 2 --max-time 5 -sS -D - -o /dev/null http://127.0.0.1:3300/)"
+          printf '%s\n' "$headers" | grep -qi '^x-content-type-options: nosniff'
+          printf '%s\n' "$headers" | grep -qi '^x-frame-options: DENY'
+          printf '%s\n' "$headers" | grep -qi '^referrer-policy: strict-origin-when-cross-origin'
+          printf '%s\n' "$headers" | grep -qi '^permissions-policy: camera=(), microphone=(), geolocation=()'
+          if printf '%s\n' "$headers" | grep -qi '^strict-transport-security:'; then
+            echo "HSTS must not be emitted for plain HTTP smoke-test traffic"
+            exit 1
+          fi
+
           echo "smoke: first administrator setup status"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/setup/status >/tmp/myshell-setup-status.json
           node -e 'const d=require("/tmp/myshell-setup-status.json"); if(d.needsSetup!==true) process.exit(1)'
