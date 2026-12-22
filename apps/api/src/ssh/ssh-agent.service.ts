@@ -15,10 +15,6 @@ export class SshValidationError extends Error {
   }
 }
 
-export function quotePosixArg(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 export function isBlockedMetadataOrInvalidIp(ip: string): boolean {
   const cleaned = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (net.isIPv4(cleaned)) {
@@ -83,21 +79,3 @@ export function validateSshUsername(rawUsername: string): string {
   }
   return username;
 }
-
-export function validateServerOriginUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, "");
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new SshValidationError("invalid-server-url", "Control plane server URL is invalid.");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new SshValidationError("invalid-server-url", "Server URL must start with http:// or https://.");
-  }
-  if (/[\r\n\0'"]/.test(trimmed)) {
-    throw new SshValidationError("invalid-server-url", "Server URL contains invalid characters.");
-  }
-  return trimmed;
-}
-
