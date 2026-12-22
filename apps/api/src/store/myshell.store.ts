@@ -15,7 +15,6 @@ import type {
   DeviceMetricsRecord,
   DeviceMode,
   DevicePolicyConfig,
-  LocalMcpRuntimePayload,
   DeviceRecord,
   EnvScope,
   EnvSyncDirection,
@@ -69,11 +68,7 @@ import {
   fetchGitHubInstallationProfile,
 } from "../services/github-app.js";
 import {
-  invokeLocalMcpTool,
   listEnrichedInstallations,
-  listMarketplaceCapabilitiesForMcp,
-  runLocalMcpAction,
-  type LocalMcpLifecycleAction,
 } from "../marketplace/local-mcp.service.js";
 import {
   SshValidationError,
@@ -1366,46 +1361,6 @@ export class MyShellStore {
             "running",
             "Approved by workspace owner — executing operation...",
           );
-        }
-        const payload = resolved.payload;
-        if (payload?.installationId && payload?.marketplaceAction) {
-          if (payload.marketplaceAction === "invoke" && payload.marketplaceToolName) {
-            await invokeLocalMcpTool(
-              this,
-              userUid,
-              payload.installationId,
-              payload.marketplaceToolName,
-              payload.marketplaceArguments ?? {},
-              {
-                actor: resolved.requestedBy,
-                approvalGranted: true,
-                approvalRequestId: resolved.id,
-                source: payload.source ?? "internal",
-              },
-            );
-          } else {
-            await runLocalMcpAction(
-              this,
-              userUid,
-              payload.installationId,
-              payload.marketplaceAction as LocalMcpLifecycleAction,
-              {
-                actor: resolved.requestedBy,
-                approvalGranted: true,
-                approvalRequestId: resolved.id,
-                source: payload.source ?? "internal",
-              },
-            );
-          }
-          if (resolved.jobId) {
-            job = await this.repo.updateJobStatus(
-              userUid,
-              resolved.jobId,
-              "completed",
-              `Approved marketplace action ${payload.marketplaceAction} executed.`,
-            );
-          }
-          return job ? { approval: resolved, job } : { approval: resolved };
         }
         const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
           deviceId: resolved.deviceId,
@@ -3688,116 +3643,6 @@ export class MyShellStore {
     };
     await this.repo.insertApprovalRequest(userUid, reqRecord);
     return reqRecord;
-  }
-
-  async dispatchLocalMcpCommand(
-    userUid: string,
-    input: {
-      deviceId: string;
-      toolName: string;
-      risk: OperationRisk;
-      actor: string;
-      runtimePayload: LocalMcpRuntimePayload;
-      approvalGranted?: boolean;
-      approvalRequestId?: string;
-      source?: "mcp" | "console" | "internal";
-    },
-  ): Promise<{
-    allowed: boolean;
-    reason: string;
-    output?: string;
-    redactedCount: number;
-    lifecycleState: string;
-  }> {
-    const device = await this.repo.getDevice(userUid, input.deviceId);
-    if (!device) {
-      return { allowed: false, reason: "device-not-found", redactedCount: 0, lifecycleState: "rejected" };
-    }
-    if (!this.relay.hasLiveAgent(device.id)) {
-      return {
-        allowed: false,
-        reason: device.status === "offline" ? "device-offline" : "live-tunnel-required",
-        redactedCount: 0,
-        lifecycleState: "rejected",
-      };
-    }
-
-    let approvalToken: string | undefined;
-    if (input.approvalGranted && input.approvalRequestId) {
-      const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
-      if (tokenHash) {
-        const pluginAction = input.toolName.startsWith("plugin.")
-          ? input.toolName.slice("plugin.".length)
-          : undefined;
-        approvalToken = signApprovalToken(tokenHash, {
-          approvalId: input.approvalRequestId,
-          deviceId: device.id,
-          toolName: input.toolName,
-          pluginId: input.runtimePayload.pluginId,
-          ...(pluginAction !== undefined ? { pluginAction } : {}),
-          ...(input.runtimePayload.toolName !== undefined
-            ? { pluginToolName: input.runtimePayload.toolName }
-            : {}),
-        });
-      }
-    }
-
-    const envelope = this.relay.createEnvelope(device.id, {
-      toolName: input.toolName,
-      toolGroup: "marketplace",
-      risk: input.risk,
-      pluginPayload: input.runtimePayload,
-      source: input.source ?? "console",
-      policy: device.policy,
-      ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
-      ...(approvalToken !== undefined ? { approvalToken } : {}),
-    });
-    const liveRes = await this.relay.dispatchToLiveAgent(envelope);
-    const allowed = Boolean(liveRes.result?.allowed);
-    const reason = liveRes.result?.reason ?? liveRes.error ?? "live-agent-dispatch-failed";
-    await this.appendAudit(userUid, {
-      deviceId: device.id,
-      deviceName: device.name,
-      toolGroup: "marketplace",
-      action: input.toolName,
-      risk: input.risk,
-      decision: allowed ? "permitted" : "denied",
-      reason,
-      actor: input.actor,
-      lifecycleState: liveRes.lifecycleState,
-    });
-    return {
-      allowed,
-      reason,
-      ...(liveRes.result?.output !== undefined ? { output: liveRes.result.output } : {}),
-      redactedCount: liveRes.result?.redactedCount ?? 0,
-      lifecycleState: liveRes.lifecycleState,
-    };
-  }
-
-  listMarketplaceCapabilitiesForMcp(userUid: string) {
-    return listMarketplaceCapabilitiesForMcp(userUid);
-  }
-
-  async invokeMarketplaceToolForMcp(
-    userUid: string,
-    namespacedName: string,
-    args: Record<string, unknown>,
-    actor: string,
-  ) {
-    const { tools } = listMarketplaceCapabilitiesForMcp(userUid);
-    const match = tools.find((item) => item.namespacedName === namespacedName);
-    if (!match) {
-      return { allowed: false, reason: "marketplace-tool-not-found", redactedCount: 0 };
-    }
-    return invokeLocalMcpTool(
-      this,
-      userUid,
-      match.installationId,
-      match.toolName,
-      args,
-      { actor, source: "mcp" },
-    );
   }
 
   async listSshConnections(userUid: string): Promise<SshConnectionRecord[]> {
