@@ -626,31 +626,6 @@ export interface DeviceLocalDiscoveryReport {
 
 export type DevicePluginRuntimePayload = LocalMcpRuntimePayload;
 
-export interface AgentReleaseFallbackTier {
-  id: "npm" | "github-release" | "server";
-  label: string;
-  configured: boolean;
-  target: string;
-  probeStatus: "ready" | "reachable" | "not-found" | "not-configured" | "error";
-  httpStatus?: number;
-  notes: string;
-}
-
-export interface AgentDistributionStatus {
-  version: string;
-  sha256: string;
-  sizeBytes: number;
-  generatedAt: string;
-  installerSha256: {
-    unix: string;
-    powershell: string;
-  };
-  fallbackChain: AgentReleaseFallbackTier[];
-  activeGithubRepo: string;
-  activeNpmPackage: string;
-  releaseTag: string;
-}
-
 export type SshAuthType = "password" | "private-key";
 export interface SshConnectionRecord {
   id: string;
