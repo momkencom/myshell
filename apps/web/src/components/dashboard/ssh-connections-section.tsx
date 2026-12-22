@@ -13,6 +13,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  RefreshCw,
   Server,
   ShieldCheck,
   Terminal,
