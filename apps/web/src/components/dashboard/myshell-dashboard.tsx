@@ -24,7 +24,6 @@ import {
   Menu,
   Moon,
   Network,
-  Store,
   Pause,
   Plus,
   Radio,
