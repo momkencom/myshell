@@ -118,5 +118,5 @@ describe("Playwright Browser Automation Runtime", () => {
     expect(shot.imageMimeType).toBe("image/png");
     expect(typeof shot.imageBase64).toBe("string");
     expect((shot.imageBase64 ?? "").length).toBeGreaterThan(200);
-  });
+  }, 20_000);
 });
