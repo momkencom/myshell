@@ -14,7 +14,7 @@ import {
 } from "@nestjs/common";
 import type { Platform, SshAuthType } from "@myshell/contracts";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
-import { SshValidationError } from "./ssh-agent.service.js";
+import { SshValidationError } from "./ssh-validation.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
 function mapSshError(err: unknown): never {
