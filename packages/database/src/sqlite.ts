@@ -40,7 +40,6 @@ import type {
   ServiceConnectionRecord,
   ServiceConnectionStatus,
   ServiceTransport,
-  SshActionType,
   SshAuthType,
   SshConnectionRecord,
   SshConnectionStatus,
@@ -2578,16 +2577,12 @@ export class MyShellSqliteRepository {
       secretMasked: row.secretMasked,
       hasPassphrase: Boolean(row.passphraseCiphertext),
       platform: (row.platform as Platform) || "linux",
-      installService: Boolean(row.installService),
-      useSudo: Boolean(row.useSudo),
       lastStatus: (row.lastStatus as SshConnectionStatus) || "unknown",
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
     if (row.deviceId) rec.deviceId = row.deviceId;
-    if (row.lastAction) rec.lastAction = row.lastAction as SshActionType;
     if (row.lastMessage) rec.lastMessage = row.lastMessage;
-    if (row.lastOutput) rec.lastOutput = row.lastOutput;
     if (row.lastRunAt) rec.lastRunAt = row.lastRunAt;
     return rec;
   }
