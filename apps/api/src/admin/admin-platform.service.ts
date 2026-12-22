@@ -8,7 +8,6 @@ import {
   adminAuditEvents,
   appAccounts,
   appExecutionLogs,
-  appInstallations,
   appWebhookTriggers,
   approvalRequests,
   auditEvents,
@@ -65,8 +64,6 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
     allDevices,
     allSessions,
     allServices,
-    allAppAccounts,
-    allTriggers,
     allExecLogs,
     allApprovals,
     allMcpTokens,
@@ -76,29 +73,12 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
     allEnvVars,
     allJobs,
     allPairing,
-    allInstallations,
     allOAuthConfigs,
   ] = await Promise.all([
     db.select({ uid: users.uid, role: users.role }).from(users),
     db.select({ id: devices.id, status: devices.status }).from(devices),
     db.select({ id: authSessions.id, expiresAt: authSessions.expiresAt }).from(authSessions),
     db.select({ id: serviceConnections.id, status: serviceConnections.status }).from(serviceConnections),
-    db
-      .select({
-        id: appAccounts.id,
-        status: appAccounts.status,
-        authMethod: appAccounts.authMethod,
-        expiresAt: appAccounts.expiresAt,
-        refreshTokenCiphertext: appAccounts.refreshTokenCiphertext,
-      })
-      .from(appAccounts),
-    db
-      .select({
-        id: appWebhookTriggers.id,
-        enabled: appWebhookTriggers.enabled,
-        triggerCount: appWebhookTriggers.triggerCount,
-      })
-      .from(appWebhookTriggers),
     db.select({ id: appExecutionLogs.id, status: appExecutionLogs.status }).from(appExecutionLogs),
     db.select({ id: approvalRequests.id, status: approvalRequests.status }).from(approvalRequests),
     db.select({ id: mcpTokens.id, status: mcpTokens.status }).from(mcpTokens),
@@ -108,20 +88,10 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
     db.select({ id: envVariables.id, isSecret: envVariables.isSecret }).from(envVariables),
     db.select({ id: jobs.id, status: jobs.status }).from(jobs),
     db.select({ id: pairingSessions.id, status: pairingSessions.status }).from(pairingSessions),
-    db.select({ id: appInstallations.id }).from(appInstallations),
     db.select({ appId: platformOAuthConfigs.appId }).from(platformOAuthConfigs),
   ]);
 
   const activeSessions = allSessions.filter((s) => s.expiresAt > nowIso).length;
-  const needsReconnect = allAppAccounts.filter((acc) => {
-    const expiredByTime = acc.expiresAt !== null && acc.expiresAt <= nowIso;
-    return (
-      acc.status === "expired" ||
-      acc.status === "error" ||
-      (expiredByTime && !acc.refreshTokenCiphertext)
-    );
-  }).length;
-
   const oauthStatuses = listOAuthProviderStatuses();
   const { dbPath, dbSizeBytes } = resolveSqliteFileSizeBytes();
 
@@ -144,17 +114,6 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
       total: allServices.length,
       healthy: allServices.filter((s) => s.status === "healthy").length,
       unreachable: allServices.filter((s) => s.status === "unreachable" || s.status === "error").length,
-    },
-    apps: {
-      installations: allInstallations.length,
-      accountsTotal: allAppAccounts.length,
-      accountsHealthy: allAppAccounts.filter((a) => a.status === "healthy").length,
-      accountsNeedsReconnect: needsReconnect,
-      accountsOAuth: allAppAccounts.filter((a) => a.authMethod === "oauth2").length,
-      accountsToken: allAppAccounts.filter((a) => a.authMethod !== "oauth2").length,
-      triggersTotal: allTriggers.length,
-      triggersEnabled: allTriggers.filter((t) => t.enabled).length,
-      triggerEventsTotal: allTriggers.reduce((sum, t) => sum + t.triggerCount, 0),
     },
     executions: {
       total: allExecLogs.length,
@@ -195,9 +154,6 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
         auth_sessions: allSessions.length,
         devices: allDevices.length,
         service_connections: allServices.length,
-        app_accounts: allAppAccounts.length,
-        app_webhook_triggers: allTriggers.length,
-        app_execution_logs: allExecLogs.length,
         approval_requests: allApprovals.length,
         mcp_tokens: allMcpTokens.length,
         audit_events: allAudit.length,
