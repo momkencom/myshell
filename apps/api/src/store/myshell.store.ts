@@ -3714,8 +3714,6 @@ export class MyShellStore {
       passphrase?: string | null;
       deviceId?: string | null;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord | undefined> {
     const next: {
@@ -3760,8 +3758,6 @@ export class MyShellStore {
       next.platform =
         patch.platform === "darwin" || patch.platform === "windows" ? patch.platform : "linux";
     }
-    if (patch.installService !== undefined) next.installService = Boolean(patch.installService);
-    if (patch.useSudo !== undefined) next.useSudo = Boolean(patch.useSudo);
 
     return this.repo.updateSshConnection(userUid, id, next);
   }
