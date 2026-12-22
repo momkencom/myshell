@@ -56,9 +56,9 @@ const features = [
     en: "Model Context Protocol",
     ar: "بروتوكول سياق النماذج MCP",
     enDesc:
-      "A Streamable HTTP gateway exposes governed tools to ChatGPT, Claude, Cursor, and MCP clients.",
+      "Manually configured MCP connections let you discover and govern tools from your own MCP servers.",
     arDesc:
-      "بوابة Streamable HTTP تتيح أدوات محكومة لـ ChatGPT وClaude وCursor وعملاء MCP.",
+      "اتصالات MCP اليدوية تتيح اكتشاف الأدوات والتحكم بها من خوادم MCP التي تضيفها.",
     span: "md:col-span-1",
   },
   {
@@ -77,8 +77,8 @@ const features = [
     en: "Operational automation",
     ar: "أتمتة التشغيل والتنبيهات",
     enDesc:
-      "Connect marketplace apps, private tools, and signed webhooks to your operational workflows.",
-    arDesc: "اربط تطبيقات السوق والأدوات الخاصة وإشعارات Webhook الموقّعة بسير العمل.",
+      "Connect private MCP services and signed webhooks to your operational workflows.",
+    arDesc: "اربط خوادم MCP الخاصة وإشعارات Webhook الموقّعة بسير العمل.",
     span: "md:col-span-1",
   },
 ];
@@ -288,7 +288,7 @@ export default function HomePage() {
                     {ar ? "مسار التنفيذ والتحكم" : "Execution flow"}
                   </span>
                   <span className="font-mono text-muted-foreground" dir="ltr">
-                    POST /mcp
+                    Manual MCP connections
                   </span>
                 </div>
                 <div className="divide-y divide-border/80">
@@ -478,8 +478,8 @@ export default function HomePage() {
             </h2>
             <p className="mx-auto max-w-xl text-base leading-7 text-muted-foreground">
               {ar
-                ? "اربط أول جهاز، أنشئ اعتماد MCP، وابدأ إدارة أجهزتك وأدواتك من لوحة موحدة."
-                : "Connect your first device, provision an MCP client credential, and manage your fleet from one workspace."}
+                ? "اربط أول جهاز وأضف اتصال MCP يدوياً وابدأ إدارة أجهزتك وأدواتك من لوحة موحدة."
+                : "Connect your first device, add a manual MCP server connection, and manage your fleet from one workspace."}
             </p>
             <div className="flex flex-col justify-center gap-3 pt-2 sm:flex-row">
               <Link
