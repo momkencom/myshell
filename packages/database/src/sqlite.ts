@@ -2780,42 +2780,6 @@ export class MyShellSqliteRepository {
     }
   }
 
-  async recordSshConnectionRun(
-    userUid: string,
-    id: string,
-    result: {
-      lastAction: SshActionType;
-      lastStatus: SshConnectionStatus;
-      lastMessage: string;
-      lastOutput?: string;
-      deviceId?: string;
-    },
-  ): Promise<SshConnectionRecord | undefined> {
-    try {
-      const now = new Date().toISOString();
-      const updates: Record<string, unknown> = {
-        lastAction: result.lastAction,
-        lastStatus: result.lastStatus,
-        lastMessage: result.lastMessage.slice(0, 500),
-        lastRunAt: now,
-        updatedAt: now,
-      };
-      if (result.lastOutput !== undefined) {
-        updates.lastOutput = result.lastOutput.slice(0, 8000);
-      }
-      if (result.deviceId !== undefined) {
-        updates.deviceId = result.deviceId;
-      }
-      await db
-        .update(sshConnections)
-        .set(updates)
-        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)));
-      return await this.getSshConnection(userUid, id);
-    } catch (error) {
-      throwDbError("recordSshConnectionRun failed", error);
-    }
-  }
-
   async deleteSshConnection(userUid: string, id: string): Promise<boolean> {
     try {
       const res = await db
