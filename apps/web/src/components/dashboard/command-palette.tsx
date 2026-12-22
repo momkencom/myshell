@@ -20,7 +20,6 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
-  Store,
   Sun,
   Terminal,
   Users,
@@ -51,16 +50,6 @@ interface CommandPaletteProps {
   isAdmin: boolean;
   onOpenPairing: () => void;
 }
-
-const TOOLKIT_SHORTCUTS = [
-  { id: "github", name: "GitHub" },
-  { id: "gitlab", name: "GitLab" },
-  { id: "slack", name: "Slack" },
-  { id: "discord", name: "Discord" },
-  { id: "linear", name: "Linear" },
-  { id: "notion", name: "Notion" },
-  { id: "grafana", name: "Grafana" },
-];
 
 export function CommandPalette({
   open,
@@ -97,18 +86,16 @@ export function CommandPalette({
   const items = React.useMemo<CommandItem[]>(() => {
     const navLabel = isAr ? "التنقل" : "Navigation";
     const devicesLabel = isAr ? "الأجهزة" : "Devices";
-    const appsLabel = isAr ? "سوق التطبيقات" : "Apps Marketplace";
     const actionsLabel = isAr ? "إجراءات سريعة" : "Quick Actions";
 
     const list: CommandItem[] = [
       { id: "nav-overview", group: navLabel, label: t.nav.overview, hint: "/console", icon: LayoutDashboard, action: () => router.push("/console") },
       { id: "nav-devices", group: navLabel, label: t.nav.devices, hint: "/devices", icon: Laptop, action: () => router.push("/devices") },
       { id: "nav-telemetry", group: navLabel, label: t.nav.telemetry, hint: "/telemetry", icon: Activity, action: () => router.push("/telemetry") },
-      { id: "nav-apps", group: navLabel, label: t.nav.apps, hint: "/apps", icon: Store, action: () => router.push("/apps") },
       { id: "nav-vault", group: navLabel, label: t.nav.vault, hint: "/vault", icon: Lock, action: () => router.push("/vault") },
       { id: "nav-env", group: navLabel, label: t.nav.env, hint: "/env", icon: SlidersHorizontal, action: () => router.push("/env") },
       { id: "nav-audit", group: navLabel, label: t.nav.audit, hint: "/audit", icon: FileCheck2, action: () => router.push("/audit") },
-      { id: "nav-mcp", group: navLabel, label: t.nav.mcp, hint: "/mcp · gateway", icon: Shield, action: () => router.push("/mcp") },
+      { id: "nav-mcp-connections", group: navLabel, label: isAr ? "اتصالات MCP" : "MCP Connections", hint: "/mcp-connections", icon: Boxes, action: () => router.push("/mcp-connections") },
       { id: "nav-accounts", group: navLabel, label: isAr ? "الحساب والأمان" : "Account & Security", hint: "/accounts", icon: ShieldCheck, action: () => router.push("/accounts") },
     ];
     if (isAdmin) {
@@ -123,17 +110,6 @@ export function CommandPalette({
         hint: `${dev.hostname} · ${dev.status}`,
         icon: Laptop,
         action: () => router.push(`/devices/${encodeURIComponent(dev.id)}`),
-      });
-    }
-
-    for (const kit of TOOLKIT_SHORTCUTS) {
-      list.push({
-        id: `kit-${kit.id}`,
-        group: appsLabel,
-        label: kit.name,
-        hint: isAr ? "فتح في السوق" : "Open toolkit",
-        icon: KeyRound,
-        action: () => router.push(`/apps?toolkit=${encodeURIComponent(kit.id)}`),
       });
     }
 

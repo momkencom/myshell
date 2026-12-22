@@ -254,8 +254,8 @@ export function SshConnectionsSection({
               <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
               <CardTitle className="text-base">
                 {isAr
-                  ? "الاتصالات المحفوظة عبر SSH (تثبيت، إصلاح وترقية تلقائية)"
-                  : "SSH Agent Provisioning & Fleet Repair"}
+                  ? "اتصالات SSH المحفوظة"
+                  : "SSH Connections"}
               </CardTitle>
             </div>
             <p className="text-xs text-muted-foreground">

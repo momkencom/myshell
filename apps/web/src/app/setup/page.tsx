@@ -141,8 +141,8 @@ export default function SetupPage() {
       index: "03",
       title: isAr ? "وصول موحد للوحة والتحكم" : "Unified console & control plane",
       desc: isAr
-        ? "يدير حسابك كلاً من مساحة عمل الأجهزة ومتجر التطبيقات ولوحة المشرف العام."
-        : "Your administrator account unlocks the tenant console, marketplace, and admin plane.",
+        ? "يدير حسابك مساحة عمل الأجهزة واتصالات MCP اليدوية ولوحة المشرف العام."
+        : "Your administrator account unlocks the tenant console, manual MCP connections, and admin plane.",
     },
   ];
 
@@ -199,8 +199,8 @@ export default function SetupPage() {
               </h1>
               <p className="max-w-lg text-base leading-7 text-muted-foreground">
                 {isAr
-                  ? "أنشئ حساب المالك الأول للوصول إلى وحدة التحكم المركزية، وربط الأجهزة عبر وكلاء مشفرين، وتفعيل بوابة MCP."
-                  : "Create the first administrator account to manage paired devices, marketplace integrations, and the governed MCP gateway."}
+                  ? "أنشئ حساب المالك الأول للوصول إلى وحدة التحكم المركزية، وربط الأجهزة عبر وكلاء مشفرين، وإدارة اتصالات MCP اليدوية."
+                  : "Create the first administrator account to manage paired devices, manual MCP connections, and the admin plane."}
               </p>
             </div>
 
