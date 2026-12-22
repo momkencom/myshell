@@ -3726,8 +3726,6 @@ export class MyShellStore {
       passphrase?: string | null;
       deviceId?: string | null;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     } = {};
 
     if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 120);
