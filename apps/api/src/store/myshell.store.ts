@@ -1071,8 +1071,8 @@ export class MyShellStore {
     const updated = await this.repo.updateToolGroupStatus(userUid, id, patch);
     if (!updated) return undefined;
     await this.appendAudit(userUid, {
-      deviceId: "cloud-gateway",
-      deviceName: "mcp-gateway",
+      deviceId: "mcp-tool-groups",
+      deviceName: "MCP tool groups",
       toolGroup: updated.id,
       action: "mcp.tool_group_update",
       risk: "privileged",
