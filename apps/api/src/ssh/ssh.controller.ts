@@ -12,10 +12,8 @@ import {
   Req,
   UseGuards,
 } from "@nestjs/common";
-import type { Request } from "express";
-import type { Platform, SshActionType, SshAuthType } from "@myshell/contracts";
+import type { Platform, SshAuthType } from "@myshell/contracts";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
-import { resolvePublicOrigin } from "../agent-bundle.js";
 import { SshValidationError } from "./ssh-agent.service.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -122,58 +120,4 @@ export class SshController {
     return { deleted: true, id };
   }
 
-  private async handleAction(
-    req: Request,
-    uid: string,
-    id: string,
-    action: SshActionType,
-    body?: { serverUrl?: string; deviceId?: string },
-  ) {
-    const serverUrl = body?.serverUrl?.trim() || resolvePublicOrigin(req.headers);
-    try {
-      return await this.store.runSshAgentAction(uid, id, action, serverUrl, body?.deviceId);
-    } catch (err) {
-      mapSshError(err);
-    }
-  }
-
-  @Post(":id/test")
-  async test(
-    @Req() req: Request,
-    @CurrentUid() uid: string,
-    @Param("id") id: string,
-    @Body() body?: { serverUrl?: string },
-  ) {
-    return this.handleAction(req, uid, id, "test", body);
-  }
-
-  @Post(":id/install")
-  async install(
-    @Req() req: Request,
-    @CurrentUid() uid: string,
-    @Param("id") id: string,
-    @Body() body?: { serverUrl?: string; deviceId?: string },
-  ) {
-    return this.handleAction(req, uid, id, "install", body);
-  }
-
-  @Post(":id/repair")
-  async repair(
-    @Req() req: Request,
-    @CurrentUid() uid: string,
-    @Param("id") id: string,
-    @Body() body?: { serverUrl?: string; deviceId?: string },
-  ) {
-    return this.handleAction(req, uid, id, "repair", body);
-  }
-
-  @Post(":id/upgrade")
-  async upgrade(
-    @Req() req: Request,
-    @CurrentUid() uid: string,
-    @Param("id") id: string,
-    @Body() body?: { serverUrl?: string; deviceId?: string },
-  ) {
-    return this.handleAction(req, uid, id, "upgrade", body);
-  }
 }
