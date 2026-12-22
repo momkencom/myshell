@@ -78,13 +78,6 @@ export interface AdminOverviewResponse {
     queued: number;
     activePairingCodes: number;
   };
-  mcpGateway?: {
-    gatewaysTotal: number;
-    gatewaysEnabled: number;
-    serversBound: number;
-    logsTotal: number;
-    logsDenied: number;
-  };
   system: {
     nodeVersion: string;
     uptimeSeconds: number;
@@ -329,50 +322,6 @@ export interface AdminTableInspectResponse {
   offset: number;
   columns: string[];
   rows: Array<Record<string, unknown>>;
-}
-
-export interface AdminMcpGatewayRecord {
-  id: string;
-  userUid: string;
-  ownerEmail: string;
-  slug: string;
-  name: string;
-  enabled: boolean;
-  defaultDecision: string;
-  maxRisk: string;
-  rateLimitPerMin: number;
-  serversCount: number;
-  updatedAt: string;
-}
-
-export interface AdminMcpGatewayLogRecord {
-  id: string;
-  ownerEmail: string;
-  gatewayId: string;
-  gatewaySlug: string;
-  gatewayName: string;
-  tokenName: string;
-  clientAgent: string;
-  rpcMethod: string;
-  upstreamType: string;
-  upstreamName: string;
-  toolName: string;
-  originalToolName: string;
-  risk: string;
-  decision: string;
-  policyReason: string;
-  status: string;
-  httpStatus: number;
-  latencyMs: number;
-  redactedCount: number;
-  argsPreview: string;
-  resultPreview: string;
-  createdAt: string;
-}
-
-export interface AdminMcpGatewaysResponse {
-  gateways: AdminMcpGatewayRecord[];
-  logs: AdminMcpGatewayLogRecord[];
 }
 
 export interface SubscriptionTierPreset {
