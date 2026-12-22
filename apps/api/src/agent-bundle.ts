@@ -478,7 +478,7 @@ if (-not (Try-InstallFromNpm)) {
       Invoke-WebRequest -Uri "$Server/agent.mjs" -OutFile $ServerTmp -UseBasicParsing
       if (-not (Test-Path $ServerTmp) -or (Get-Item $ServerTmp).Length -le 0) { throw "empty-server-download" }
       $ServerSumText = (Invoke-WebRequest -Uri "$Server/agent.mjs.sha256" -UseBasicParsing).Content
-      $ServerExpected = (($ServerSumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
+      $ServerExpected = (($ServerSumText -split '\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
       if ($ServerExpected.Length -ne 64) { throw "invalid-server-checksum" }
       $ServerActual = (Get-FileHash -Path $ServerTmp -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($ServerActual -ne $ServerExpected) { throw "server-checksum-mismatch" }
