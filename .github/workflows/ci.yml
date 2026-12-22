@@ -283,7 +283,7 @@ jobs:
           node -e 'const d=require("/tmp/myshell-logged-out.json"); if(d.user!==null) process.exit(1)'
 
           echo "smoke: rate limit failed logins"
-          for attempt in $(seq 1 100); do
+          for attempt in $(seq 1 20); do
             code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
               -X POST http://127.0.0.1:3300/v1/auth/login \
               -H 'Content-Type: application/json' \
