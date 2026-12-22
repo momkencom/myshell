@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   Body,
-  ConflictException,
   Controller,
   Delete,
   Get,
@@ -24,8 +23,6 @@ import {
   listAdminOAuthProviderConfigs,
   upsertAdminOAuthProviderConfig,
 } from "../services/app-oauth.js";
-import { probeMarketplaceAppEndpoint } from "../services/dynamic-marketplace.js";
-import { importOpenApiSpec } from "../services/openapi-importer.js";
 import {
   listAllAdminSubscriptions,
   resetAdminSubscriptionUsage,
@@ -38,35 +35,23 @@ import {
   createAdminSqliteBackup,
   deleteAdminService,
   deleteAdminSqliteBackup,
-  deleteAdminTrigger,
   getAdminBackupDownloadPath,
   getAdminPlatformOverview,
   inspectAdminTableRecords,
   listAdminSqliteBackups,
   listAllAdminDevices,
   listAllAdminExecutionLogs,
-  listAllAdminIntegrations,
-  listAllAdminMcpGateways,
   listAllAdminPlatformAudit,
   listAllAdminSecurity,
   listAllAdminSessions,
   resolveAdminApproval,
-  revokeAdminAppAccount,
   revokeAdminDevice,
   revokeAdminMcpToken,
   revokeAdminSession,
   revokeAllUserSessions,
-  toggleAdminMcpGateway,
-  toggleAdminTrigger,
-  updateAdminAppAccount,
   updateAdminDevicePolicy,
   updateAdminService,
-  listAdminMarketplaceCatalog,
   listAdminStreamSnapshot,
-  publishAdminMarketplaceApp,
-  syncOfficialAdminMarketplaceCatalog,
-  upsertAdminMarketplaceApp,
-  deleteAdminMarketplaceApp,
 } from "./admin-platform.service.js";
 import {
   alertsSignature,
@@ -137,67 +122,6 @@ export class AdminPlatformController {
   async revokeUserSessions(@Param("uid") targetUid: string) {
     const revokedCount = await revokeAllUserSessions(targetUid);
     return { ok: true, uid: targetUid, revokedCount };
-  }
-
-  @Get("integrations")
-  async integrations() {
-    return listAllAdminIntegrations();
-  }
-
-  @Patch("app-accounts/:id")
-  async updateAppAccount(
-    @CurrentUid() actorUid: string,
-    @Param("id") accountId: string,
-    @Body() body: { mcpEnabled?: boolean; status?: string },
-  ) {
-    if (
-      body?.status !== undefined &&
-      body.status !== "healthy" &&
-      body.status !== "disabled" &&
-      body.status !== "expired"
-    ) {
-      throw new BadRequestException({ error: "invalid-account-status" });
-    }
-    const updated = await updateAdminAppAccount({
-      actorUid,
-      accountId,
-      ...(typeof body?.mcpEnabled === "boolean" ? { mcpEnabled: body.mcpEnabled } : {}),
-      ...(body?.status ? { status: body.status } : {}),
-    });
-    if (!updated) throw new NotFoundException({ error: "account-not-found" });
-    return { ok: true, account: updated };
-  }
-
-  @Delete("app-accounts/:id")
-  async revokeAppAccount(@CurrentUid() actorUid: string, @Param("id") accountId: string) {
-    const ok = await revokeAdminAppAccount({ actorUid, accountId });
-    if (!ok) throw new NotFoundException({ error: "account-not-found" });
-    return { ok: true, deleted: true };
-  }
-
-  @Patch("triggers/:id")
-  async toggleTrigger(
-    @CurrentUid() actorUid: string,
-    @Param("id") triggerId: string,
-    @Body() body: { enabled?: boolean },
-  ) {
-    if (typeof body?.enabled !== "boolean") {
-      throw new BadRequestException({ error: "invalid-enabled-flag" });
-    }
-    const updated = await toggleAdminTrigger({
-      actorUid,
-      triggerId,
-      enabled: body.enabled,
-    });
-    if (!updated) throw new NotFoundException({ error: "trigger-not-found" });
-    return { ok: true, trigger: updated };
-  }
-
-  @Delete("triggers/:id")
-  async removeTrigger(@CurrentUid() actorUid: string, @Param("id") triggerId: string) {
-    const ok = await deleteAdminTrigger({ actorUid, triggerId });
-    if (!ok) throw new NotFoundException({ error: "trigger-not-found" });
-    return { ok: true, deleted: true };
   }
 
   @Patch("services/:id")
@@ -364,7 +288,6 @@ export class AdminPlatformController {
 
     let closed = false;
     let lastExecTopId = "";
-    let lastGwTopId = "";
     let lastAuditTopId = "";
 
     const writeEvent = (event: string, data: unknown) => {
@@ -373,18 +296,16 @@ export class AdminPlatformController {
     };
 
     const fetchPayload = async () => {
-      const [execLogs, auditData, gwData] = await Promise.all([
+      const [execLogs, auditData] = await Promise.all([
         listAllAdminExecutionLogs({
           ...(source ? { source } : {}),
           ...(status ? { status } : {}),
           limit: 150,
         }),
         listAllAdminPlatformAudit(150),
-        listAllAdminMcpGateways(200),
       ]);
       return {
         execLogs,
-        gwLogs: gwData.logs,
         auditData,
         timestamp: new Date().toISOString(),
       };
@@ -393,7 +314,6 @@ export class AdminPlatformController {
     try {
       const initial = await fetchPayload();
       lastExecTopId = initial.execLogs[0]?.id ?? "";
-      lastGwTopId = initial.gwLogs[0]?.id ?? "";
       lastAuditTopId = initial.auditData.auditEvents[0]?.id ?? "";
       writeEvent("snapshot", initial);
     } catch {
@@ -405,7 +325,6 @@ export class AdminPlatformController {
       void fetchPayload()
         .then((next) => {
           const nextExecTop = next.execLogs[0]?.id ?? "";
-          const nextGwTop = next.gwLogs[0]?.id ?? "";
           const nextAuditTop = next.auditData.auditEvents[0]?.id ?? "";
           if (
             nextExecTop !== lastExecTopId ||
@@ -413,7 +332,6 @@ export class AdminPlatformController {
             nextAuditTop !== lastAuditTopId
           ) {
             lastExecTopId = nextExecTop;
-            lastGwTopId = nextGwTop;
             lastAuditTopId = nextAuditTop;
             writeEvent("update", next);
           }
@@ -567,214 +485,6 @@ export class AdminPlatformController {
   async revokeMcpToken(@CurrentUid() actorUid: string, @Param("id") tokenId: string) {
     const ok = await revokeAdminMcpToken({ actorUid, tokenId });
     if (!ok) throw new NotFoundException({ error: "mcp-token-not-found" });
-    return { ok: true, deleted: true };
-  }
-
-  @Get("mcp-gateways")
-  async mcpGateways(@Query("limit") rawLimit?: string) {
-    const limit = rawLimit && /^\d{1,3}$/.test(rawLimit) ? Number(rawLimit) : 120;
-    return listAllAdminMcpGateways(limit);
-  }
-
-  @Patch("mcp-gateways/:id")
-  async toggleMcpGateway(
-    @CurrentUid() actorUid: string,
-    @Param("id") gatewayId: string,
-    @Body() body: { enabled?: boolean },
-  ) {
-    if (typeof body?.enabled !== "boolean") {
-      throw new BadRequestException({ error: "invalid-enabled-flag" });
-    }
-    const updated = await toggleAdminMcpGateway({
-      actorUid,
-      gatewayId,
-      enabled: body.enabled,
-    });
-    if (!updated) throw new NotFoundException({ error: "gateway-not-found" });
-    return { ok: true, gateway: updated };
-  }
-
-  @Get("marketplace-catalog")
-  async marketplaceCatalog() {
-    return listAdminMarketplaceCatalog();
-  }
-
-  private mapMarketplaceError(error: unknown): never {
-    const code = error instanceof Error ? error.message : "marketplace-save-failed";
-    if (code === "app-slug-already-exists") {
-      throw new ConflictException({ error: code });
-    }
-    if (
-      code === "invalid-app-slug" ||
-      code === "app-name-required" ||
-      code === "invalid-base-url" ||
-      code === "invalid-base-url-protocol" ||
-      code === "base-url-credentials-not-allowed" ||
-      code === "invalid-tool-path" ||
-      code === "invalid-icon-url" ||
-      code === "too-many-tools" ||
-      code === "oauth-not-configured-before-publish"
-    ) {
-      throw new BadRequestException({ error: code });
-    }
-    throw error;
-  }
-
-  @Post("marketplace-catalog/sync-official")
-  async syncOfficialCatalog(@CurrentUid() actorUid: string) {
-    const res = await syncOfficialAdminMarketplaceCatalog(actorUid);
-    return { ok: true, ...res };
-  }
-
-  @Post("marketplace-catalog")
-  async createMarketplaceApp(
-    @CurrentUid() actorUid: string,
-    @Body()
-    body: {
-      slug: string;
-      name: string;
-      publisher?: string;
-      category: string;
-      description: string;
-      docsUrl?: string | null;
-      protocols?: string[];
-      authMethods?: string[];
-      capabilities?: string[];
-      featured?: boolean;
-      recommendedTransport?: string;
-      authType: string;
-      authHeaderName?: string | null;
-      baseUrl: string;
-      isPublished?: boolean;
-      iconUrl?: string;
-      itemType?: string;
-      installMode?: string;
-      localConfig?: Record<string, unknown> | null;
-      instructionsMarkdown?: string | null;
-      prompts?: Array<Record<string, unknown>>;
-      resources?: Array<Record<string, unknown>>;
-      tools?: Array<{
-        actionKey?: string;
-        name: string;
-        labelAr?: string;
-        description: string;
-        descriptionAr?: string;
-        method: string;
-        path: string;
-        riskLevel: string;
-        parametersSchemaJson?: Record<string, unknown>;
-      }>;
-    },
-  ) {
-    if (!body?.slug || !body?.name || !body?.baseUrl) {
-      throw new BadRequestException({ error: "slug-name-baseurl-required" });
-    }
-    try {
-      return await upsertAdminMarketplaceApp({
-        actorUid,
-        ...body,
-      });
-    } catch (error) {
-      this.mapMarketplaceError(error);
-    }
-  }
-
-  @Put("marketplace-catalog/:id")
-  async updateMarketplaceApp(
-    @CurrentUid() actorUid: string,
-    @Param("id") appId: string,
-    @Body()
-    body: {
-      slug: string;
-      name: string;
-      publisher?: string;
-      category: string;
-      description: string;
-      docsUrl?: string | null;
-      protocols?: string[];
-      authMethods?: string[];
-      capabilities?: string[];
-      featured?: boolean;
-      recommendedTransport?: string;
-      authType: string;
-      authHeaderName?: string | null;
-      baseUrl: string;
-      isPublished?: boolean;
-      iconUrl?: string;
-      itemType?: string;
-      installMode?: string;
-      localConfig?: Record<string, unknown> | null;
-      instructionsMarkdown?: string | null;
-      prompts?: Array<Record<string, unknown>>;
-      resources?: Array<Record<string, unknown>>;
-      tools?: Array<{
-        actionKey?: string;
-        name: string;
-        labelAr?: string;
-        description: string;
-        descriptionAr?: string;
-        method: string;
-        path: string;
-        riskLevel: string;
-        parametersSchemaJson?: Record<string, unknown>;
-      }>;
-    },
-  ) {
-    try {
-      return await upsertAdminMarketplaceApp({
-        actorUid,
-        id: appId,
-        ...body,
-      });
-    } catch (error) {
-      this.mapMarketplaceError(error);
-    }
-  }
-
-  @Post("marketplace-catalog/import-openapi")
-  async importMarketplaceOpenApi(
-    @Body() body: { url?: string; spec?: string | Record<string, unknown> },
-  ) {
-    try {
-      const result = await importOpenApiSpec({
-        ...(typeof body?.url === "string" ? { url: body.url } : {}),
-        ...(body?.spec !== undefined ? { spec: body.spec } : {}),
-      });
-      return { ok: true, spec: result };
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "openapi-import-failed";
-      throw new BadRequestException({ error: code });
-    }
-  }
-
-  @Post("marketplace-catalog/:id/probe")
-  async probeMarketplaceApp(@Param("id") appId: string) {
-    const result = await this.store.probeMarketplaceApp("admin", appId);
-    if (!result) throw new NotFoundException({ error: "marketplace-app-not-found" });
-    return result;
-  }
-
-  @Patch("marketplace-catalog/:id/publish")
-  async publishMarketplaceApp(
-    @CurrentUid() actorUid: string,
-    @Param("id") appId: string,
-    @Body() body: { isPublished?: boolean },
-  ) {
-    const isPublished = body?.isPublished ?? true;
-    try {
-      const res = await publishAdminMarketplaceApp({ actorUid, appId, isPublished });
-      if (!res) throw new NotFoundException({ error: "marketplace-app-not-found" });
-      return { ok: true, app: res };
-    } catch (error) {
-      if (error instanceof NotFoundException) throw error;
-      this.mapMarketplaceError(error);
-    }
-  }
-
-  @Delete("marketplace-catalog/:id")
-  async deleteMarketplaceApp(@CurrentUid() actorUid: string, @Param("id") appId: string) {
-    const ok = await deleteAdminMarketplaceApp({ actorUid, appId });
-    if (!ok) throw new NotFoundException({ error: "marketplace-app-not-found" });
     return { ok: true, deleted: true };
   }
 
