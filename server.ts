@@ -12,6 +12,7 @@ import {
   buildPowerShellInstallScript,
   buildStandaloneAgentBundle,
   buildUnixInstallScript,
+  sha256Hex,
   resolvePublicOrigin,
 } from "./apps/api/src/agent-bundle.js";
 import { mountNestApi, MyShellStore } from "./apps/api/src/server.js";
@@ -356,9 +357,14 @@ async function bootstrap() {
       return apiApp(req, res, nextFn);
     }
 
-    if (pathname === "/agent.mjs") {
+    if (pathname === "/agent.mjs" || pathname === "/agent.mjs.sha256") {
       try {
         const bundle = await buildStandaloneAgentBundle();
+        if (pathname === "/agent.mjs.sha256") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=60");
+          return res.send(`${sha256Hex(bundle)}  agent.mjs\n`);
+        }
         res.setHeader("Content-Type", "application/javascript; charset=utf-8");
         res.setHeader("Cache-Control", "public, max-age=60");
         return res.send(bundle);

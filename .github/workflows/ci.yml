@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="myshell-ci:${GITHUB_SHA}"
+          ADMIN_SETUP_KEY="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
           docker volume create myshell-ci-data >/dev/null
           cleanup() {
             docker logs myshell-ci >&2 2>/dev/null || true
@@ -60,6 +61,7 @@ jobs:
 
           docker run -d --name myshell-ci -p 127.0.0.1:3300:3000 \
             -e SQLITE_PATH=/app/data/myshell.sqlite \
+            -e MYSHELL_ADMIN_SETUP_KEY="$ADMIN_SETUP_KEY" \
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
           echo "smoke: waiting for health"
@@ -81,11 +83,22 @@ jobs:
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/setup/status >/tmp/myshell-setup-status.json
           node -e 'const d=require("/tmp/myshell-setup-status.json"); if(d.needsSetup!==true) process.exit(1)'
 
+          echo "smoke: reject an incorrect administrator setup key"
+          invalid_setup_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-invalid-setup.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3300/v1/auth/setup \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:3300' \
+            -H 'x-myshell-setup-key: invalid-key' \
+            --data '{"email":"ci-admin@example.test","password":"correct-horse-battery-staple","displayName":"CI Admin"}')"
+          test "$invalid_setup_status" = "401"
+          node -e 'const d=require("/tmp/myshell-invalid-setup.json"); if(d.error!=="invalid-admin-setup-key") process.exit(1)'
+
           echo "smoke: create initial administrator"
           setup_status="$(curl --connect-timeout 2 --max-time 5 -sS -w '%{http_code}' -D /tmp/myshell-setup.headers -o /tmp/myshell-setup.json \
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
+            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
             --data '{"email":"ci-admin@example.test","password":"correct-horse-battery-staple","displayName":"CI Admin"}')"
           echo "smoke: administrator setup HTTP $setup_status"
           cat /tmp/myshell-setup.json
@@ -112,6 +125,7 @@ jobs:
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
+            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
             --data '{"email":"second-admin@example.test","password":"another-correct-password","displayName":"Second Admin"}')"
           test "$duplicate_setup_status" = "409"
 
@@ -135,6 +149,15 @@ jobs:
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-me.json
           node -e 'const d=require("/tmp/myshell-me.json"); if(d.user?.email!=="ci-smoke@example.test" || d.user?.isAdmin!==false) process.exit(1)'
+
+          echo "smoke: password reset stays disabled until secure delivery is configured"
+          reset_delivery_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-reset-delivery.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3300/v1/auth/password/reset-request \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: http://127.0.0.1:3300' \
+            --data '{"email":"ci-smoke@example.test"}')"
+          test "$reset_delivery_status" = "503"
+          node -e 'const d=require("/tmp/myshell-reset-delivery.json"); if(d.error!=="password-reset-delivery-not-configured") process.exit(1)'
 
           echo "smoke: member cannot access administrator endpoints"
           member_admin_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-member-admin.json -w '%{http_code}' \

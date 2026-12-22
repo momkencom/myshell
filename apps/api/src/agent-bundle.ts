@@ -173,14 +173,15 @@ verify_sha256_if_available() {
   tmp_sum="$(mktemp)"
   if ! curl -fsSL --connect-timeout 5 "$checksum_url" -o "$tmp_sum" 2>/dev/null; then
     rm -f "$tmp_sum"
-    return 0
+    echo "[!] Required checksum unavailable: $checksum_url"
+    return 1
   fi
   local expected
   expected="$(awk 'NR==1 { print $1 }' "$tmp_sum" | tr -cd '0-9a-fA-F')"
   rm -f "$tmp_sum"
   if [ "\${#expected}" -ne 64 ]; then
-    echo "[!] Ignoring malformed checksum file at $checksum_url"
-    return 0
+    echo "[!] Malformed checksum file at $checksum_url"
+    return 1
   fi
   local actual=""
   if command -v sha256sum >/dev/null 2>&1; then
@@ -188,7 +189,8 @@ verify_sha256_if_available() {
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$target_file" | awk '{ print $1 }')"
   else
-    return 0
+    echo "[!] No SHA-256 utility available; refusing unverified agent"
+    return 1
   fi
   if [ "$(echo "$actual" | tr 'A-Z' 'a-z')" != "$(echo "$expected" | tr 'A-Z' 'a-z')" ]; then
     echo "[!] Checksum verification failed for $checksum_url"
@@ -298,9 +300,11 @@ try_install_from_server() {
   tmp_file="$(mktemp "$CONFIG_DIR/agent.srv.XXXXXX")"
   echo "[*] Downloading self-contained MyShell agent from $SERVER_HOST/agent.mjs..."
   if curl -fsSL --connect-timeout 10 "$SERVER_HOST/agent.mjs" -o "$tmp_file" && [ -s "$tmp_file" ]; then
-    chmod 700 "$tmp_file"
-    mv "$tmp_file" "$AGENT_PATH"
-    return 0
+    if verify_sha256_if_available "$tmp_file" "$SERVER_HOST/agent.mjs.sha256"; then
+      chmod 700 "$tmp_file"
+      mv "$tmp_file" "$AGENT_PATH"
+      return 0
+    fi
   fi
   rm -f "$tmp_file"
   return 1
@@ -447,17 +451,12 @@ function Try-InstallFromGitHubRelease {
     try {
       Invoke-WebRequest -Uri $AssetUrl -OutFile $TmpFile -UseBasicParsing
       if (-not (Test-Path $TmpFile) -or (Get-Item $TmpFile).Length -le 0) { throw "empty-download" }
-      try {
-        $SumText = (Invoke-WebRequest -Uri "$AssetUrl.sha256" -UseBasicParsing).Content
-        $Expected = (($SumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
-        if ($Expected.Length -eq 64) {
-          $Actual = (Get-FileHash -Path $TmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($Actual -ne $Expected) { throw "checksum-mismatch" }
-          Write-Host "[✓] Verified SHA-256 checksum ($Expected)" -ForegroundColor Green
-        }
-      } catch {
-        if ($_.Exception.Message -eq "checksum-mismatch") { throw }
-      }
+      $SumText = (Invoke-WebRequest -Uri "$AssetUrl.sha256" -UseBasicParsing).Content
+      $Expected = (($SumText -split '\\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
+      if ($Expected.Length -ne 64) { throw "invalid-checksum" }
+      $Actual = (Get-FileHash -Path $TmpFile -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($Actual -ne $Expected) { throw "checksum-mismatch" }
+      Write-Host "[✓] Verified SHA-256 checksum ($Expected)" -ForegroundColor Green
       Move-Item -Path $TmpFile -Destination $AgentPath -Force
       Write-Host "[✓] Downloaded standalone agent from GitHub Releases ($GitHubRepo @ $ReleaseTag)" -ForegroundColor Green
       return $true
@@ -474,7 +473,20 @@ if (-not (Try-InstallFromNpm)) {
   }
   if (-not (Try-InstallFromGitHubRelease)) {
     Write-Host "[*] Downloading self-contained MyShell agent from $Server/agent.mjs..." -ForegroundColor Yellow
-    Invoke-WebRequest -Uri "$Server/agent.mjs" -OutFile $AgentPath -UseBasicParsing
+    $ServerTmp = "$AgentPath.server.tmp"
+    try {
+      Invoke-WebRequest -Uri "$Server/agent.mjs" -OutFile $ServerTmp -UseBasicParsing
+      if (-not (Test-Path $ServerTmp) -or (Get-Item $ServerTmp).Length -le 0) { throw "empty-server-download" }
+      $ServerSumText = (Invoke-WebRequest -Uri "$Server/agent.mjs.sha256" -UseBasicParsing).Content
+      $ServerExpected = (($ServerSumText -split '\s+')[0] -replace '[^0-9a-fA-F]', '').ToLowerInvariant()
+      if ($ServerExpected.Length -ne 64) { throw "invalid-server-checksum" }
+      $ServerActual = (Get-FileHash -Path $ServerTmp -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($ServerActual -ne $ServerExpected) { throw "server-checksum-mismatch" }
+      Move-Item -Path $ServerTmp -Destination $AgentPath -Force
+      Write-Host "[✓] Verified server bundle SHA-256 checksum ($ServerExpected)" -ForegroundColor Green
+    } finally {
+      Remove-Item -Path $ServerTmp -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -504,7 +516,7 @@ if ($Code) {
 `;
 }
 
-function sha256Hex(content: string): string {
+export function sha256Hex(content: string): string {
   return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 

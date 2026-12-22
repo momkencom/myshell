@@ -114,6 +114,7 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
   const [attachMaxRisk, setAttachMaxRisk] = React.useState<OperationRisk>("write");
   const [attachingServer, setAttachingServer] = React.useState(false);
   const [syncingServerId, setSyncingServerId] = React.useState<string | null>(null);
+  const autoSyncInFlightRef = React.useRef(false);
   const [savingServerId, setSavingServerId] = React.useState<string | null>(null);
   const [expandedServerId, setExpandedServerId] = React.useState<string | null>(null);
 
@@ -195,6 +196,46 @@ export function McpSection({ toolGroups, tokens, devices, onUpdated }: McpSectio
     () => gateways.find((g) => g.id === selectedGatewayId) ?? gateways[0] ?? null,
     [gateways, selectedGatewayId],
   );
+
+  // Refresh upstream MCP tool schemas in the background while this workspace is open.
+  // Manual Sync Tools remains available; background refresh skips hidden tabs and
+  // never overlaps another automatic refresh cycle.
+  React.useEffect(() => {
+    if (!activeGateway) return;
+    const refreshEnabledServers = async () => {
+      if (
+        autoSyncInFlightRef.current ||
+        (typeof document !== "undefined" && document.visibilityState !== "visible")
+      ) {
+        return;
+      }
+      const servers = activeGateway.servers.filter((server) => server.enabled);
+      if (servers.length === 0) return;
+      autoSyncInFlightRef.current = true;
+      try {
+        const results = await Promise.all(
+          servers.map(async (server) => {
+            try {
+              const response = await authFetch(
+                `/v1/mcp-gateway/gateways/${encodeURIComponent(activeGateway.id)}/servers/${encodeURIComponent(server.id)}/sync`,
+                { method: "POST" },
+              );
+              return response.ok;
+            } catch {
+              return false;
+            }
+          }),
+        );
+        if (results.some(Boolean)) {
+          await loadGatewayWorkspace();
+        }
+      } finally {
+        autoSyncInFlightRef.current = false;
+      }
+    };
+    const timer = window.setInterval(() => void refreshEnabledServers(), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [activeGateway, loadGatewayWorkspace]);
 
   React.useEffect(() => {
     if (!activeGateway) return;

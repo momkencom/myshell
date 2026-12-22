@@ -31,6 +31,7 @@ export default function SetupPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
+  const [setupKey, setSetupKey] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
   const [showConfirm, setShowConfirm] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -88,6 +89,7 @@ export default function SetupPage() {
     try {
       const response = await authFetch("/v1/auth/setup", {
         method: "POST",
+        headers: { "x-myshell-setup-key": setupKey },
         body: JSON.stringify({ displayName: name, email, password }),
       });
       const data = (await response.json()) as {
@@ -103,6 +105,7 @@ export default function SetupPage() {
             (isAr ? "تعذر إعداد حساب المسؤول." : "Administrator setup failed."),
         );
       }
+      setSetupKey("");
       await refreshUser();
       router.replace("/console");
       router.refresh();
@@ -285,6 +288,29 @@ export default function SetupPage() {
                     placeholder="admin@company.com"
                     dir="ltr"
                   />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="setup-key" className="block text-xs font-medium text-foreground">
+                    {isAr ? "مفتاح إعداد المدير (API Key)" : "Administrator setup API key"}
+                  </label>
+                  <Input
+                    id="setup-key"
+                    type="password"
+                    value={setupKey}
+                    onChange={(e) => setSetupKey(e.target.value)}
+                    required
+                    minLength={32}
+                    maxLength={512}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="h-11 font-mono"
+                    placeholder={isAr ? "أدخل المفتاح الذي أعددته في الخادم" : "Enter the key configured on the server"}
+                    dir="ltr"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {isAr ? "يُضبط MYSHELL_ADMIN_SETUP_KEY في متغيرات بيئة الخادم فقط." : "Set MYSHELL_ADMIN_SETUP_KEY in server environment only."}
+                  </p>
                 </div>
 
                 <div className="space-y-1.5">
