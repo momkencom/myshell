@@ -72,7 +72,6 @@ import { McpSection } from "./mcp-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
-import { AppsMarketplaceSection } from "./apps-marketplace-section";
 import { VaultSection } from "./vault-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
@@ -121,7 +120,6 @@ function resolveTabFromPath(pathname: string): {
   }
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/telemetry") return { tab: "telemetry" };
-  if (pathname === "/apps") return { tab: "apps" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
@@ -662,12 +660,6 @@ export function MyShellDashboard() {
       ],
     },
     {
-      groupLabel: locale === "ar" ? "التطبيقات والخدمات" : "Apps & Integrations",
-      items: [
-        { id: "apps", label: t.nav.apps, icon: Store },
-      ],
-    },
-    {
       groupLabel: t.navGroups.securityAndConfig,
       items: [
         { id: "vault", label: t.nav.vault, icon: Lock },
@@ -694,7 +686,6 @@ export function MyShellDashboard() {
     icon: typeof LayoutDashboard;
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
-    { id: "apps", label: t.nav.apps, icon: Store },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
     { id: "mcp", label: t.nav.mcp, icon: Blocks },
@@ -1689,7 +1680,6 @@ export function MyShellDashboard() {
                     onOpenPairing={() => setPairingOpen(true)}
                   />
                 )}
-                {activeTab === "apps" && <AppsMarketplaceSection />}
 
                 {activeTab === "vault" && (
                   <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
