@@ -6,7 +6,6 @@ import {
   Activity,
   AppWindow,
   ArrowRight,
-  Blocks,
   Boxes,
   Check,
   Copy,
@@ -30,7 +29,6 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -1241,7 +1239,7 @@ export function MyShellDashboard() {
               <div className="overflow-hidden rounded-lg border border-border bg-card fluent-card">
                 <div className="flex items-center justify-between border-b border-border/80 bg-surface-mica/70 px-5 py-3.5">
                   <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
-                  <span className="font-mono text-xs text-muted-foreground">MCP · OAuth 2.1</span>
+                  <span className="font-mono text-xs text-muted-foreground">OAuth 2.1</span>
                 </div>
 
                 <div className="divide-y divide-border/80" dir="ltr">
@@ -1252,19 +1250,6 @@ export function MyShellDashboard() {
                         <div className="text-sm font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
                         <div className="text-xs font-mono text-muted-foreground truncate">
                           PKCE + /.well-known/oauth-protected-resource
-                        </div>
-                      </div>
-                    </div>
-                    <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                  </div>
-
-                  <div className="flex items-center justify-between px-5 py-4">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Shield className="size-4 text-primary shrink-0" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold">MyShell Streamable HTTP Gateway (/mcp)</div>
-                        <div className="text-xs font-mono text-muted-foreground truncate">
-                          Apps Marketplace · Vault · Scoped Env · MCP Tools
                         </div>
                       </div>
                     </div>
