@@ -44,7 +44,7 @@ export default function McpDocumentationPage() {
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-primary"><Blocks className="size-4" />{ar ? "اتصالات MCP اليدوية" : "Manual MCP connections"}</div>
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{ar ? "اربط خوادم MCP التي تديرها بنفسك" : "Connect MCP servers you manage"}</h1>
           <p className="text-sm leading-7 text-muted-foreground">{ar ? "يدعم MyShell اتصالات MCP التي تضيفها يدوياً. لا يوجد كتالوج Marketplace أو تثبيت تلقائي أو نقطة MCP Gateway عامة؛ كل اتصال مستقل وله بيانات اعتماد وقائمة أدوات مسموح بها." : "MyShell supports MCP endpoints that you configure manually. There is no Marketplace catalog, automatic installer, or public MCP Gateway; each connection has its own credentials and explicit tool allow-list."}</p>
-          <Link href="/console/mcp-connections" className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90"><Blocks className="size-4" />{ar ? "إدارة اتصالات MCP" : "Manage MCP connections"}</Link>
+          <Link href="/mcp-connections" className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90"><Blocks className="size-4" />{ar ? "إدارة اتصالات MCP" : "Manage MCP connections"}</Link>
         </section>
         <section className="grid gap-4 md:grid-cols-2">
           {steps.map(([title, description], index) => (
