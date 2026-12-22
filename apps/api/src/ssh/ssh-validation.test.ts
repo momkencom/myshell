@@ -20,7 +20,7 @@ const repo = new MyShellSqliteRepository();
 
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
-describe("ssh-agent.service & ssh_connections persistence", () => {
+describe("SSH connection validation and persistence", () => {
   it("blocks cloud metadata and unspecified IP ranges", async () => {
     expect(isBlockedMetadataOrInvalidIp("169.254.169.254")).toBe(true);
     expect(isBlockedMetadataOrInvalidIp("0.0.0.0")).toBe(true);
@@ -55,7 +55,6 @@ describe("ssh-agent.service & ssh_connections persistence", () => {
       secret: "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET_KEY_MATERIAL\n-----END OPENSSH PRIVATE KEY-----",
       passphrase: "key-passphrase-value",
       platform: "linux",
-      installService: true,
     });
 
     expect(created.id).toMatch(/^ssh-/);
@@ -79,15 +78,7 @@ describe("ssh-agent.service & ssh_connections persistence", () => {
     expect(updated?.name).toBe("Production EU Node v2");
     expect(updated?.port).toBe(22);
 
-    const afterRun = await repo.recordSshConnectionRun("user-ssh-1", created.id, {
-      lastStatus: "success",
-      lastAction: "install",
-      lastMessage: "Installed OK",
-      lastOutput: "Agent started cleanly",
-    });
-    expect(afterRun?.lastStatus).toBe("success");
-    expect(afterRun?.lastAction).toBe("install");
-    expect(afterRun?.lastMessage).toBe("Installed OK");
+
 
     const isolatedOtherUser = await repo.getSshConnection("other-user", created.id);
     expect(isolatedOtherUser).toBeUndefined();
