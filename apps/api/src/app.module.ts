@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { Module, type OnModuleInit } from "@nestjs/common";
+import { Module } from "@nestjs/common";
 import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { AdminUsersController } from "./admin/admin-users.controller.js";
@@ -20,11 +20,9 @@ import { JobsController } from "./jobs/jobs.controller.js";
 import { OAuthController } from "./oauth/oauth.controller.js";
 import { VaultController } from "./vault/vault.controller.js";
 import { EnvController } from "./env/env.controller.js";
-import { AppsController } from "./apps/apps.controller.js";
 import { McpGatewayController } from "./mcp-gateway/mcp-gateway.controller.js";
 import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
 import { SshController } from "./ssh/ssh.controller.js";
-import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-seed.js";
 
 @Module({
   controllers: [
@@ -44,15 +42,10 @@ import { ensureOfficialMarketplaceCatalogSeeded } from "./services/marketplace-s
     AdminPlatformController,
     VaultController,
     EnvController,
-    AppsController,
     McpGatewayController,
     SubscriptionsController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService],
 })
-export class AppModule implements OnModuleInit {
-  onModuleInit(): void {
-    ensureOfficialMarketplaceCatalogSeeded(false);
-  }
-}
+export class AppModule {}
