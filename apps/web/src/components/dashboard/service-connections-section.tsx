@@ -54,6 +54,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
   const [toolsByConnection, setToolsByConnection] = React.useState<Record<string, DiscoveredTool[]>>({});
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [autoRefreshing, setAutoRefreshing] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [formOpen, setFormOpen] = React.useState(false);
@@ -184,6 +185,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
       if (targets.length === 0) return;
 
       autoRefreshRunningRef.current = true;
+      setAutoRefreshing(true);
       void (async () => {
         try {
           for (const connection of targets) {
@@ -191,6 +193,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
           }
         } finally {
           autoRefreshRunningRef.current = false;
+          setAutoRefreshing(false);
         }
       })();
     }, TOOL_REFRESH_INTERVAL_MS);
@@ -280,7 +283,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={refreshing || loading} onClick={() => { setRefreshing(true); void loadConnections(true); }}>
+          <Button type="button" variant="outline" size="sm" disabled={refreshing || loading || autoRefreshing} onClick={() => { setRefreshing(true); void loadConnections(true); }}>
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {ar ? "تحديث" : "Refresh"}
           </Button>
@@ -372,7 +375,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
         <div className="grid gap-3 xl:grid-cols-2">
           {connections.map((connection) => {
             const tools = toolsByConnection[connection.id] ?? [];
-            const busy = busyId === connection.id;
+            const busy = busyId === connection.id || autoRefreshing;
             return (
               <article key={connection.id} className="min-w-0 space-y-3 rounded-xl border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
