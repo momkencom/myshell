@@ -44,10 +44,8 @@ export function PairingDialog({ open, onOpenChange, onUpdated }: PairingDialogPr
       operationGeneration.current += 1;
       setSession(null);
       setCopiedCode(false);
-      setCopiedCmd(null);
       setLabel("");
       setCreating(false);
-      setEnrolling(false);
     }
   }, [open]);
 
