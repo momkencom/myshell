@@ -51,8 +51,6 @@ export class SshController {
       passphrase?: string;
       deviceId?: string;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ) {
     if (!body?.host || !body?.username || !body?.secret) {
@@ -72,8 +70,6 @@ export class SshController {
         ...(body.passphrase !== undefined ? { passphrase: body.passphrase } : {}),
         ...(body.deviceId !== undefined ? { deviceId: body.deviceId } : {}),
         ...(body.platform !== undefined ? { platform: body.platform } : {}),
-        ...(body.installService !== undefined ? { installService: body.installService } : {}),
-        ...(body.useSudo !== undefined ? { useSudo: body.useSudo } : {}),
       });
       return { connection };
     } catch (err) {
@@ -96,8 +92,6 @@ export class SshController {
       passphrase?: string | null;
       deviceId?: string | null;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ) {
     try {
