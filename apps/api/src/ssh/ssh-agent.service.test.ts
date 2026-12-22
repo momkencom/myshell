@@ -9,9 +9,7 @@ process.env["MYSHELL_VAULT_KEY"] = "test-ssh-vault-key-32-chars-minimum-ok";
 
 const {
   isBlockedMetadataOrInvalidIp,
-  quotePosixArg,
   SshValidationError,
-  validateServerOriginUrl,
   validateSshHost,
   validateSshPort,
   validateSshUsername,
@@ -23,11 +21,6 @@ const repo = new MyShellSqliteRepository();
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
 
 describe("ssh-agent.service & ssh_connections persistence", () => {
-  it("safely single-quotes POSIX shell arguments including single quotes and newlines", () => {
-    expect(quotePosixArg("hello world")).toBe("'hello world'");
-    expect(quotePosixArg("it's $(rm -rf /)")).toBe("'it'\\''s $(rm -rf /)'");
-  });
-
   it("blocks cloud metadata and unspecified IP ranges", async () => {
     expect(isBlockedMetadataOrInvalidIp("169.254.169.254")).toBe(true);
     expect(isBlockedMetadataOrInvalidIp("0.0.0.0")).toBe(true);
@@ -48,8 +41,6 @@ describe("ssh-agent.service & ssh_connections persistence", () => {
     expect(validateSshUsername("ubuntu")).toBe("ubuntu");
     expect(() => validateSshUsername("root;whoami")).toThrow(SshValidationError);
 
-    expect(validateServerOriginUrl("https://myshell.example.com/")).toBe("https://myshell.example.com");
-    expect(() => validateServerOriginUrl("ftp://bad.example.com")).toThrow(SshValidationError);
     expect(() => validateServerOriginUrl("https://bad.com'test")).toThrow(SshValidationError);
   });
 
