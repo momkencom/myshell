@@ -67,7 +67,6 @@ import {
 } from "./device-subpage-nav";
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
-import { McpSection } from "./mcp-section";
 import { OverviewSection } from "./overview-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
@@ -85,7 +84,6 @@ export type NavTab =
   | "vault"
   | "env"
   | "audit"
-  | "mcp"
   | "users";
 
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
@@ -96,7 +94,6 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   vault: "/vault",
   env: "/env",
   audit: "/audit",
-  mcp: "/mcp",
   users: "/accounts",
 };
 
@@ -122,7 +119,7 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
-  if (pathname === "/mcp") return { tab: "mcp" };
+  if (pathname === "/mcp") return { tab: "overview" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };
 }
@@ -667,9 +664,8 @@ export function MyShellDashboard() {
       ],
     },
     {
-      groupLabel: t.navGroups.gateway,
+      groupLabel: locale === "ar" ? "الحساب" : "Account",
       items: [
-        { id: "mcp", label: t.nav.mcp, icon: Blocks },
         {
           id: "users" as const,
           label: locale === "ar" ? "الحساب والأمان" : "Account & Security",
@@ -687,7 +683,6 @@ export function MyShellDashboard() {
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
-    { id: "mcp", label: t.nav.mcp, icon: Blocks },
   ];
 
   const isDark = mounted && resolvedTheme === "dark";
@@ -704,7 +699,6 @@ export function MyShellDashboard() {
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
-    mcp: { title: t.sections.mcpTitle, desc: t.sections.mcpDesc },
     users: {
       title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
       desc:
@@ -1691,13 +1685,6 @@ export function MyShellDashboard() {
                     events={overview.recentAuditEvents}
                     approvals={overview.approvalRequests}
                     jobs={overview.jobs}
-                    devices={overview.devices}
-                    onUpdated={fetchOverview}
-                  />
-                )}
-                {activeTab === "mcp" && (
-                  <McpSection
-                    toolGroups={overview.mcpToolGroups}                    tokens={overview.mcpTokens}
                     devices={overview.devices}
                     onUpdated={fetchOverview}
                   />
