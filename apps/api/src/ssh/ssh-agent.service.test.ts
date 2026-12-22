@@ -13,7 +13,7 @@ const {
   validateSshHost,
   validateSshPort,
   validateSshUsername,
-} = await import("./ssh-agent.service.js");
+} = await import("./ssh-validation.js");
 
 const { getOrCreateUser, MyShellSqliteRepository } = await import("@myshell/database");
 const repo = new MyShellSqliteRepository();
