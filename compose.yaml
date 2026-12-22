@@ -57,6 +57,16 @@ services:
     shm_size: 1gb
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const socket = require('node:net').connect(8931, '127.0.0.1'); socket.setTimeout(3000); socket.on('connect', () => { socket.end(); process.exit(0); }); socket.on('timeout', () => { socket.destroy(); process.exit(1); }); socket.on('error', () => process.exit(1));"
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
 
   db:
     image: postgres:16-alpine
