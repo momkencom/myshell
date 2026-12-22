@@ -24,6 +24,7 @@ import {
   maskSecretValue,
   type EncryptedSecretPayload,
 } from "@myshell/database";
+import { parseMcpConfigJson } from "@myshell/agent";
 import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
 import type { MyShellStore } from "../store/myshell.store.js";
 import {
@@ -1494,6 +1495,7 @@ export async function discoverLocalDeviceServices(
   store: MyShellStore,
   userUid: string,
   deviceId: string,
+  options?: { mcpConfigJson?: string },
 ): Promise<{
   allowed: boolean;
   reason: string;
@@ -1503,6 +1505,64 @@ export async function discoverLocalDeviceServices(
   if (!device) {
     return { allowed: false, reason: "device-not-found" };
   }
+
+  const annotateExisting = async (report: DeviceLocalDiscoveryReport): Promise<DeviceLocalDiscoveryReport> => {
+    const existing = await listDevicePluginsForDevice(userUid, deviceId);
+    const annotated = report.discovered.map((item) => {
+      const matched = existing.some((p) => {
+        if (p.slug === item.slug) return true;
+        if (item.matchedRecipeId && p.recipeId === item.matchedRecipeId) return true;
+        if (item.localPath && p.localPath && p.localPath === item.localPath) return true;
+        if (item.httpPort && p.httpPort === item.httpPort) return true;
+        if (item.command && p.command === item.command && p.args.join(" ") === item.args.join(" ")) {
+          return true;
+        }
+        return false;
+      });
+      return {
+        ...item,
+        alreadyConfigured: matched,
+      };
+    });
+    return {
+      ...report,
+      discovered: annotated,
+    };
+  };
+
+  const rawJson = typeof options?.mcpConfigJson === "string" ? options.mcpConfigJson.trim() : "";
+  if (rawJson.length > 0) {
+    if (rawJson.length > 512 * 1024) {
+      return { allowed: false, reason: "mcp-config-too-large" };
+    }
+    const parsedConfig = parseMcpConfigJson(rawJson, "Imported JSON", "pasted-mcp-config.json");
+    const warnings: string[] = [];
+    if (parsedConfig.warning) {
+      warnings.push(parsedConfig.warning);
+    } else if (parsedConfig.servers.length === 0) {
+      warnings.push("No valid loopback or stdio MCP servers found in the provided JSON.");
+    }
+    const baseReport: DeviceLocalDiscoveryReport = {
+      scannedAt: new Date().toISOString(),
+      discovered: parsedConfig.servers,
+      runtimes: [],
+      configSourcesChecked: [
+        {
+          label: "Imported JSON",
+          path: "pasted-mcp-config.json",
+          exists: true,
+          serverCount: parsedConfig.servers.length,
+        },
+      ],
+      warnings,
+    };
+    return {
+      allowed: true,
+      reason: "imported",
+      report: await annotateExisting(baseReport),
+    };
+  }
+
   if (device.status !== "online" || !store.hasLiveAgent(device.id)) {
     return {
       allowed: false,
@@ -1541,29 +1601,9 @@ export async function discoverLocalDeviceServices(
     return { allowed: false, reason: "invalid-discovery-report" };
   }
 
-  const existing = await listDevicePluginsForDevice(userUid, deviceId);
-  const annotated = parsed.discovered.map((item) => {
-    const matched = existing.some((p) => {
-      if (p.slug === item.slug) return true;
-      if (item.matchedRecipeId && p.recipeId === item.matchedRecipeId) return true;
-      if (item.httpPort && p.httpPort === item.httpPort) return true;
-      if (item.command && p.command === item.command && p.args.join(" ") === item.args.join(" ")) {
-        return true;
-      }
-      return false;
-    });
-    return {
-      ...item,
-      alreadyConfigured: matched,
-    };
-  });
-
   return {
     allowed: true,
     reason: "discovered",
-    report: {
-      ...parsed,
-      discovered: annotated,
-    },
+    report: await annotateExisting(parsed),
   };
 }

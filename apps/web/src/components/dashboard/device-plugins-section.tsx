@@ -27,6 +27,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileJson,
+  FolderOpen,
   KeyRound,
   Play,
   Plug,
@@ -219,7 +221,7 @@ function formFromDiscoveredService(item: DiscoveredLocalService): PluginFormStat
     sourceUrl: "",
     sourceRef: "main",
     packageSpec: "",
-    localPath: "",
+    localPath: item.localPath ?? "",
     transport: item.transport,
     installSteps: [],
     command: item.command ?? "",
@@ -228,8 +230,8 @@ function formFromDiscoveredService(item: DiscoveredLocalService): PluginFormStat
     httpHost: item.httpHost || "127.0.0.1",
     httpPort: item.httpPort ? String(item.httpPort) : "",
     healthPath: item.healthPath || "/health",
-    mcpCommand: "",
-    mcpArgsText: "",
+    mcpCommand: item.mcpCommand ?? "",
+    mcpArgsText: (item.mcpArgs ?? []).join("\n"),
     mcpEndpointPath: item.mcpEndpointPath || "/mcp",
     defaultRisk: item.matchedRecipeId === "hexstrike-ai" ? "privileged" : "read",
     exposeViaMcp: true,
@@ -393,6 +395,9 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
   const [discovering, setDiscovering] = React.useState(false);
   const [discoveryReport, setDiscoveryReport] = React.useState<DeviceLocalDiscoveryReport | null>(null);
   const [discoveryError, setDiscoveryError] = React.useState("");
+  const [showJsonImport, setShowJsonImport] = React.useState(false);
+  const [importJsonText, setImportJsonText] = React.useState("");
+  const [importingJson, setImportingJson] = React.useState(false);
   const [showEditor, setShowEditor] = React.useState(false);
   const [form, setForm] = React.useState<PluginFormState>(emptyFormState);
   const [saving, setSaving] = React.useState(false);
@@ -528,6 +533,83 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
     }
   };
 
+  const handleImportDiscoveryJson = async () => {
+    const trimmed = importJsonText.trim();
+    if (!trimmed) {
+      setDiscoveryError(ar ? "ألصق إعدادات mcpServers بصيغة JSON أولاً." : "Paste a valid mcpServers JSON config first.");
+      return;
+    }
+    setImportingJson(true);
+    setDiscoveryError("");
+    try {
+      const res = await authFetch(
+        `/v1/devices/${encodeURIComponent(device.id)}/plugins/discover`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mcpConfigJson: trimmed }),
+        },
+      );
+      const data = (await res.json()) as {
+        allowed?: boolean;
+        reason?: string;
+        report?: DeviceLocalDiscoveryReport;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || (ar ? "تعذر قراءة ملف JSON." : "Failed to parse local MCP JSON."));
+      }
+      if (!data.allowed || !data.report) {
+        throw new Error(data.reason || (ar ? "تعذر تحليل JSON." : "Could not import MCP config JSON."));
+      }
+      const imported = data.report;
+      setDiscoveryReport((prev) => {
+        if (!prev) return imported;
+        const merged = [...imported.discovered];
+        const seenKeys = new Set(
+          merged.map((entry) =>
+            entry.httpPort
+              ? `${entry.matchedRecipeId || entry.slug}:port:${entry.httpPort}`
+              : `${entry.slug}:cmd:${entry.command ?? ""}:${entry.args.join(" ")}`,
+          ),
+        );
+        for (const existing of prev.discovered) {
+          const key = existing.httpPort
+            ? `${existing.matchedRecipeId || existing.slug}:port:${existing.httpPort}`
+            : `${existing.slug}:cmd:${existing.command ?? ""}:${existing.args.join(" ")}`;
+          if (!seenKeys.has(key)) {
+            merged.push(existing);
+            seenKeys.add(key);
+          }
+        }
+        return {
+          scannedAt: imported.scannedAt,
+          discovered: merged,
+          runtimes: prev.runtimes.length > 0 ? prev.runtimes : imported.runtimes,
+          configSourcesChecked: [
+            ...imported.configSourcesChecked,
+            ...prev.configSourcesChecked.filter((c) => c.path !== "pasted-mcp-config.json"),
+          ],
+          warnings: imported.warnings,
+        };
+      });
+      if (imported.discovered.length > 0) {
+        setShowJsonImport(false);
+        toast.success(
+          ar
+            ? `تم تحميل ${imported.discovered.length} خادم MCP من إعدادات JSON.`
+            : `Loaded ${imported.discovered.length} MCP server(s) from JSON config.`,
+        );
+      }
+    } catch (err) {
+      setDiscoveryError(
+        err instanceof Error ? err.message : ar ? "تعذر قراءة إعدادات JSON." : "Failed to import JSON.",
+      );
+    } finally {
+      setImportingJson(false);
+    }
+  };
+
   const openDiscoveredSetup = (item: DiscoveredLocalService) => {
     setForm(formFromDiscoveredService(item));
     setShowDiscovery(false);
@@ -549,7 +631,10 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
       openDiscoveredSetup(item);
       return;
     }
-    if (item.matchedRecipeId === "hexstrike-ai") {
+    const hasLocalDetails = Boolean(
+      item.command || item.mcpCommand || item.localPath || item.httpPort,
+    );
+    if (item.matchedRecipeId === "hexstrike-ai" && !hasLocalDetails) {
       setShowDiscovery(false);
       await handleOneClickInstallRecipe("hexstrike-ai", "HexStrike-AI");
       return;
@@ -557,18 +642,22 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
     setActionBusy(`attach:${item.id}`);
     try {
       const payload = {
+        ...(item.matchedRecipeId ? { recipeId: item.matchedRecipeId } : {}),
         name: item.name,
         slug: item.slug,
         description: item.summary ?? `Auto-discovered from ${item.sourceLabel}`,
         sourceType: "local" as const,
+        ...(item.localPath ? { localPath: item.localPath } : {}),
         transport: item.transport,
         ...(item.command ? { command: item.command } : {}),
         args: item.args,
+        ...(item.mcpCommand ? { mcpCommand: item.mcpCommand } : {}),
+        ...(item.mcpArgs && item.mcpArgs.length > 0 ? { mcpArgs: item.mcpArgs } : {}),
         httpHost: item.httpHost || "127.0.0.1",
         ...(item.httpPort ? { httpPort: item.httpPort } : {}),
         healthPath: item.healthPath || "/health",
         mcpEndpointPath: item.mcpEndpointPath || "/mcp",
-        defaultRisk: "read" as const,
+        defaultRisk: item.matchedRecipeId === "hexstrike-ai" ? ("privileged" as const) : ("read" as const),
         exposeViaMcp: true,
         auth: { mode: "none" as const },
         env: item.suggestedEnvKeys.map((key) => ({
@@ -1647,6 +1736,15 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
+                  variant={showJsonImport ? "secondary" : "outline"}
+                  size="sm"
+                  onClick={() => setShowJsonImport((prev) => !prev)}
+                >
+                  <FileJson className="size-3.5" aria-hidden="true" />
+                  <span>{ar ? "استيراد JSON" : "Import JSON"}</span>
+                </Button>
+                <Button
+                  type="button"
                   variant="outline"
                   size="sm"
                   disabled={discovering}
@@ -1666,10 +1764,56 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
             </div>
 
             <div className="p-6 space-y-5">
+              {showJsonImport && (
+                <div className="rounded-xl border border-border bg-surface-sunken/40 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                        <FileJson className="size-4 text-primary" aria-hidden="true" />
+                        <span>{ar ? "استيراد إعدادات MCP المحلية (JSON)" : "Import local MCP config JSON"}</span>
+                      </h4>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {ar
+                          ? "ألصق محتوى mcpServers لاستخراج المسار المحلي والأمر ورابط الخادم الداخلي تلقائياً دون تسريب قيم الأسرار."
+                          : "Paste your mcpServers JSON to extract local path, command, args, and loopback endpoint without exposing secrets."}
+                      </p>
+                    </div>
+                  </div>
+                  <textarea
+                    dir="ltr"
+                    rows={7}
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    placeholder={`{\n  "mcpServers": {\n    "hexstrike-ai": {\n      "command": "/opt/HexStrike-AI/hexstrike-env/bin/python",\n      "args": [\n        "/opt/HexStrike-AI/hexstrike_mcp.py",\n        "--server",\n        "http://127.0.0.1:8888"\n      ]\n    }\n  }\n}`}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowJsonImport(false)}
+                    >
+                      {ar ? "إلغاء" : "Cancel"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={importingJson || !importJsonText.trim()}
+                      onClick={() => void handleImportDiscoveryJson()}
+                    >
+                      {importingJson
+                        ? ar ? "جارٍ التحليل..." : "Parsing..."
+                        : ar ? "تحليل وتحميل" : "Parse & Load"}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {discovering && (
                 <div className="flex items-center justify-center gap-2.5 py-10 text-sm text-muted-foreground">
                   <RefreshCw className="size-4 animate-spin text-primary" aria-hidden="true" />
-                  <span>{ar ? "جارٍ فحص الجهاز المحلي..." : "Scanning local MCP configs, loopback ports, and runtimes..."}</span>
+                  <span>{ar ? "جارٍ فحص الجهاز المحلي..." : "Scanning local MCP configs, install paths, loopback ports, and runtimes..."}</span>
                 </div>
               )}
 
@@ -1681,9 +1825,20 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {ar
-                      ? "يمكنك أيضاً إضافة إضافة مخصصة يدوياً أو استخدام الوصفات الجاهزة مثل HexStrike-AI."
-                      : "You can also add a plugin manually or start from a built-in recipe like HexStrike-AI."}
+                      ? "يمكنك أيضاً لصق إعدادات mcpServers بصيغة JSON مباشرة أو إضافة إضافة مخصصة يدوياً."
+                      : "You can also paste your local mcpServers JSON directly above, or add a plugin manually."}
                   </p>
+                  {!showJsonImport && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowJsonImport(true)}
+                    >
+                      <FileJson className="size-3.5" aria-hidden="true" />
+                      <span>{ar ? "لصق إعدادات JSON" : "Paste local mcpServers JSON"}</span>
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -1700,14 +1855,37 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                     </div>
 
                     {discoveryReport.discovered.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-border bg-surface-sunken/50 px-4 py-8 text-center text-sm text-muted-foreground">
-                        {ar
-                          ? "لم يُعثر على خوادم MCP محلية أو خدمات تعمل على 127.0.0.1 في هذا الفحص."
-                          : "No local MCP config entries or responding loopback services were found on this scan."}
+                      <div className="rounded-lg border border-dashed border-border bg-surface-sunken/50 px-4 py-8 text-center text-sm text-muted-foreground space-y-3">
+                        <p>
+                          {ar
+                            ? "لم يُعثر على خوادم MCP محلية أو خدمات تعمل على 127.0.0.1 في هذا الفحص."
+                            : "No local MCP config entries, install folders, or responding loopback services were found on this scan."}
+                        </p>
+                        {!showJsonImport && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setShowJsonImport(true)}
+                          >
+                            <FileJson className="size-3.5" aria-hidden="true" />
+                            <span>{ar ? "استيراد ملف mcpServers JSON" : "Import mcpServers JSON"}</span>
+                          </Button>
+                        )}
                       </div>
                     ) : (
                       <div className="divide-y divide-border/80 rounded-xl border border-border overflow-hidden">
-                        {discoveryReport.discovered.map((item) => (
+                        {discoveryReport.discovered.map((item) => {
+                          const cmdLine = `${item.command ?? ""} ${item.args.join(" ")}`.trim();
+                          const mcpLine = `${item.mcpCommand ?? ""} ${(item.mcpArgs ?? []).join(" ")}`.trim();
+                          const showMcpLine = Boolean(mcpLine && mcpLine !== cmdLine);
+                          const sourceBadge =
+                            item.source === "loopback-port"
+                              ? "running"
+                              : item.source === "local-install"
+                                ? ar ? "تثبيت محلي" : "local install"
+                                : item.sourceLabel;
+                          return (
                           <div key={item.id} className="p-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between bg-card">
                             <div className="space-y-1.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
@@ -1719,7 +1897,7 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                                 )}
                                 <span className="font-semibold text-sm text-foreground">{item.name}</span>
                                 <span className="text-[11px] font-mono text-muted-foreground" dir="ltr">
-                                  {item.source === "loopback-port" ? "running" : item.sourceLabel} · {item.transport}
+                                  {sourceBadge} · {item.transport}
                                 </span>
                                 {item.alreadyConfigured && (
                                   <span className="rounded bg-success/10 border border-success/30 px-1.5 py-0.5 text-[10px] font-medium text-success">
@@ -1727,16 +1905,37 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                                   </span>
                                 )}
                               </div>
-                              <p className="text-xs text-muted-foreground font-mono break-all" dir="ltr">
-                                {item.httpPort
-                                  ? `http://${item.httpHost || "127.0.0.1"}:${item.httpPort}${item.mcpEndpointPath || item.healthPath || ""}`
-                                  : `${item.command ?? ""} ${item.args.join(" ")}`.trim()}
-                              </p>
+                              {item.httpPort && (
+                                <p className="text-xs text-muted-foreground font-mono break-all" dir="ltr">
+                                  {`http://${item.httpHost || "127.0.0.1"}:${item.httpPort}${item.mcpEndpointPath || item.healthPath || ""}`}
+                                </p>
+                              )}
+                              {item.localPath && (
+                                <p className="text-[11px] text-muted-foreground font-mono break-all flex items-center gap-1" dir="ltr">
+                                  <FolderOpen className="size-3 shrink-0" aria-hidden="true" />
+                                  <span>{item.localPath}</span>
+                                </p>
+                              )}
+                              {cmdLine && (
+                                <p className="text-[11px] text-muted-foreground font-mono break-all" dir="ltr">
+                                  {showMcpLine ? `Server: ${cmdLine}` : cmdLine}
+                                </p>
+                              )}
+                              {showMcpLine && (
+                                <p className="text-[11px] text-muted-foreground font-mono break-all" dir="ltr">
+                                  {`MCP: ${mcpLine}`}
+                                </p>
+                              )}
                               {(item.detectedAuthMode !== "none" || item.suggestedEnvKeys.length > 0 || item.headerNames.length > 0) && (
                                 <p className="text-[11px] text-muted-foreground" dir="ltr">
                                   {item.detectedAuthMode !== "none" ? `Auth: ${item.detectedAuthMode}` : "Auth: env/optional"}
                                   {item.headerNames.length > 0 ? ` · headers: ${item.headerNames.join(", ")}` : ""}
                                   {item.suggestedEnvKeys.length > 0 ? ` · env keys: ${item.suggestedEnvKeys.join(", ")}` : ""}
+                                </p>
+                              )}
+                              {item.sourcePath && item.sourcePath !== item.localPath && (
+                                <p className="text-[10px] text-muted-foreground/80 font-mono break-all" dir="ltr">
+                                  {item.sourcePath}
                                 </p>
                               )}
                             </div>
@@ -1767,7 +1966,8 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                               </Button>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1806,15 +2006,33 @@ export function DevicePluginsSection({ device }: DevicePluginsSectionProps) {
                     </div>
                   )}
 
-                  <div className="text-[11px] text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t border-border/80 pt-3">
-                    <span>
-                      {ar
-                        ? `تم فحص ${discoveryReport.configSourcesChecked.length} مسارات إعداد MCP محلية.`
-                        : `Checked ${discoveryReport.configSourcesChecked.length} local MCP config paths (${discoveryReport.configSourcesChecked.filter((c) => c.exists).length} found).`}
-                    </span>
-                    <span className="font-mono" dir="ltr">
-                      {new Date(discoveryReport.scannedAt).toLocaleTimeString()}
-                    </span>
+                  <div className="space-y-2 border-t border-border/80 pt-3 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {ar
+                          ? `تم فحص ${discoveryReport.configSourcesChecked.length} مسارات إعداد MCP محلية (${discoveryReport.configSourcesChecked.filter((c) => c.exists).length} موجودة).`
+                          : `Checked ${discoveryReport.configSourcesChecked.length} local MCP config paths (${discoveryReport.configSourcesChecked.filter((c) => c.exists).length} found).`}
+                      </span>
+                      <span className="font-mono" dir="ltr">
+                        {new Date(discoveryReport.scannedAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    {discoveryReport.configSourcesChecked.some((c) => c.exists) && (
+                      <div className="flex flex-wrap gap-1.5" dir="ltr">
+                        {discoveryReport.configSourcesChecked
+                          .filter((c) => c.exists)
+                          .map((c) => (
+                            <span
+                              key={c.path}
+                              title={c.path}
+                              className="inline-flex items-center gap-1 rounded border border-border bg-surface-sunken/60 px-2 py-0.5 font-mono text-[10px]"
+                            >
+                              <span>{c.label}</span>
+                              <span className="text-foreground">({c.serverCount})</span>
+                            </span>
+                          ))}
+                      </div>
+                    )}
                   </div>
                 </>
               )}

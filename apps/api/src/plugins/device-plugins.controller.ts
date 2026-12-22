@@ -100,8 +100,14 @@ export class DevicePluginsController {
   }
 
   @Post("devices/:deviceId/plugins/discover")
-  async discoverLocal(@CurrentUid() uid: string, @Param("deviceId") deviceId: string) {
-    const result = await discoverLocalDeviceServices(this.store, uid, deviceId);
+  async discoverLocal(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body() body?: { mcpConfigJson?: string },
+  ) {
+    const result = await discoverLocalDeviceServices(this.store, uid, deviceId, {
+      ...(typeof body?.mcpConfigJson === "string" ? { mcpConfigJson: body.mcpConfigJson } : {}),
+    });
     if (!result.allowed && result.reason === "device-not-found") {
       throw new NotFoundException({ error: "device-not-found" });
     }

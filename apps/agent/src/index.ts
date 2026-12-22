@@ -88,3 +88,7 @@ export {
 export { AgentWebSocketClient, type AgentClientOptions, type AgentWireCommand } from "./client.js";
 export { LinuxSecretServiceCredentialStore, type AgentCredentialStore } from "./credentials.js";
 export { collectHostMetrics, sanitizeDeviceMetrics } from "./metrics.js";
+export {
+  parseMcpConfigJson,
+  type McpConfigCandidate,
+} from "./local-discovery.js";

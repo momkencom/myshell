@@ -631,7 +631,7 @@ export interface DevicePluginPrerequisiteReport {
   items: DevicePluginPrerequisiteCheckItem[];
 }
 
-export type DiscoveredLocalServiceSource = "mcp-config" | "loopback-port" | "runtime";
+export type DiscoveredLocalServiceSource = "mcp-config" | "loopback-port" | "local-install" | "runtime";
 
 export interface DiscoveredLocalService {
   id: string;
@@ -640,9 +640,12 @@ export interface DiscoveredLocalService {
   source: DiscoveredLocalServiceSource;
   sourceLabel: string;
   sourcePath?: string;
+  localPath?: string;
   transport: DevicePluginTransport;
   command?: string;
   args: string[];
+  mcpCommand?: string;
+  mcpArgs?: string[];
   httpHost?: string;
   httpPort?: number;
   healthPath?: string;

@@ -49,15 +49,55 @@ export function resolveConfinedPluginDir(slug: string, workingSubdir?: string): 
   return resolved;
 }
 
-function resolvePluginCwd(payload: DevicePluginRuntimePayload): string {
-  if (payload.sourceType === "local" && payload.localPath?.trim()) {
-    const target = path.resolve(payload.localPath.trim());
-    if (payload.workingSubdir?.trim()) {
-      const sub = path.resolve(target, payload.workingSubdir.trim());
-      if (sub === target || sub.startsWith(target + path.sep)) return sub;
-      throw new Error("plugin-subdir-escape-blocked");
+function inferLocalDirFromPayload(payload: DevicePluginRuntimePayload): string | undefined {
+  const candidateArgs = [...(payload.mcpArgs ?? []), ...(payload.args ?? [])];
+  for (const arg of candidateArgs) {
+    if (typeof arg !== "string" || !arg.trim()) continue;
+    if (path.isAbsolute(arg) && !arg.startsWith("-")) {
+      try {
+        const stat = fs.statSync(arg);
+        if (stat.isFile()) return path.dirname(arg);
+        if (stat.isDirectory()) return arg;
+      } catch {
+        const parent = path.dirname(arg);
+        if (parent !== arg && fs.existsSync(parent)) return parent;
+      }
     }
-    return target;
+  }
+  const candidateCmds = [payload.command, payload.mcpCommand].filter((c): c is string => Boolean(c?.trim()));
+  for (const cmd of candidateCmds) {
+    if (path.isAbsolute(cmd)) {
+      const binDir = path.dirname(cmd);
+      const maybeEnv = path.dirname(binDir);
+      if (
+        path.basename(binDir) === "bin" &&
+        /(?:^|[-_.])(v?env|conda)$/i.test(path.basename(maybeEnv))
+      ) {
+        const projectDir = path.dirname(maybeEnv);
+        if (fs.existsSync(projectDir)) return projectDir;
+      }
+      if (fs.existsSync(binDir)) return binDir;
+    }
+  }
+  return undefined;
+}
+
+function resolvePluginCwd(payload: DevicePluginRuntimePayload): string {
+  if (payload.sourceType === "local") {
+    if (payload.localPath?.trim()) {
+      const target = path.resolve(payload.localPath.trim());
+      if (payload.workingSubdir?.trim()) {
+        const sub = path.resolve(target, payload.workingSubdir.trim());
+        if (sub === target || sub.startsWith(target + path.sep)) return sub;
+        throw new Error("plugin-subdir-escape-blocked");
+      }
+      return target;
+    }
+    const inferred = inferLocalDirFromPayload(payload);
+    if (inferred) return inferred;
+    if (payload.command?.trim() || payload.mcpCommand?.trim()) {
+      return os.homedir();
+    }
   }
   return resolveConfinedPluginDir(payload.slug, payload.workingSubdir);
 }
