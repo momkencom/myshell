@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, expect, it } from "vitest";
 import {
   buildMarketplacePromptName,
   buildMarketplaceToolNamespace,
@@ -10,15 +9,11 @@ import {
 
 describe("unified marketplace local-mcp helpers", () => {
   it("normalizes item slugs and builds namespaced MCP tool & prompt names", () => {
-    assert.equal(normalizeItemSlug("HexStrike AI!"), "hexstrike-ai");
-    assert.equal(
-      buildMarketplaceToolNamespace("dev-host-76c533519221", "hexstrike-ai", "nmap.scan"),
-      "mkt_33519221_hexstrike_ai__nmap_scan",
-    );
-    assert.equal(
-      buildMarketplacePromptName("security-auditor", "audit-repo"),
-      "security_auditor__audit_repo",
-    );
+    expect(normalizeItemSlug("HexStrike AI!")).toBe("hexstrike-ai");
+    expect(buildMarketplaceToolNamespace("dev-host-76c533519221", "hexstrike-ai", "nmap.scan"))
+      .toBe("mkt_33519221_hexstrike_ai__nmap_scan");
+    expect(buildMarketplacePromptName("security-auditor", "audit-repo"))
+      .toBe("security_auditor__audit_repo");
   });
 
   it("renders prompt templates with argument values and per-device overrides", () => {
@@ -27,7 +22,7 @@ describe("unified marketplace local-mcp helpers", () => {
       { target: "api-service" },
       { mode: "OWASP", severity: "high" },
     );
-    assert.equal(out, "Audit api-service using OWASP focus. Severity threshold: high.");
+    expect(out).toBe("Audit api-service using OWASP focus. Severity threshold: high.");
   });
 
   it("sanitizes loopback hosts and strips unsafe traversal workingSubdir", () => {
@@ -39,9 +34,9 @@ describe("unified marketplace local-mcp helpers", () => {
       httpPort: 8888,
       workingSubdir: "../etc",
     });
-    assert.ok(cfg);
-    assert.equal(cfg.httpHost, "127.0.0.1");
-    assert.equal(cfg.httpPort, 8888);
-    assert.equal(cfg.workingSubdir, undefined);
+    expect(cfg).toBeTruthy();
+    expect(cfg?.httpHost).toBe("127.0.0.1");
+    expect(cfg?.httpPort).toBe(8888);
+    expect(cfg?.workingSubdir).toBeUndefined();
   });
 });

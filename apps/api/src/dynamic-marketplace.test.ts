@@ -14,6 +14,8 @@ bootstrapPersistentVaultKey(databasePath);
 
 const { ensureOfficialMarketplaceCatalogSeeded } = await import("./services/marketplace-seed.js");
 const { APP_MARKETPLACE } = await import("./services/apps-marketplace.catalog.js");
+const { UNIFIED_MARKETPLACE_SEED_ITEMS } = await import("./services/unified-marketplace-seed.js");
+const OFFICIAL_CATALOG_SIZE = APP_MARKETPLACE.length + UNIFIED_MARKETPLACE_SEED_ITEMS.length;
 const {
   deletePrivateCustomApp,
   getUnifiedAppActions,
@@ -34,14 +36,14 @@ describe("Dynamic Marketplace & Per-User Private Custom Apps", () => {
   it("seeds all official catalog apps into SQLite idempotently and enforces DB-only visibility", () => {
     const first = ensureOfficialMarketplaceCatalogSeeded(false);
     expect(first.seeded).toBe(true);
-    expect(first.appsAdded).toBe(APP_MARKETPLACE.length);
+    expect(first.appsAdded).toBe(OFFICIAL_CATALOG_SIZE);
     expect(first.toolsAdded).toBeGreaterThan(0);
 
     const second = ensureOfficialMarketplaceCatalogSeeded(false);
     expect(second).toEqual({ seeded: false, appsAdded: 0, toolsAdded: 0 });
 
     const published = getUnifiedMarketplaceApps();
-    expect(published).toHaveLength(APP_MARKETPLACE.length);
+    expect(published).toHaveLength(OFFICIAL_CATALOG_SIZE);
     const github = published.find((a) => a.id === "github");
     expect(github).toBeDefined();
     expect(github?.toolsCount ?? 0).toBeGreaterThan(0);
