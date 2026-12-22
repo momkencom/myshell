@@ -3,8 +3,6 @@ import net from "node:net";
 
 const HOST_REGEX = /^[A-Za-z0-9._:-]{1,253}$/;
 const USERNAME_REGEX = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
-const DEVICE_ID_LINE_REGEX = /Assigned Device ID:\s*(dev-[A-Za-z0-9_-]+)/i;
-const MAX_OUTPUT_CHARS = 8000;
 
 export class SshValidationError extends Error {
   constructor(
