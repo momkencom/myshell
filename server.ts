@@ -23,7 +23,6 @@ import {
   SOCIAL_CALLBACK_PATH,
   SOCIAL_STATE_COOKIE_NAME,
 } from "./apps/api/src/auth/social-auth.js";
-import { createMcpHttpHandler, MCP_ENDPOINT } from "./apps/mcp/src/index.js";
 
 const HOST = "0.0.0.0";
 const PORT = 3000;
@@ -167,12 +166,6 @@ async function bootstrap() {
   const store = nestApp.get(MyShellStore);
   const hostDeviceService = nestApp.get(HostDeviceService);
   process.on("exit", () => hostDeviceService.stopLocalClient());
-
-  const mcpApp = express();
-  mcpApp.use(express.json({ limit: "64kb" }));
-  const mcpHandler = createMcpHttpHandler(store);
-  mcpApp.all("/", mcpHandler);
-  mcpApp.all("/gw/:slug", mcpHandler);
 
   const rootApp = express();
   // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
@@ -352,19 +345,6 @@ async function bootstrap() {
       return apiApp(req, res, nextFn);
     }
 
-    const accept = typeof req.headers.accept === "string" ? req.headers.accept : "";
-    const isNextMcpUiRequest =
-      req.method === "GET" &&
-      !req.headers.authorization &&
-      (Boolean(req.headers.rsc) ||
-        Boolean(req.headers["next-router-state-tree"]) ||
-        accept.includes("text/html"));
-    const isMcpGatewayRoute =
-      pathname === MCP_ENDPOINT || /^\/mcp\/gw\/[a-zA-Z0-9_-]{2,48}$/.test(pathname);
-    if (isMcpGatewayRoute && !isNextMcpUiRequest) {
-      req.url = pathname === MCP_ENDPOINT ? "/" : pathname.slice(MCP_ENDPOINT.length);
-      return mcpApp(req, res, nextFn);
-    }
     if (pathname === "/admin" || pathname.startsWith("/admin/")) {
       return proxyHttpToAdmin(adminPort, req, res);
     }
