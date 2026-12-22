@@ -328,7 +328,6 @@ export class AdminPlatformController {
           const nextAuditTop = next.auditData.auditEvents[0]?.id ?? "";
           if (
             nextExecTop !== lastExecTopId ||
-            nextGwTop !== lastGwTopId ||
             nextAuditTop !== lastAuditTopId
           ) {
             lastExecTopId = nextExecTop;
