@@ -19,7 +19,6 @@ import type {
 } from "@myshell/contracts";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
-import { getUnifiedAppManifest } from "./dynamic-marketplace.js";
 import { importOpenApiSpec } from "./openapi-importer.js";
 
 const VALID_KINDS = new Set<ServiceConnectionKind>([
@@ -109,7 +108,7 @@ export class ServicesController {
     const res = await this.store.createServiceConnection(uid, {
       name: body.name,
       kind,
-      ...(typeof body.appId === "string" && getUnifiedAppManifest(body.appId) ? { appId: body.appId } : {}),
+      ...(typeof body.appId === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(body.appId) ? { appId: body.appId } : {}),
       transport,
       endpointUrl: body.endpointUrl,
       authType,
@@ -179,7 +178,7 @@ export class ServicesController {
     if (typeof body.name === "string") patch.name = body.name;
     if (body.kind && VALID_KINDS.has(body.kind)) patch.kind = body.kind;
     if (body.appId !== undefined) {
-      if (body.appId !== null && (typeof body.appId !== "string" || !getUnifiedAppManifest(body.appId))) {
+      if (body.appId !== null && (typeof body.appId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(body.appId))) {
         throw new BadRequestException({ error: "app-not-found" });
       }
       patch.appId = body.appId;
