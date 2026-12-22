@@ -2374,7 +2374,6 @@ export class MyShellSqliteRepository {
     input: {
       name: string;
       kind: ServiceConnectionKind;
-      appId?: string;
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
@@ -2404,7 +2403,6 @@ export class MyShellSqliteRepository {
           userUid,
           name: input.name.trim(),
           kind: input.kind,
-          appId: input.appId?.trim() || null,
           deviceId: input.deviceId?.trim() || null,
           transport: input.transport,
           endpointUrl: input.endpointUrl.trim(),
@@ -2437,7 +2435,6 @@ export class MyShellSqliteRepository {
     patch: {
       name?: string;
       kind?: ServiceConnectionKind;
-      appId?: string | null;
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
@@ -2466,7 +2463,6 @@ export class MyShellSqliteRepository {
       };
       if (patch.name !== undefined) setData.name = patch.name.trim();
       if (patch.kind !== undefined) setData.kind = patch.kind;
-      if (patch.appId !== undefined) setData.appId = patch.appId?.trim() || null;
       if (patch.deviceId !== undefined) setData.deviceId = patch.deviceId?.trim() || null;
       if (patch.transport !== undefined) setData.transport = patch.transport;
       if (patch.endpointUrl !== undefined) setData.endpointUrl = patch.endpointUrl.trim();
