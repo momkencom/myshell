@@ -28,7 +28,7 @@ import {
   vaultSecrets,
   subscriptions,
 } from "@myshell/database";
-import { isAppOAuthReady, listOAuthProviderStatuses } from "../services/app-oauth.js";
+import { listOAuthProviderStatuses } from "../services/app-oauth.js";
 import {
   computeDeviceResourceAlerts,
   computeOperationalStatus,
@@ -791,9 +791,6 @@ const ALLOWED_INSPECT_TABLES = {
   app_execution_logs: appExecutionLogs,
   approval_requests: approvalRequests,
   mcp_tokens: mcpTokens,
-  mcp_gateways: mcpGateways,
-  mcp_gateway_servers: mcpGatewayServers,
-  mcp_gateway_logs: mcpGatewayLogs,
   audit_events: auditEvents,
   admin_audit_events: adminAuditEvents,
   vault_secrets: vaultSecrets,
@@ -801,8 +798,6 @@ const ALLOWED_INSPECT_TABLES = {
   jobs,
   platform_oauth_configs: platformOAuthConfigs,
   subscriptions,
-  marketplace_app_catalog: marketplaceAppCatalog,
-  marketplace_app_tool_definitions: marketplaceAppToolDefinitions,
 } as const;
 
 export type AllowedInspectTable = keyof typeof ALLOWED_INSPECT_TABLES;
