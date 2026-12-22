@@ -36,6 +36,7 @@ import { Label } from "@/components/ui/label";
 
 interface SshConnectionsSectionProps {
   devices: DeviceRecord[];
+  onDevicesChanged?: (() => Promise<void> | void) | undefined;
   preselectedDeviceId?: string | undefined;
 }
 
