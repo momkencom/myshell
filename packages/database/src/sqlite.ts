@@ -2661,8 +2661,6 @@ export class MyShellSqliteRepository {
       passphrase?: string;
       deviceId?: string;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord> {
     try {
@@ -2694,8 +2692,6 @@ export class MyShellSqliteRepository {
         passphraseAuthTag: encryptedPassphrase?.authTag ?? null,
         deviceId: input.deviceId ?? null,
         platform: input.platform ?? "linux",
-        installService: input.installService ?? true,
-        useSudo: input.useSudo ?? false,
         lastStatus: "unknown",
         createdAt: now,
         updatedAt: now,
@@ -2722,8 +2718,6 @@ export class MyShellSqliteRepository {
       passphrase?: string | null;
       deviceId?: string | null;
       platform?: Platform;
-      installService?: boolean;
-      useSudo?: boolean;
     },
   ): Promise<SshConnectionRecord | undefined> {
     try {
@@ -2745,8 +2739,6 @@ export class MyShellSqliteRepository {
       if (patch.authType !== undefined) updates.authType = patch.authType;
       if (patch.deviceId !== undefined) updates.deviceId = patch.deviceId;
       if (patch.platform !== undefined) updates.platform = patch.platform;
-      if (patch.installService !== undefined) updates.installService = patch.installService;
-      if (patch.useSudo !== undefined) updates.useSudo = patch.useSudo;
 
       if (patch.secret !== undefined && patch.secret.length > 0) {
         const enc = encryptSecretValue(patch.secret);
