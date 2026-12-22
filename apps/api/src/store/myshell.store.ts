@@ -1362,6 +1362,7 @@ export class MyShellStore {
             "Approved by workspace owner — executing operation...",
           );
         }
+        const payload = resolved.payload;
         const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
           deviceId: resolved.deviceId,
           toolName: resolved.toolName,
