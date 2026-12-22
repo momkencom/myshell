@@ -40,8 +40,6 @@ import type {
   ServiceConnectionKind,
   ServiceConnectionRecord,
   ServiceTransport,
-  SshActionExecutionResult,
-  SshActionType,
   SshAuthType,
   SshConnectionRecord,
 } from "@myshell/contracts";
@@ -84,7 +82,6 @@ import {
   type LocalMcpLifecycleAction,
 } from "../marketplace/local-mcp.service.js";
 import {
-  runSshAgentOperation,
   SshValidationError,
   validateSshHost,
   validateSshPort,
@@ -4545,43 +4542,6 @@ export class MyShellStore {
     return this.repo.deleteSshConnection(userUid, id);
   }
 
-  async runSshAgentAction(
-    userUid: string,
-    id: string,
-    action: SshActionType,
-    serverUrl: string,
-    targetDeviceId?: string,
-  ): Promise<SshActionExecutionResult> {
-    return runSshAgentOperation({
-      store: this.repoAdapterForSsh(userUid),
-      userUid,
-      connectionId: id,
-      action,
-      serverUrl,
-      ...(targetDeviceId ? { targetDeviceId } : {}),
-    });
-  }
 
-  private repoAdapterForSsh(_userUid: string) {
-    return {
-      createPairingSession: (uid: string, input: { label: string; targetPlatform: Platform }) =>
-        this.createPairingSession(uid, input),
-      getDevice: (uid: string, deviceId: string) => this.repo.getDevice(uid, deviceId),
-      rotateAgentToken: (uid: string, deviceId: string) => this.rotateAgentToken(uid, deviceId),
-      getSshConnectionWithSecret: (uid: string, id: string) =>
-        this.repo.getSshConnectionWithSecret(uid, id),
-      recordSshConnectionRun: (
-        uid: string,
-        id: string,
-        result: {
-          lastAction: SshActionType;
-          lastStatus: "connected" | "success" | "error";
-          lastMessage: string;
-          lastOutput?: string;
-          deviceId?: string;
-        },
-      ) => this.repo.recordSshConnectionRun(uid, id, result),
-    };
-  }
 }
 
