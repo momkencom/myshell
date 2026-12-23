@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { signalChildIfRunning } from "./child-process-lifecycle.mjs";
 
 const browserArgs = [
   "--headless",
@@ -14,15 +15,6 @@ let restartTimer;
 let forceStopTimer;
 let backendExited = false;
 let browserExited = true;
-
-function isRunning(child) {
-  return Boolean(child) && child.exitCode === null && child.signalCode === null;
-}
-
-function signalIfRunning(child, signal) {
-  if (!isRunning(child)) return false;
-  return child.kill(signal);
-}
 
 function clearForceStopWhenFinished() {
   if (backendExited && browserExited && forceStopTimer) {
@@ -97,14 +89,14 @@ function stop(signal) {
     restartTimer = undefined;
   }
 
-  signalIfRunning(browserProcess, signal);
-  signalIfRunning(backend, signal);
+  signalChildIfRunning(browserProcess, signal);
+  signalChildIfRunning(backend, signal);
 
   forceStopTimer = setTimeout(() => {
     // ChildProcess.killed only means a signal was sent; exitCode/signalCode
     // are the authoritative indicators that the process has actually exited.
-    signalIfRunning(browserProcess, "SIGKILL");
-    signalIfRunning(backend, "SIGKILL");
+    signalChildIfRunning(browserProcess, "SIGKILL");
+    signalChildIfRunning(backend, "SIGKILL");
     clearForceStopWhenFinished();
   }, 10_000);
   forceStopTimer.unref();
