@@ -32,11 +32,10 @@ Verify the following response headers on HTTPS responses:
 
 In Coolify, confirm the application services are running:
 
-- `web`: application health check succeeds.
+- `web`: the combined Backend API and Browser MCP container is healthy. Its health check requires both `/v1/health` and the private loopback listener on port 8931 to respond.
 - `db`: database health check succeeds when the configured Compose database service is enabled.
-- `browser-mcp`: the private listener on port 8931 passes its TCP health check.
 
-The Browser MCP port must remain private to the Compose network. Do not publish it directly to the internet.
+Browser MCP runs inside the backend container, binds only to `127.0.0.1:8931`, and is not published as a host port or exposed as a separate service.
 
 ## Agent and MCP checks
 
@@ -49,8 +48,7 @@ The Browser MCP port must remain private to the Compose network. Do not publish 
 ## Log triage
 
 - Check Coolify deployment logs first for build or rollout failures.
-- Check the `web` container logs for application startup and runtime errors.
-- Check the `browser-mcp` logs for listener startup failures.
+- Check the `web` container logs for Backend API startup/runtime errors and Browser MCP process startup/restart failures. Both processes write to the same container log stream.
 - Treat malformed Next.js Server Action identifiers as untrusted request input until correlated with a legitimate client failure. Do not suppress or weaken request validation without evidence.
 - Never copy secrets, session cookies, access tokens, or environment values into issue reports or chat logs.
 
