@@ -4,7 +4,9 @@ import http from "node:http";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { createMcpHttpHandler } from "./mcp-http.handler.js";
 
-const device = {
+type TestDevice = NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>;
+
+const device: TestDevice = {
   id: "dev-owned",
   name: "Development device",
   platform: "linux",
@@ -14,7 +16,7 @@ const device = {
   lastHeartbeatAt: "2026-12-23T00:00:00.000Z",
   enrolledAt: "2026-12-01T00:00:00.000Z",
   liveTunnelConnected: true,
-} as never;
+} as TestDevice;
 
 function createServer(scopes = ["devices:read"]) {
   const store = {
