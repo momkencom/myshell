@@ -9,7 +9,7 @@ if (api.status !== "ok") throw new Error("MyShell API health payload is not heal
 const browser = spawnSync(process.execPath, ["scripts/smoke-browser-mcp.mjs"], {
   env: process.env,
   encoding: "utf8",
-  timeout: 12_000,
+  timeout: 10_000,
   stdio: "inherit",
 });
 if (browser.error) throw browser.error;
