@@ -73,7 +73,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } } }),
     });
     expect(response.status).toBe(401);
   });
@@ -83,7 +83,19 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: headers({ Origin: "https://attacker.example" }),
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } } }),
+    });
+    expect(response.status).toBe(403);
+  });
+
+  it("rejects cross-site fetches when Origin is omitted", async () => {
+    const endpoint = await start();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "Sec-Fetch-Site": "cross-site" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" },
+      } }),
     });
     expect(response.status).toBe(403);
   });
@@ -93,7 +105,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const response = await fetch(endpoint, {
       method: "POST",
       headers: headers(),
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } } }),
     });
     const body = await response.json() as { result?: { protocolVersion?: string; capabilities?: unknown } };
     expect(response.status).toBe(200);
