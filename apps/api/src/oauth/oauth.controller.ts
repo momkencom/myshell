@@ -16,16 +16,7 @@ import type { Request, Response } from "express";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
-const ALL_SCOPES = [
-  "devices:read",
-  "browser:read",
-  "browser:write",
-  "jobs:read",
-  "jobs:write",
-  "security:read",
-  "services:read",
-  "services:invoke",
-];
+const ALL_SCOPES = ["devices:read"];
 
 function resolveOrigin(req: Request): string {
   const protoHeader = req.headers["x-forwarded-proto"];
@@ -68,17 +59,9 @@ export class OAuthController {
     };
   }
 
-  @Get(".well-known/oauth-protected-resource/mcp/gw/:slug")
-  gatewayProtectedResourceMetadata(@Req() req: Request, @Param("slug") slug: string) {
-    const origin = resolveOrigin(req);
-    const cleanSlug = /^[a-zA-Z0-9_-]{2,48}$/.test(slug) ? slug : "default";
-    return {
-      resource: `${origin}/mcp/gw/${cleanSlug}`,
-      authorization_servers: [origin],
-      scopes_supported: ALL_SCOPES,
-      bearer_methods_supported: ["header"],
-      resource_documentation: `${origin}/documentation/mcp`,
-    };
+  @Get(".well-known/oauth-protected-resource/mcp")
+  mcpProtectedResourceMetadata(@Req() req: Request) {
+    return this.protectedResourceMetadata(req);
   }
 
   @Get(".well-known/oauth-authorization-server")
