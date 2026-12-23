@@ -16,7 +16,7 @@ const device: TestDevice = {
   lastHeartbeatAt: "2026-12-23T00:00:00.000Z",
   enrolledAt: "2026-12-01T00:00:00.000Z",
   liveTunnelConnected: true,
-} as TestDevice;
+} as unknown as TestDevice;
 
 function createServer(scopes = ["devices:read"]) {
   const store = {
