@@ -420,7 +420,7 @@ async function bootstrap() {
               return;
             }
             if (msg.type === "result" && msg.payload?.requestId) {
-              store.relay.handleAgentResponse(msg.payload);
+              store.relay.handleAgentResponse(verified.deviceId, msg.payload);
             }
           } catch {
             // Ignore malformed agent message

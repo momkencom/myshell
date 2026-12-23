@@ -54,12 +54,14 @@ describe("RelayCoordinator device lifecycle", () => {
     const sent = JSON.parse(socketB.send.mock.calls[0]?.[0] as string) as {
       envelope: { requestId: string };
     };
-    relay.handleAgentResponse({
+    const response = {
       requestId: sent.envelope.requestId,
       allowed: true,
       reason: "read-only",
       redactedCount: 0,
-    });
+    };
+    relay.handleAgentResponse("device-a", { ...response, allowed: false, reason: "wrong-device" });
+    relay.handleAgentResponse("device-b", response);
 
     relay.disconnectAgent("device-a");
     const [resultA, resultB] = await Promise.all([dispatchA, dispatchB]);

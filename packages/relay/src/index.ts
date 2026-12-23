@@ -267,9 +267,9 @@ export class RelayCoordinator {
     });
   }
 
-  handleAgentResponse(payload: LiveAgentResponsePayload): void {
+  handleAgentResponse(deviceId: string, payload: LiveAgentResponsePayload): void {
     const waiter = this.pending.get(payload.requestId);
-    if (!waiter) return;
+    if (!waiter || waiter.deviceId !== deviceId) return;
     clearTimeout(waiter.timer);
     this.pending.delete(payload.requestId);
     waiter.resolve(payload);
