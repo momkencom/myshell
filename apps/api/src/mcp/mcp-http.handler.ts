@@ -208,6 +208,13 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       }
       const id = typeof rpc.id === "string" || typeof rpc.id === "number" ? rpc.id : null;
       const method = rpc.method as string;
+      if (method !== "initialize") {
+        const protocolVersion = req.get("mcp-protocol-version");
+        if (!protocolVersion || !SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) {
+          sendJson(res, 400, rpcError(id, -32600, "Missing or unsupported MCP-Protocol-Version header."));
+          return;
+        }
+      }
       if (method === "notifications/initialized" && rpc.id === undefined) {
         res.status(202).end();
         return;
@@ -243,11 +250,6 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         return;
       }
 
-      const protocolVersion = req.get("mcp-protocol-version");
-      if (!protocolVersion || !SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) {
-        sendJson(res, 400, rpcError(id, -32600, "Missing or unsupported MCP-Protocol-Version header."));
-        return;
-      }
       if (method === "ping") {
         sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
         return;
