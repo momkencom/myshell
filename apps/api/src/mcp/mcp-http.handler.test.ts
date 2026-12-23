@@ -118,7 +118,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const endpoint = await start();
     const response = await fetch(endpoint, {
       method: "POST",
-      headers: headers(),
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
     });
     expect(response.status).toBe(202);
