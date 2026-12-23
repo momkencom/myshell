@@ -163,7 +163,7 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, 403, rpcError(null, -32000, "Forbidden origin."));
         return;
       }
-      const pathname = (req.originalUrl || req.url).split("?")[0]?.replace(/\\/$/, "") || "/";
+      const pathname = (req.originalUrl || req.url).split("?")[0]?.replace(/\/$/, "") || "/";
       if (pathname !== "/mcp") {
         sendJson(res, 404, { error: "not-found" });
         return;
