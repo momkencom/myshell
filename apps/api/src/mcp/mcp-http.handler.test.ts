@@ -88,6 +88,35 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(response.status).toBe(403);
   });
 
+  it("rejects a matching but untrusted Host and Origin pair", async () => {
+    const endpoint = await start();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({
+        Origin: "https://attacker.example",
+        "X-Forwarded-Host": "attacker.example",
+        "X-Forwarded-Proto": "https",
+      }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" },
+      } }),
+    });
+    expect(response.status).toBe(403);
+  });
+
+  it("accepts a trusted same-origin loopback request outside production", async () => {
+    if (process.env["NODE_ENV"] === "production") return;
+    const endpoint = await start();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ Origin: new URL(endpoint).origin }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" },
+      } }),
+    });
+    expect(response.status).toBe(200);
+  });
+
   it("rejects cross-site fetches when Origin is omitted", async () => {
     const endpoint = await start();
     const response = await fetch(endpoint, {
