@@ -1,5 +1,5 @@
 const endpoint = process.env.BROWSER_MCP_URL ?? "http://127.0.0.1:8931/mcp";
-const timeoutMs = 5_000;
+const timeoutMs = 3_000;
 const protocolVersion = "2025-03-26";
 
 function baseHeaders(sessionId) {
