@@ -7,6 +7,7 @@ import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
+import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
 import { WebSocketServer } from "ws";
@@ -186,6 +187,9 @@ async function bootstrap() {
     }
     nextFn();
   });
+
+  // Authenticated, tenant-scoped MCP Streamable HTTP endpoint (stateless POST).
+  rootApp.use("/mcp", createMcpHttpHandler(store));
 
   // Dynamic 3P OAuth 2.0 popup callback handler (both with and without trailing slash)
   rootApp.get([OAUTH_CALLBACK_PATH, `${OAUTH_CALLBACK_PATH}/`], async (req, res) => {
