@@ -5,7 +5,7 @@ const browserArgs = [
   "--browser=chromium",
   "--host=127.0.0.1",
   "--port=8931",
-  "--allowed-hosts=localhost",
+  "--allowed-hosts=localhost,127.0.0.1",
 ];
 
 let stopping = false;
