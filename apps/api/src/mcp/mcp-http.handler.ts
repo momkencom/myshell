@@ -250,6 +250,12 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         return;
       }
 
+      // JSON-RPC notifications do not receive a response body.
+      if (rpc.id === undefined) {
+        res.status(202).end();
+        return;
+      }
+
       if (method === "ping") {
         sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
         return;
