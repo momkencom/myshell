@@ -18,11 +18,20 @@ function requestOrigin(req: Request): string {
   return host ? `${protocol}://${host}` : "";
 }
 
+const TRUSTED_PUBLIC_ORIGINS = new Set([
+  "https://shell.momken.com",
+  "https://shell.dev.momken.com",
+]);
+
 function hasValidOrigin(req: Request): boolean {
   const origin = req.get("origin");
   if (!origin) return req.get("sec-fetch-site") !== "cross-site";
   try {
-    return new URL(origin).origin === requestOrigin(req);
+    const parsed = new URL(origin);
+    if (parsed.origin !== requestOrigin(req)) return false;
+    if (TRUSTED_PUBLIC_ORIGINS.has(parsed.origin)) return true;
+    const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
+    return process.env["NODE_ENV"] !== "production" && isLoopback;
   } catch {
     return false;
   }
