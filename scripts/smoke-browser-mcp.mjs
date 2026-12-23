@@ -6,7 +6,6 @@ async function rpc(id, method, params, sessionId) {
   const headers = {
     Accept: "application/json, text/event-stream",
     "Content-Type": "application/json",
-    Host: "localhost:8931",
     "MCP-Protocol-Version": protocolVersion,
   };
   if (sessionId) headers["MCP-Session-Id"] = sessionId;
