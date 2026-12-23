@@ -42,8 +42,6 @@ services:
       timeout: 20s
       start_period: 90s
       retries: 3
-      start_period: 90s
-      retries: 3
 
   db:
     image: postgres:16-alpine
