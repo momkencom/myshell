@@ -24,7 +24,7 @@ describe("normalizeAgentEnrollmentMetadata", () => {
     expect(normalizeAgentEnrollmentMetadata({ name: "x".repeat(65) })).toEqual({
       ok: false, error: "invalid-agent-name",
     });
-    expect(normalizeAgentEnrollmentMetadata({ name: "host\\nforged" })).toEqual({
+    expect(normalizeAgentEnrollmentMetadata({ name: "host\nforged" })).toEqual({
       ok: false, error: "invalid-agent-name",
     });
   });
@@ -33,7 +33,7 @@ describe("normalizeAgentEnrollmentMetadata", () => {
     expect(normalizeAgentEnrollmentMetadata({ hostname: "x".repeat(256) })).toEqual({
       ok: false, error: "invalid-agent-hostname",
     });
-    expect(normalizeAgentEnrollmentMetadata({ hostname: "host\\rforged" })).toEqual({
+    expect(normalizeAgentEnrollmentMetadata({ hostname: "host\rforged" })).toEqual({
       ok: false, error: "invalid-agent-hostname",
     });
   });
