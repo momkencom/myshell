@@ -400,19 +400,19 @@ async function bootstrap() {
         } catch (error) {
           if (error instanceof RateLimitExceededError) {
             socket.write(
-              `HTTP/1.1 429 Too Many Requests\\r\\nRetry-After: ${error.retryAfterSeconds}\\r\\nConnection: close\\r\\n\\r\\n`,
+              `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${error.retryAfterSeconds}\r\nConnection: close\r\n\r\n`,
             );
             socket.destroy();
             return;
           }
           throw error;
         }
-        socket.write("HTTP/1.1 401 Unauthorized\\r\\nConnection: close\\r\\n\\r\\n");
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         socket.destroy();
         return;
       }
       if (typeof declaredDeviceId === "string" && declaredDeviceId !== verified.deviceId) {
-        socket.write("HTTP/1.1 401 Unauthorized\\r\\nConnection: close\\r\\n\\r\\n");
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         socket.destroy();
         return;
       }
