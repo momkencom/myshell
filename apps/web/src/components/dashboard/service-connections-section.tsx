@@ -21,6 +21,8 @@ type ServiceDraft = {
   description: string;
 };
 
+const TOOL_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+
 const EMPTY_DRAFT: ServiceDraft = {
   name: "",
   endpointUrl: "",
@@ -52,11 +54,13 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
   const [toolsByConnection, setToolsByConnection] = React.useState<Record<string, DiscoveredTool[]>>({});
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [autoRefreshing, setAutoRefreshing] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [formOpen, setFormOpen] = React.useState(false);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<ServiceDraft>(EMPTY_DRAFT);
+  const autoRefreshRunningRef = React.useRef(false);
 
   const loadConnections = React.useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -142,21 +146,60 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
     }
   };
 
-  const discoverTools = async (connection: ServiceConnectionRecord) => {
+  const discoverTools = React.useCallback(async (
+    connection: ServiceConnectionRecord,
+    options: { silent?: boolean } = {},
+  ) => {
     setBusyId(connection.id);
     try {
-      const response = await authFetch(`/v1/services/${encodeURIComponent(connection.id)}/discover-tools`, { method: "POST" });
+      const response = await authFetch("/v1/services/" + encodeURIComponent(connection.id) + "/discover-tools", { method: "POST" });
       const data = (await response.json()) as { ok?: boolean; message?: string; tools?: DiscoveredTool[]; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.message ?? data.error ?? "mcp-discovery-failed");
       setToolsByConnection((prev) => ({ ...prev, [connection.id]: Array.isArray(data.tools) ? data.tools : [] }));
-      toast.success(ar ? `تم اكتشاف ${data.tools?.length ?? 0} أداة` : `Discovered ${data.tools?.length ?? 0} tools`);
+      if (!options.silent) {
+        toast.success(ar ? "تم اكتشاف " + (data.tools?.length ?? 0) + " أداة" : "Discovered " + (data.tools?.length ?? 0) + " tools");
+      }
       await loadConnections(true);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : (ar ? "فشل اكتشاف الأدوات" : "Tool discovery failed"));
+      if (!options.silent) {
+        toast.error(error instanceof Error ? error.message : (ar ? "فشل اكتشاف الأدوات" : "Tool discovery failed"));
+      }
+      await loadConnections(true);
     } finally {
       setBusyId(null);
     }
-  };
+  }, [ar, loadConnections]);
+
+  React.useEffect(() => {
+    if (connections.length === 0) return;
+    const timer = window.setInterval(() => {
+      if (
+        document.visibilityState !== "visible" ||
+        autoRefreshRunningRef.current ||
+        busyId !== null ||
+        formOpen ||
+        saving
+      ) return;
+
+      const targets = connections.filter((connection) => connection.status === "healthy");
+      if (targets.length === 0) return;
+
+      autoRefreshRunningRef.current = true;
+      setAutoRefreshing(true);
+      void (async () => {
+        try {
+          for (const connection of targets) {
+            await discoverTools(connection, { silent: true });
+          }
+        } finally {
+          autoRefreshRunningRef.current = false;
+          setAutoRefreshing(false);
+        }
+      })();
+    }, TOOL_REFRESH_INTERVAL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [connections, busyId, formOpen, saving, discoverTools]);
 
   const testConnection = async (connection: ServiceConnectionRecord) => {
     setBusyId(connection.id);
@@ -235,9 +278,12 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
               ? "أضف عنوان MCP يدوياً، اكتشف الأدوات، ثم اسمح فقط بالأدوات التي تريد إتاحتها."
               : "Add an MCP endpoint manually, discover its tools, then explicitly allow only the tools you want enabled."}
           </p>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {ar ? "يتم تحديث الأدوات تلقائياً كل 10 دقائق أثناء فتح هذه الصفحة." : "Tools refresh automatically every 10 minutes while this page is open."}
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={refreshing || loading} onClick={() => { setRefreshing(true); void loadConnections(true); }}>
+          <Button type="button" variant="outline" size="sm" disabled={refreshing || loading || autoRefreshing} onClick={() => { setRefreshing(true); void loadConnections(true); }}>
             <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {ar ? "تحديث" : "Refresh"}
           </Button>
@@ -329,7 +375,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
         <div className="grid gap-3 xl:grid-cols-2">
           {connections.map((connection) => {
             const tools = toolsByConnection[connection.id] ?? [];
-            const busy = busyId === connection.id;
+            const busy = busyId === connection.id || autoRefreshing;
             return (
               <article key={connection.id} className="min-w-0 space-y-3 rounded-xl border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
