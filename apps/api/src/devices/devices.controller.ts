@@ -6,6 +6,7 @@ import {
   Get,
   Headers,
   HttpException,
+  HttpStatus,
   Inject,
   NotFoundException,
   Param,
@@ -18,38 +19,12 @@ import {
 import type { Platform } from "@myshell/contracts";
 import type { Request } from "express";
 import { resolveLocalSession } from "../auth/local-auth.js";
+import { RateLimitExceededError } from "../auth/rate-limit.js";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { HostDeviceService } from "./host-device.service.js";
+import { enforceEnrollmentRateLimit } from "./enrollment-rate-limit.js";
 
-const enrollmentAttempts = new Map<string, { count: number; resetAt: number }>();
-const ENROLLMENT_WINDOW_MS = 15 * 60 * 1000;
-const ENROLLMENT_MAX_ATTEMPTS = 10;
-
-function enforceEnrollmentRateLimit(req: Request): void {
-  const now = Date.now();
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
-  const current = enrollmentAttempts.get(ip);
-  if (current && current.resetAt > now && current.count >= ENROLLMENT_MAX_ATTEMPTS) {
-    throw new HttpException(
-      {
-        error: "enrollment-rate-limited",
-        retryAfterSeconds: Math.ceil((current.resetAt - now) / 1000),
-      },
-      429,
-    );
-  }
-  if (!current || current.resetAt <= now) {
-    enrollmentAttempts.set(ip, { count: 1, resetAt: now + ENROLLMENT_WINDOW_MS });
-  } else {
-    current.count += 1;
-  }
-  if (enrollmentAttempts.size > 5000) {
-    for (const [key, value] of enrollmentAttempts) {
-      if (value.resetAt <= now) enrollmentAttempts.delete(key);
-    }
-  }
-}
 
 @Controller("v1")
 export class DevicesController {
@@ -181,9 +156,22 @@ export class DevicesController {
       platform?: Platform;
     },
   ) {
-    enforceEnrollmentRateLimit(req);
-    if (!body?.code) {
+    if (typeof body?.code !== "string" || !body.code.trim() || body.code.length > 128) {
       throw new BadRequestException({ error: "pairing-code-required" });
+    }
+    try {
+      enforceEnrollmentRateLimit({
+        ip: req.ip || req.socket.remoteAddress || "unknown",
+        code: body.code,
+      });
+    } catch (error) {
+      if (error instanceof RateLimitExceededError) {
+        throw new HttpException({
+          error: "enrollment-rate-limited",
+          retryAfterSeconds: error.retryAfterSeconds,
+        }, HttpStatus.TOO_MANY_REQUESTS);
+      }
+      throw error;
     }
 
     let expectedUid: string | undefined;

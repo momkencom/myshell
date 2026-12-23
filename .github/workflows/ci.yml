@@ -261,7 +261,7 @@ jobs:
           node -e 'const fs=require("node:fs"); const codes=[1,2].map(n=>fs.readFileSync("/tmp/myshell-enroll-"+n+".status","utf8")); if(codes.filter(c=>c==="201").length!==1 || codes.filter(c=>c==="400").length!==1) throw new Error("Pairing code was not consumed exactly once: "+codes.join(","))'
 
           echo "smoke: rate limit enrollment code guesses"
-          for _ in $(seq 1 8); do
+          for _ in $(seq 1 5); do
             code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
               -X POST http://127.0.0.1:3300/v1/agents/enroll \
               -H 'Content-Type: application/json' \
