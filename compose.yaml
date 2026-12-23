@@ -31,41 +31,20 @@ services:
       - myshell_sqlite_data:/app/data
     expose:
       - "3000"
-    init: true
-    restart: unless-stopped
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://127.0.0.1:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-      interval: 30s
-      timeout: 5s
-      start_period: 90s
-      retries: 3
-
-  # Private browser automation MCP service. It is reachable only by containers on
-  # this Compose network; never publish its MCP port directly to the internet.
-  browser-mcp:
-    build:
-      context: .
-      dockerfile: Dockerfile.browser-mcp
-    expose:
-      - "8931"
-    init: true
-    restart: unless-stopped
     shm_size: 1gb
     security_opt:
       - no-new-privileges:true
+    init: true
+    restart: unless-stopped
     healthcheck:
       test:
         - CMD
         - node
         - -e
-        - "const socket = require('node:net').connect(8931, '127.0.0.1'); socket.setTimeout(3000); socket.on('connect', () => { socket.end(); process.exit(0); }); socket.on('timeout', () => { socket.destroy(); process.exit(1); }); socket.on('error', () => process.exit(1));"
+        - "const net = require('node:net'); Promise.all([fetch('http://127.0.0.1:3000/v1/health').then(r => { if (!r.ok) throw new Error('api-unhealthy'); }), new Promise((resolve, reject) => { const socket = net.connect(8931, '127.0.0.1'); socket.setTimeout(3000); socket.once('connect', () => { socket.end(); resolve(); }); socket.once('timeout', () => { socket.destroy(); reject(new Error('browser-timeout')); }); socket.once('error', reject); })]).then(() => process.exit(0)).catch(() => process.exit(1))"
       interval: 30s
       timeout: 5s
-      start_period: 45s
+      start_period: 90s
       retries: 3
 
   db:
