@@ -23,6 +23,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Test production child-process lifecycle guards
+        run: node --test scripts/start-production.test.mjs
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high
       - name: Apply versioned SQLite migrations
@@ -95,6 +97,9 @@ jobs:
             echo "Bundled Browser MCP did not become ready"
             exit 1
           fi
+
+          echo "smoke: Browser MCP initialize and tools/list over Streamable HTTP"
+          docker exec myshell-ci node scripts/smoke-browser-mcp.mjs
 
           echo "smoke: public routes and baseline response security headers"
           for path in / /mcp-connections; do
@@ -304,6 +309,8 @@ jobs:
             sleep 2
           done
           if [ "$restarted" -ne 1 ]; then docker logs myshell-ci; exit 1; fi
+          echo "smoke: Browser MCP protocol is restored after container restart"
+          docker exec myshell-ci node scripts/smoke-browser-mcp.mjs
           echo "smoke: session survives restart"
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/me \
             -H "Cookie: myshell_session=$SESSION_COOKIE" >/tmp/myshell-persisted-session.json

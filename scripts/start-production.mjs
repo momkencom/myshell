@@ -1,36 +1,66 @@
 import { spawn } from "node:child_process";
+import { signalChildIfRunning } from "./child-process-lifecycle.mjs";
 
 const browserArgs = [
   "--headless",
   "--browser=chromium",
   "--host=127.0.0.1",
   "--port=8931",
-  "--allowed-hosts=localhost,127.0.0.1",
+  // Browser MCP validates the Host header including its non-default port.
+  "--allowed-hosts=localhost:8931,127.0.0.1:8931",
 ];
 
 let stopping = false;
 let browserProcess;
 let restartTimer;
 let forceStopTimer;
+let backendExited = false;
+let browserExited = true;
+
+function clearForceStopWhenFinished() {
+  if (backendExited && browserExited && forceStopTimer) {
+    clearTimeout(forceStopTimer);
+    forceStopTimer = undefined;
+  }
+}
+
+function scheduleBrowserRestart() {
+  if (stopping || restartTimer) return;
+  restartTimer = setTimeout(() => {
+    restartTimer = undefined;
+    startBrowserMcp();
+  }, 5_000);
+  restartTimer.unref();
+}
 
 function startBrowserMcp() {
   if (stopping) return;
-  const child = spawn("playwright-mcp", browserArgs, {
-    env: process.env,
-    stdio: "inherit",
-  });
+  let child;
+  try {
+    child = spawn("playwright-mcp", browserArgs, {
+      env: process.env,
+      stdio: "inherit",
+    });
+  } catch (error) {
+    console.error("Unable to start Browser MCP:", error instanceof Error ? error.message : String(error));
+    scheduleBrowserRestart();
+    return;
+  }
+
   browserProcess = child;
+  browserExited = false;
   child.once("error", (error) => {
     console.error("Browser MCP process error:", error.message);
   });
   child.once("close", (code, signal) => {
+    browserExited = true;
     if (browserProcess === child) browserProcess = undefined;
+    clearForceStopWhenFinished();
     if (stopping) return;
     console.error(
       `Browser MCP exited (code=${String(code)}, signal=${String(signal)}); restarting in 5 seconds`,
     );
-    restartTimer = setTimeout(startBrowserMcp, 5_000);
-    restartTimer.unref();
+    scheduleBrowserRestart();
   });
 }
 
@@ -39,31 +69,41 @@ const backend = spawn("./node_modules/.bin/tsx", ["server.ts"], {
   stdio: "inherit",
 });
 
+backend.once("error", (error) => {
+  console.error("MyShell backend process error:", error.message);
+  process.exitCode = 1;
+  stop("SIGTERM");
+});
+
+backend.once("close", (code, signal) => {
+  backendExited = true;
+  if (!stopping) stop("SIGTERM");
+  process.exitCode = code ?? (signal ? 1 : 0);
+  clearForceStopWhenFinished();
+});
+
 function stop(signal) {
   if (stopping) return;
   stopping = true;
-  if (restartTimer) clearTimeout(restartTimer);
-  browserProcess?.kill(signal);
-  if (!backend.killed) backend.kill(signal);
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = undefined;
+  }
+
+  signalChildIfRunning(browserProcess, signal);
+  signalChildIfRunning(backend, signal);
+
   forceStopTimer = setTimeout(() => {
-    browserProcess?.kill("SIGKILL");
-    if (!backend.killed) backend.kill("SIGKILL");
+    // ChildProcess.killed only means a signal was sent; exitCode/signalCode
+    // are the authoritative indicators that the process has actually exited.
+    signalChildIfRunning(browserProcess, "SIGKILL");
+    signalChildIfRunning(backend, "SIGKILL");
+    clearForceStopWhenFinished();
   }, 10_000);
   forceStopTimer.unref();
 }
 
 process.on("SIGTERM", () => stop("SIGTERM"));
 process.on("SIGINT", () => stop("SIGINT"));
-
-backend.once("error", (error) => {
-  console.error("MyShell backend process error:", error.message);
-  stop("SIGTERM");
-  process.exitCode = 1;
-});
-backend.once("close", (code, signal) => {
-  if (forceStopTimer) clearTimeout(forceStopTimer);
-  if (!stopping) stop("SIGTERM");
-  process.exitCode = code ?? (signal ? 1 : 0);
-});
 
 startBrowserMcp();

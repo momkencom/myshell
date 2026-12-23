@@ -25,9 +25,9 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "node", "-e", "const net=require('node:net'); Promise.all([fetch('http://127.0.0.1:3000/v1/health').then(r=>{if(!r.ok) throw Error('api-unhealthy')}),new Promise((resolve,reject)=>{const s=net.connect(8931,'127.0.0.1');s.setTimeout(3000);s.once('connect',()=>{s.end();resolve()});s.once('timeout',()=>{s.destroy();reject(Error('browser-timeout'))});s.once('error',reject)})]).then(()=>process.exit(0)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "scripts/healthcheck.mjs"]
       interval: 30s
-      timeout: 5s
+      timeout: 20s
       retries: 3
       start_period: 90s
 
