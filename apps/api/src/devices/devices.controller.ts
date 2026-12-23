@@ -24,6 +24,7 @@ import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-sessio
 import { MyShellStore } from "../store/myshell.store.js";
 import { HostDeviceService } from "./host-device.service.js";
 import { enforceEnrollmentRateLimit } from "./enrollment-rate-limit.js";
+import { normalizeAgentEnrollmentMetadata } from "./enrollment-validation.js";
 
 
 @Controller("v1")
@@ -151,13 +152,17 @@ export class DevicesController {
     @Body()
     body: {
       code?: string;
-      name?: string;
-      hostname?: string;
-      platform?: Platform;
+      name?: unknown;
+      hostname?: unknown;
+      platform?: unknown;
     },
   ) {
     if (typeof body?.code !== "string" || !body.code.trim() || body.code.length > 128) {
       throw new BadRequestException({ error: "pairing-code-required" });
+    }
+    const metadata = normalizeAgentEnrollmentMetadata(body ?? {});
+    if (!metadata.ok) {
+      throw new BadRequestException({ error: metadata.error });
     }
     try {
       enforceEnrollmentRateLimit({
@@ -186,14 +191,10 @@ export class DevicesController {
       }
     }
 
-    const payload: { code: string; name?: string; hostname?: string; platform?: Platform } = {
+    const result = await this.store.enrollAgent({
       code: body.code,
-    };
-    if (body.name) payload.name = body.name;
-    if (body.hostname) payload.hostname = body.hostname;
-    if (body.platform) payload.platform = body.platform;
-
-    const result = await this.store.enrollAgent(payload, expectedUid);
+      ...metadata.value,
+    }, expectedUid);
     if (result.error) {
       throw new BadRequestException({ error: result.error });
     }
