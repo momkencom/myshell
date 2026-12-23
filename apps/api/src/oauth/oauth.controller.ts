@@ -54,7 +54,6 @@ export class OAuthController {
       authorization_servers: [origin],
       scopes_supported: ALL_SCOPES,
       bearer_methods_supported: ["header"],
-      resource_documentation: `${origin}/documentation/mcp`,
     };
   }
 
@@ -168,9 +167,11 @@ export class OAuthController {
     if (!isAllowedRedirectUri(body.redirectUri)) {
       throw new BadRequestException({ error: "invalid-redirect-uri" });
     }
-    const scopes = Array.isArray(body.scopes)
-      ? body.scopes.filter((s) => ALL_SCOPES.includes(s))
-      : [...ALL_SCOPES];
+    const requestedScopes = Array.isArray(body.scopes) ? body.scopes : [...ALL_SCOPES];
+    const scopes = requestedScopes.filter((scope) => ALL_SCOPES.includes(scope));
+    if (scopes.length === 0) {
+      throw new BadRequestException({ error: "unsupported-scope" });
+    }
 
     const issued = await this.store.issueOAuthAuthorizationCode(uid, {
       clientId: body.clientId,
