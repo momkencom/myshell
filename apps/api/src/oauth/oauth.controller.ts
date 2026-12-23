@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   Inject,
-  Param,
   Post,
   Query,
   Req,
@@ -16,16 +15,7 @@ import type { Request, Response } from "express";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
-const ALL_SCOPES = [
-  "devices:read",
-  "browser:read",
-  "browser:write",
-  "jobs:read",
-  "jobs:write",
-  "security:read",
-  "services:read",
-  "services:invoke",
-];
+const ALL_SCOPES = ["devices:read"];
 
 function resolveOrigin(req: Request): string {
   const protoHeader = req.headers["x-forwarded-proto"];
@@ -64,21 +54,12 @@ export class OAuthController {
       authorization_servers: [origin],
       scopes_supported: ALL_SCOPES,
       bearer_methods_supported: ["header"],
-      resource_documentation: `${origin}/documentation/mcp`,
     };
   }
 
-  @Get(".well-known/oauth-protected-resource/mcp/gw/:slug")
-  gatewayProtectedResourceMetadata(@Req() req: Request, @Param("slug") slug: string) {
-    const origin = resolveOrigin(req);
-    const cleanSlug = /^[a-zA-Z0-9_-]{2,48}$/.test(slug) ? slug : "default";
-    return {
-      resource: `${origin}/mcp/gw/${cleanSlug}`,
-      authorization_servers: [origin],
-      scopes_supported: ALL_SCOPES,
-      bearer_methods_supported: ["header"],
-      resource_documentation: `${origin}/documentation/mcp`,
-    };
+  @Get(".well-known/oauth-protected-resource/mcp")
+  mcpProtectedResourceMetadata(@Req() req: Request) {
+    return this.protectedResourceMetadata(req);
   }
 
   @Get(".well-known/oauth-authorization-server")
@@ -153,7 +134,7 @@ export class OAuthController {
       client_id: clientId,
       redirect_uri: redirectUri,
       code_challenge: codeChallenge,
-      scope: scope || "devices:read jobs:read security:read",
+      scope: scope || ALL_SCOPES.join(" "),
     });
     if (state) params.set("state", state);
     res.redirect(302, `/oauth/consent?${params.toString()}`);
@@ -186,9 +167,11 @@ export class OAuthController {
     if (!isAllowedRedirectUri(body.redirectUri)) {
       throw new BadRequestException({ error: "invalid-redirect-uri" });
     }
-    const scopes = Array.isArray(body.scopes)
-      ? body.scopes.filter((s) => ALL_SCOPES.includes(s))
-      : ["devices:read", "jobs:read", "security:read"];
+    const requestedScopes = Array.isArray(body.scopes) ? body.scopes : [...ALL_SCOPES];
+    const scopes = requestedScopes.filter((scope) => ALL_SCOPES.includes(scope));
+    if (scopes.length === 0) {
+      throw new BadRequestException({ error: "unsupported-scope" });
+    }
 
     const issued = await this.store.issueOAuthAuthorizationCode(uid, {
       clientId: body.clientId,

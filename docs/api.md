@@ -25,3 +25,12 @@ Device liveness:
 - Pairing, policy, audit, token and job routes under `/v1`
 
 Protected API routes resolve the session and scope repository queries by authenticated user UID. Remote command execution is disabled in the current foundation build.
+
+## MCP server
+
+- POST `/mcp` — stateless, OAuth-protected MCP Streamable HTTP endpoint.
+- Protected-resource discovery: `/.well-known/oauth-protected-resource/mcp`.
+- Initial scope: `devices:read`.
+- Initial tools: `myshell.list_devices` and `myshell.get_device`; both are read-only and tenant-scoped.
+
+See [MCP server documentation](./mcp-server.md) for transport, authentication, and security details.
