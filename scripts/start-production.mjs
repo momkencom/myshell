@@ -6,7 +6,8 @@ const browserArgs = [
   "--browser=chromium",
   "--host=127.0.0.1",
   "--port=8931",
-  "--allowed-hosts=localhost,127.0.0.1",
+  // Browser MCP validates the Host header including its non-default port.
+  "--allowed-hosts=localhost:8931,127.0.0.1:8931",
 ];
 
 let stopping = false;
