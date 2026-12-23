@@ -20,7 +20,7 @@ function requestOrigin(req: Request): string {
 
 function hasValidOrigin(req: Request): boolean {
   const origin = req.get("origin");
-  if (!origin) return true;
+  if (!origin) return req.get("sec-fetch-site") !== "cross-site";
   try {
     return new URL(origin).origin === requestOrigin(req);
   } catch {
@@ -199,6 +199,13 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       }
 
       const rpc = body as JsonRpcRequest;
+      if (
+        rpc.id === null ||
+        (rpc.id !== undefined && typeof rpc.id !== "string" && typeof rpc.id !== "number")
+      ) {
+        sendJson(res, 400, rpcError(null, -32600, "Invalid JSON-RPC request id."));
+        return;
+      }
       const id = typeof rpc.id === "string" || typeof rpc.id === "number" ? rpc.id : null;
       const method = rpc.method as string;
       if (method === "notifications/initialized" && rpc.id === undefined) {
@@ -207,8 +214,21 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       }
 
       if (method === "initialize") {
-        const params = isRecord(rpc.params) ? rpc.params : {};
-        const requestedVersion = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+        const params = isRecord(rpc.params) ? rpc.params : null;
+        const clientInfo = params && isRecord(params.clientInfo) ? params.clientInfo : null;
+        if (
+          !params ||
+          typeof params.protocolVersion !== "string" ||
+          !isRecord(params.capabilities) ||
+          !clientInfo ||
+          typeof clientInfo.name !== "string" ||
+          typeof clientInfo.version !== "string" ||
+          rpc.id === undefined
+        ) {
+          sendJson(res, 400, rpcError(id, -32602, "Invalid initialize parameters."));
+          return;
+        }
+        const requestedVersion = params.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion) ? requestedVersion : "2025-11-25";
         sendJson(res, 200, {
           jsonrpc: "2.0",
