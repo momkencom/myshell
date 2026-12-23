@@ -135,7 +135,7 @@ export class OAuthController {
       client_id: clientId,
       redirect_uri: redirectUri,
       code_challenge: codeChallenge,
-      scope: scope || "devices:read jobs:read security:read",
+      scope: scope || ALL_SCOPES.join(" "),
     });
     if (state) params.set("state", state);
     res.redirect(302, `/oauth/consent?${params.toString()}`);
@@ -170,7 +170,7 @@ export class OAuthController {
     }
     const scopes = Array.isArray(body.scopes)
       ? body.scopes.filter((s) => ALL_SCOPES.includes(s))
-      : ["devices:read", "jobs:read", "security:read"];
+      : [...ALL_SCOPES];
 
     const issued = await this.store.issueOAuthAuthorizationCode(uid, {
       clientId: body.clientId,
