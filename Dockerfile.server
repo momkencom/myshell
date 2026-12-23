@@ -28,6 +28,13 @@ RUN node -e "const Database = require('better-sqlite3'); const db = new Database
 # Install Chromium and its OS libraries in a dedicated layer.
 RUN pnpm exec playwright install --with-deps chromium
 
+# Package the private Browser MCP runtime in the same production image.
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
+ARG PLAYWRIGHT_VERSION=1.67.0-alpha-2026-12-17
+RUN npm install --global "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
+    && playwright install chromium \
+    && npm cache clean --force
+
 # Build the web and admin workspaces only after runtime dependencies are verified.
 RUN pnpm --filter @myshell/web build && pnpm --filter @myshell/admin build
 
@@ -42,4 +49,4 @@ EXPOSE 3000
 
 # SQLite migrations run transactionally from the checked-in migration set
 # when the application opens the database. No schema push at container boot.
-CMD ["sh", "-c", "NODE_ENV=production ./node_modules/.bin/tsx server.ts"]
+CMD ["node", "scripts/start-production.mjs"]
