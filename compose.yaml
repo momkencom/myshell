@@ -40,9 +40,10 @@ services:
       test:
         - CMD
         - node
-        - -e
-        - "const net = require('node:net'); Promise.all([fetch('http://127.0.0.1:3000/v1/health').then(r => { if (!r.ok) throw new Error('api-unhealthy'); }), new Promise((resolve, reject) => { const socket = net.connect(8931, '127.0.0.1'); socket.setTimeout(3000); socket.once('connect', () => { socket.end(); resolve(); }); socket.once('timeout', () => { socket.destroy(); reject(new Error('browser-timeout')); }); socket.once('error', reject); })]).then(() => process.exit(0)).catch(() => process.exit(1))"
+        - "node"
+        - "scripts/healthcheck.mjs"
       interval: 30s
+      timeout: 20s
       timeout: 5s
       start_period: 90s
       retries: 3
