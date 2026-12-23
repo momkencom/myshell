@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 
 const browserArgs = [
   "--headless",
@@ -9,9 +9,9 @@ const browserArgs = [
 ];
 
 let stopping = false;
-let browserProcess: ChildProcess | undefined;
-let restartTimer: NodeJS.Timeout | undefined;
-let forceStopTimer: NodeJS.Timeout | undefined;
+let browserProcess;
+let restartTimer;
+let forceStopTimer;
 
 function startBrowserMcp() {
   if (stopping) return;
@@ -39,7 +39,7 @@ const backend = spawn("./node_modules/.bin/tsx", ["server.ts"], {
   stdio: "inherit",
 });
 
-function stop(signal: NodeJS.Signals) {
+function stop(signal) {
   if (stopping) return;
   stopping = true;
   if (restartTimer) clearTimeout(restartTimer);
