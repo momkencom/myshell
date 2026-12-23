@@ -32,5 +32,4 @@ services:
       start_period: 30s
 
 volumes:
-_data:
   myshell_data:
