@@ -2,31 +2,19 @@ import type { Request, Response, NextFunction, RequestHandler } from "express";
 import type { MyShellStore } from "../store/myshell.store.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SUPPORTED_PROTOCOL_VERSIONS = new Set([
-  "2025-03-26",
-  "2025-06-18",
-  "2025-11-25",
-]);
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2025-11-25"]);
 
 type VerifiedMcpToken = Awaited<ReturnType<MyShellStore["verifyMcpToken"]>>;
 type McpStore = Pick<MyShellStore, "verifyMcpToken" | "listDevices" | "getDevice">;
-
-type JsonRpcRequest = {
-  jsonrpc?: unknown;
-  id?: string | number | null;
-  method?: unknown;
-  params?: unknown;
-};
+type JsonRpcRequest = { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: unknown };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requestOrigin(req: Request): string {
-  const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const protocol = forwardedProto || req.protocol;
-  const host = forwardedHost || req.get("host") || "";
+  const protocol = req.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.protocol;
+  const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host") || "";
   return host ? `${protocol}://${host}` : "";
 }
 
@@ -34,21 +22,18 @@ function hasValidOrigin(req: Request): boolean {
   const origin = req.get("origin");
   if (!origin) return true;
   try {
-    const parsed = new URL(origin);
-    return parsed.origin === requestOrigin(req);
+    return new URL(origin).origin === requestOrigin(req);
   } catch {
     return false;
   }
 }
 
 function sendJson(res: Response, status: number, payload: unknown): void {
-  res.status(status);
-  res.set({
+  res.status(status).set({
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-  });
-  res.send(JSON.stringify(payload));
+  }).send(JSON.stringify(payload));
 }
 
 function rpcError(id: string | number | null, code: number, message: string) {
@@ -74,9 +59,8 @@ function readBody(req: Request): Promise<unknown> {
     });
     req.on("end", () => {
       if (settled) return;
-      const raw = Buffer.concat(chunks).toString("utf8");
       try {
-        resolve(JSON.parse(raw));
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch {
         reject(new Error("invalid-json"));
       }
@@ -102,16 +86,12 @@ function safeDevice(device: Awaited<ReturnType<MyShellStore["getDevice"]>>) {
   };
 }
 
-function tools() {
+function toolDefinitions() {
   return [
     {
       name: "myshell.list_devices",
       description: "List devices owned by the authenticated MyShell workspace. Returns only non-secret device metadata.",
-      inputSchema: {
-        type: "object",
-        properties: {},
-        additionalProperties: false,
-      },
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
     },
     {
       name: "myshell.get_device",
@@ -134,15 +114,17 @@ async function executeTool(
 ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
   if (name === "myshell.list_devices") {
     const devices = await store.listDevices(uid);
-    const safeDevices = devices.slice(0, 100).map((device) => safeDevice(device));
     return {
       content: [{
         type: "text",
-        text: JSON.stringify({ devices: safeDevices, total: devices.length, truncated: devices.length > 100 }),
+        text: JSON.stringify({
+          devices: devices.slice(0, 100).map((device) => safeDevice(device)),
+          total: devices.length,
+          truncated: devices.length > 100,
+        }),
       }],
     };
   }
-
   if (name === "myshell.get_device") {
     const id = typeof args.id === "string" ? args.id.trim() : "";
     if (!id || id.length > 128) {
@@ -154,14 +136,10 @@ async function executeTool(
     }
     return { content: [{ type: "text", text: JSON.stringify({ device: safeDevice(device) }) }] };
   }
-
   return { content: [{ type: "text", text: "Unknown tool." }], isError: true };
 }
 
-async function authenticate(
-  store: McpStore,
-  req: Request,
-): Promise<VerifiedMcpToken> {
+async function authenticate(store: McpStore, req: Request): Promise<VerifiedMcpToken> {
   const header = req.get("authorization") || "";
   if (!header.startsWith("Bearer ")) return undefined;
   const token = header.slice(7).trim();
@@ -176,25 +154,28 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, 403, rpcError(null, -32000, "Forbidden origin."));
         return;
       }
-
       const pathname = (req.originalUrl || req.url).split("?")[0]?.replace(/\\/$/, "") || "/";
       if (pathname !== "/mcp") {
         sendJson(res, 404, { error: "not-found" });
         return;
       }
 
-      if (req.method === "GET" || req.method === "DELETE") {
+      // Every method, including notifications and transport probes, requires a valid token.
+      const verified = await authenticate(store, req);
+      if (!verified) {
+        const origin = requestOrigin(req);
+        res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+        sendJson(res, 401, rpcError(null, -32001, "Unauthorized. A valid MyShell MCP Bearer token is required."));
+        return;
+      }
+
+      if (req.method === "GET" || req.method === "DELETE" || req.method !== "POST") {
         res.setHeader("Allow", "POST");
         sendJson(res, 405, rpcError(null, -32600, "This stateless MCP endpoint supports POST only."));
         return;
       }
-      if (req.method !== "POST") {
-        res.setHeader("Allow", "POST");
-        sendJson(res, 405, rpcError(null, -32600, "Method not allowed."));
-        return;
-      }
 
-      const accept = req.get("accept") || "";
+      const accept = (req.get("accept") || "").toLowerCase();
       if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
         sendJson(res, 406, rpcError(null, -32600, "Accept must include application/json and text/event-stream."));
         return;
@@ -212,34 +193,23 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, tooLarge ? 413 : 400, rpcError(null, -32700, tooLarge ? "Request body too large." : "Invalid JSON."));
         return;
       }
-
       if (!isRecord(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
         sendJson(res, 400, rpcError(null, -32600, "Invalid JSON-RPC request."));
         return;
       }
+
       const rpc = body as JsonRpcRequest;
       const id = typeof rpc.id === "string" || typeof rpc.id === "number" ? rpc.id : null;
       const method = rpc.method as string;
-
       if (method === "notifications/initialized" && rpc.id === undefined) {
         res.status(202).end();
-        return;
-      }
-
-      const verified = await authenticate(store, req);
-      if (!verified) {
-        const origin = requestOrigin(req);
-        res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
-        sendJson(res, 401, rpcError(id, -32001, "Unauthorized. A valid MyShell MCP Bearer token is required."));
         return;
       }
 
       if (method === "initialize") {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const requestedVersion = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
-        const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion)
-          ? requestedVersion
-          : "2025-11-25";
+        const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion) ? requestedVersion : "2025-11-25";
         sendJson(res, 200, {
           jsonrpc: "2.0",
           id,
@@ -258,21 +228,18 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, 400, rpcError(id, -32600, "Missing or unsupported MCP-Protocol-Version header."));
         return;
       }
-
       if (method === "ping") {
         sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
         return;
       }
-
       if (method === "tools/list") {
         if (!verified.token.scopes.includes("devices:read")) {
           sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read."));
           return;
         }
-        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: tools() } });
+        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: toolDefinitions() } });
         return;
       }
-
       if (method === "tools/call") {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const name = typeof params.name === "string" ? params.name : "";
@@ -289,14 +256,10 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, 200, { jsonrpc: "2.0", id, result });
         return;
       }
-
       sendJson(res, 200, rpcError(id, -32601, `Method not found: ${method}`));
     })().catch(() => {
-      if (!res.headersSent) {
-        sendJson(res, 500, rpcError(null, -32603, "Internal MCP server error."));
-      } else {
-        res.end();
-      }
+      if (!res.headersSent) sendJson(res, 500, rpcError(null, -32603, "Internal MCP server error."));
+      else res.end();
     });
   };
 }
