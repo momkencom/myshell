@@ -79,6 +79,21 @@ jobs:
           fi
           node -e 'const h=require("/tmp/myshell-health.json"); if(h.status!=="ok" || h.database!=="sqlite") process.exit(1)'
 
+          echo "smoke: bundled Browser MCP listener"
+          browser_ready=0
+          for _ in $(seq 1 30); do
+            if docker exec myshell-ci node -e 'const s=require("node:net").connect(8931,"127.0.0.1"); s.setTimeout(2000); s.once("connect",()=>{s.end();process.exit(0)}); s.once("timeout",()=>{s.destroy();process.exit(1)}); s.once("error",()=>process.exit(1))'; then
+              browser_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$browser_ready" -ne 1 ]; then
+            docker logs myshell-ci
+            echo "Bundled Browser MCP did not become ready"
+            exit 1
+          fi
+
           echo "smoke: public routes and baseline response security headers"
           for path in / /mcp-connections; do
             code="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:3300$path")"
