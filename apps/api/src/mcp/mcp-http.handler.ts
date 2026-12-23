@@ -164,7 +164,7 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       const verified = await authenticate(store, req);
       if (!verified) {
         const origin = requestOrigin(req);
-        res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`);
+        res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`);
         sendJson(res, 401, rpcError(null, -32001, "Unauthorized. A valid MyShell MCP Bearer token is required."));
         return;
       }
