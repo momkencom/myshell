@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   controlAgentService,
   getAgentServiceStatus,
@@ -188,7 +189,8 @@ async function run(): Promise<void> {
   throw new Error(`unknown command: ${parsed.group}. Run myshell --help.`);
 }
 
-run().catch((error: unknown) => {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  run().catch((error: unknown) => {
   const message = error instanceof Error ? error.message : "unknown-error";
   if (wantsJson(parseCliArgs(process.argv.slice(2)))) {
     process.stderr.write(`${JSON.stringify({ error: message })}\n`);
@@ -196,4 +198,5 @@ run().catch((error: unknown) => {
     process.stderr.write(`myshell: ${message}\n`);
   }
   process.exitCode = 1;
-});
+  });
+}
