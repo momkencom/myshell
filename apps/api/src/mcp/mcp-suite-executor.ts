@@ -19,7 +19,6 @@ import {
   uptimeChecks,
 } from "@myshell/database";
 import {
-  computeNextBackupRunAt,
   evaluateSuiteToolTrust,
   generateStrongPassword,
   redactSensitiveOutput,
@@ -548,7 +547,18 @@ export async function executeMcpSuiteTool(params: {
         output: res.output ? redactSensitiveOutput(res.output).text : "",
       });
     }
-    return textResult({ results, count: results.length, maxDevices: MAX_MULTI_DEVICES });
+    const succeededCount = results.filter((r) => r.allowed === true).length;
+    const approvalCount = results.filter((r) => r.requiresApproval === true).length;
+    const failedCount = results.length - succeededCount - approvalCount;
+    return textResult(
+      {
+        results,
+        count: results.length,
+        maxDevices: MAX_MULTI_DEVICES,
+        summary: { succeededCount, approvalCount, failedCount },
+      },
+      succeededCount === 0 && approvalCount === 0,
+    );
   }
 
   // ── Background Jobs ──────────────────────────────────────────────────────
@@ -584,7 +594,11 @@ export async function executeMcpSuiteTool(params: {
       command,
       summary,
       actor: tokenName,
+      approvalGranted: true,
     });
+    if (created.error || !created.job) {
+      return textResult({ error: created.error ?? "job-creation-failed" }, true);
+    }
     return textResult(created);
   }
 
@@ -840,17 +854,74 @@ export async function executeMcpSuiteTool(params: {
         const needle = strArg(args, "query").toLowerCase();
         if (!needle) return textResult("query is required.", true);
         const matches: string[] = [];
+        const matchDetails: Array<{
+          path: string;
+          matchType: "name" | "content";
+          line?: number;
+          preview?: string;
+        }> = [];
+        let scannedFiles = 0;
+        const maxScannedFiles = 200;
+
         const walk = (dir: string, depth: number) => {
-          if (depth > 4 || matches.length >= 50) return;
-          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (depth > 4 || matches.length >= 50 || scannedFiles >= maxScannedFiles) return;
+          let dirEntries: fs.Dirent[];
+          try {
+            dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          for (const entry of dirEntries) {
+            if (matches.length >= 50 || scannedFiles >= maxScannedFiles) return;
             if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
             const full = path.join(dir, entry.name);
-            if (entry.name.toLowerCase().includes(needle)) matches.push(full);
-            if (entry.isDirectory()) walk(full, depth + 1);
+            let real: string;
+            try {
+              real = fs.realpathSync(full);
+            } catch {
+              continue;
+            }
+            if (!isInsideRoot(real, resolved.root)) continue;
+
+            if (entry.name.toLowerCase().includes(needle)) {
+              matches.push(real);
+              matchDetails.push({ path: real, matchType: "name" });
+              if (matches.length >= 50) return;
+            } else if (entry.isFile() && scannedFiles < maxScannedFiles) {
+              scannedFiles += 1;
+              try {
+                const stat = fs.statSync(real);
+                if (stat.size > 0 && stat.size <= MAX_FILE_BYTES) {
+                  const buf = fs.readFileSync(real);
+                  if (!buf.includes(0)) {
+                    const text = buf.toString("utf8");
+                    const idx = text.toLowerCase().indexOf(needle);
+                    if (idx !== -1) {
+                      const before = text.slice(0, idx);
+                      const line = before.split("\n").length;
+                      const lineStart = before.lastIndexOf("\n") + 1;
+                      const lineEndRaw = text.indexOf("\n", idx);
+                      const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+                      const rawPreview = text.slice(lineStart, lineEnd).trim().slice(0, 180);
+                      matches.push(real);
+                      matchDetails.push({
+                        path: real,
+                        matchType: "content",
+                        line,
+                        preview: redactSensitiveOutput(rawPreview).text,
+                      });
+                    }
+                  }
+                }
+              } catch {
+                // Skip unreadable files.
+              }
+            }
+            if (entry.isDirectory() && !entry.isSymbolicLink()) walk(real, depth + 1);
           }
         };
         walk(resolved.fullPath, 0);
-        return textResult({ path: resolved.fullPath, query: needle, matches });
+        return textResult({ path: resolved.fullPath, query: needle, matches, matchDetails });
       }
       if (name === "myshell.files_write" || name === "myshell.files_put") {
         const content = typeof args.content === "string" ? args.content : "";
@@ -877,29 +948,89 @@ export async function executeMcpSuiteTool(params: {
         const oldText = typeof args.oldText === "string" ? args.oldText : "";
         const newText = typeof args.newText === "string" ? args.newText : "";
         if (!oldText) return textResult("oldText is required.", true);
+        const stat = fs.statSync(resolved.fullPath);
+        if (stat.isDirectory()) return textResult("Path is a directory.", true);
+        if (stat.size > MAX_FILE_BYTES) return textResult("File exceeds 512 KB edit cap.", true);
         const current = fs.readFileSync(resolved.fullPath, "utf8");
         const count = current.split(oldText).length - 1;
         if (count !== 1) return textResult(`Expected exactly 1 match for oldText, found ${count}.`, true);
         const updated = current.replace(oldText, newText);
+        if (Buffer.byteLength(updated, "utf8") > MAX_FILE_BYTES) {
+          return textResult("Edited content exceeds 512 KB write cap.", true);
+        }
         fs.writeFileSync(resolved.fullPath, updated, "utf8");
-        return textResult({ path: resolved.fullPath, status: "edited" });
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: "allowed",
+          reason: "file-edited",
+          path: resolved.fullPath,
+        });
+        return textResult({ path: resolved.fullPath, bytes: Buffer.byteLength(updated, "utf8"), status: "edited" });
       }
       if (name === "myshell.files_mkdir") {
         fs.mkdirSync(resolved.fullPath, { recursive: true });
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: "allowed",
+          reason: "directory-created",
+          path: resolved.fullPath,
+        });
         return textResult({ path: resolved.fullPath, status: "created" });
       }
       if (name === "myshell.files_rename") {
+        if (resolved.fullPath === resolved.root) {
+          return textResult({ error: "cannot-rename-allowed-root" }, true);
+        }
         const destination = strArg(args, "destination");
         if (!destination) return textResult("destination is required.", true);
         const destResolved = resolveConfinedPath(destination, allowedRoots, true);
         if (!destResolved.ok) return textResult({ error: destResolved.reason }, true);
         fs.renameSync(resolved.fullPath, destResolved.fullPath);
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: "allowed",
+          reason: "file-renamed",
+          path: `${resolved.fullPath} -> ${destResolved.fullPath}`,
+        });
         return textResult({ from: resolved.fullPath, to: destResolved.fullPath, status: "renamed" });
       }
       if (name === "myshell.files_delete") {
+        if (resolved.fullPath === resolved.root) {
+          return textResult({ error: "cannot-delete-allowed-root" }, true);
+        }
         const stat = fs.statSync(resolved.fullPath);
         if (stat.isDirectory()) fs.rmdirSync(resolved.fullPath);
         else fs.unlinkSync(resolved.fullPath);
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: "allowed",
+          reason: "file-deleted",
+          path: resolved.fullPath,
+        });
         return textResult({ path: resolved.fullPath, status: "deleted" });
       }
     } catch (error) {
@@ -1042,27 +1173,50 @@ export async function executeMcpSuiteTool(params: {
     });
     if (gate) return gate;
 
-    let output = `[queued on ${session.deviceName}] ${redactSensitiveOutput(input).text}`;
-    if (store.dispatchMcpToolCall && device?.status === "online") {
-      const execRes = await store.dispatchMcpToolCall(uid, {
-        deviceId: session.deviceId,
-        toolName: "terminal.exec",
-        toolGroup: "terminal",
-        risk: spec.risk,
-        actor: tokenName,
-        command: input,
-        approvalGranted: true,
-        source: "mcp",
-      });
-      if (execRes.output) output = redactSensitiveOutput(execRes.output).text;
+    if (!store.dispatchMcpToolCall) {
+      return textResult(
+        { sessionId: session.id, allowed: false, reason: "agent-dispatch-unavailable", status: session.status },
+        true,
+      );
     }
+    if (device?.status !== "online") {
+      return textResult(
+        { sessionId: session.id, allowed: false, reason: "device-offline", status: session.status },
+        true,
+      );
+    }
+
+    const execRes = await store.dispatchMcpToolCall(uid, {
+      deviceId: session.deviceId,
+      toolName: "terminal.exec",
+      toolGroup: "terminal",
+      risk: spec.risk,
+      actor: tokenName,
+      command: input,
+      approvalGranted: true,
+      source: "mcp",
+    });
+    const output = execRes.output
+      ? redactSensitiveOutput(execRes.output).text
+      : execRes.allowed
+        ? ""
+        : `[error: ${execRes.reason}]`;
 
     const updatedBuffer = `${session.outputBuffer}\n$ ${redactSensitiveOutput(input).text}\n${output}`.slice(-16000);
     await db
       .update(interactiveSessions)
       .set({ outputBuffer: updatedBuffer, lastActivityAt: new Date().toISOString() })
       .where(and(eq(interactiveSessions.userUid, uid), eq(interactiveSessions.id, session.id)));
-    return textResult({ sessionId: session.id, output, status: session.status });
+    return textResult(
+      {
+        sessionId: session.id,
+        allowed: execRes.allowed,
+        reason: execRes.reason,
+        output,
+        status: session.status,
+      },
+      !execRes.allowed,
+    );
   }
 
   if (name === "myshell.session_read") {
@@ -1248,6 +1402,16 @@ export async function executeMcpSuiteTool(params: {
     }
     if (typeof args.category === "string") updates.category = args.category.trim().slice(0, 48);
     if (typeof args.notes === "string") updates.notes = args.notes.trim().slice(0, 400);
+    if ("deviceId" in args) {
+      if (args.deviceId === null || (typeof args.deviceId === "string" && !args.deviceId.trim())) {
+        updates.deviceId = null;
+      } else if (typeof args.deviceId === "string") {
+        const nextDeviceId = args.deviceId.trim();
+        const device = await store.getDevice(uid, nextDeviceId);
+        if (!device) return textResult("Device not found.", true);
+        updates.deviceId = device.id;
+      }
+    }
     const rows = await db
       .update(internalWebLinks)
       .set(updates)
@@ -1529,8 +1693,9 @@ export async function executeMcpSuiteTool(params: {
       createdAt: now,
       updatedAt: now,
     };
+    let liveCaptureStatus: string = validatedUrl ? "agent-tunnel-offline" : "no-session-url";
     if (validatedUrl && store.dispatchMcpToolCall && device.status === "online") {
-      await store.dispatchMcpToolCall(uid, {
+      const navRes = await store.dispatchMcpToolCall(uid, {
         deviceId: device.id,
         toolName: "browser.navigate",
         toolGroup: "browser",
@@ -1541,9 +1706,14 @@ export async function executeMcpSuiteTool(params: {
         approvalGranted: true,
         source: "mcp",
       });
+      liveCaptureStatus = navRes.allowed ? "navigated_via_agent" : navRes.reason;
     }
     await db.insert(desktopSessions).values(record);
-    return textResult({ session: record });
+    const { lastScreenshotBase64: _ignored, ...safeSession } = record;
+    return textResult({
+      session: { ...safeSession, hasScreenshot: false },
+      liveCaptureStatus,
+    });
   }
 
   if (name === "myshell.desktop_screenshot" || name === "myshell.desktop_wait") {
@@ -1556,11 +1726,18 @@ export async function executeMcpSuiteTool(params: {
       .limit(1);
     const session = rows[0];
     if (!session) return textResult("Desktop session not found.", true);
+    if (session.status === "closed") return textResult("Desktop session is closed.", true);
 
     const now = new Date().toISOString();
     let lastScreenshotBase64 = session.lastScreenshotBase64 ?? null;
     let lastScreenshotAt = session.lastScreenshotAt ?? null;
     let liveCaptureStatus: string = "stored";
+    let waitedMs = 0;
+
+    if (name === "myshell.desktop_wait") {
+      waitedMs = Math.max(100, Math.min(5000, Math.floor(numArg(args, "timeoutMs", 500))));
+      await new Promise((resolve) => setTimeout(resolve, waitedMs));
+    }
 
     if (name === "myshell.desktop_screenshot") {
       const requestedUrl = strArg(args, "url");
@@ -1611,6 +1788,7 @@ export async function executeMcpSuiteTool(params: {
       width: session.width,
       height: session.height,
       captureStatus: liveCaptureStatus,
+      ...(name === "myshell.desktop_wait" ? { waitedMs } : {}),
       lastScreenshotAt,
       hasScreenshot: Boolean(lastScreenshotBase64),
       screenshotBase64: lastScreenshotBase64,
@@ -1642,6 +1820,7 @@ export async function executeMcpSuiteTool(params: {
       .limit(1);
     const session = rows[0];
     if (!session) return textResult("Desktop session not found.", true);
+    if (session.status === "closed") return textResult("Desktop session is closed.", true);
     const device = await store.getDevice(uid, session.deviceId);
 
     const gate = await checkTrustOrRequestApproval({
@@ -1660,11 +1839,19 @@ export async function executeMcpSuiteTool(params: {
     if (gate) return gate;
 
     const actionSummary = `${name.replace("myshell.", "")}`;
-    let dispatchStatus = "queued_via_agent";
+    let dispatchStatus: string;
+    let isError = true;
     let agentOutput: string | undefined;
     const selector = strArg(args, "selector");
-    if (session.url && selector && store.dispatchMcpToolCall && device?.status === "online") {
-      if (name === "myshell.desktop_click") {
+
+    if (!store.dispatchMcpToolCall || device?.status !== "online") {
+      dispatchStatus = "agent-tunnel-offline";
+    } else if (!session.url) {
+      dispatchStatus = "no-session-url";
+    } else if (name === "myshell.desktop_click") {
+      if (!selector) {
+        dispatchStatus = "browser-selector-required";
+      } else {
         const res = await store.dispatchMcpToolCall(uid, {
           deviceId: session.deviceId,
           toolName: "browser.click",
@@ -1677,8 +1864,13 @@ export async function executeMcpSuiteTool(params: {
           source: "mcp",
         });
         dispatchStatus = res.allowed ? "executed_via_agent" : res.reason;
+        isError = !res.allowed;
         agentOutput = res.output;
-      } else if (name === "myshell.desktop_type") {
+      }
+    } else if (name === "myshell.desktop_type") {
+      if (!selector) {
+        dispatchStatus = "browser-selector-required";
+      } else {
         const res = await store.dispatchMcpToolCall(uid, {
           deviceId: session.deviceId,
           toolName: "browser.type",
@@ -1692,20 +1884,26 @@ export async function executeMcpSuiteTool(params: {
           source: "mcp",
         });
         dispatchStatus = res.allowed ? "executed_via_agent" : res.reason;
+        isError = !res.allowed;
         agentOutput = res.output;
       }
+    } else {
+      dispatchStatus = "unsupported-desktop-input-action";
     }
 
     await db
       .update(desktopSessions)
       .set({ lastAction: actionSummary, updatedAt: new Date().toISOString() })
       .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, session.id)));
-    return textResult({
-      sessionId: session.id,
-      action: actionSummary,
-      status: dispatchStatus,
-      ...(agentOutput ? { output: agentOutput } : {}),
-    });
+    return textResult(
+      {
+        sessionId: session.id,
+        action: actionSummary,
+        status: dispatchStatus,
+        ...(agentOutput ? { output: agentOutput } : {}),
+      },
+      isError,
+    );
   }
 
   return textResult(`Tool handler not found for ${name}`, true);

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { db, users } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { createMcpHttpHandler } from "./mcp-http.handler.js";
@@ -569,9 +572,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
   it("exposes scoped backup and tunnel MCP tools, drafts paused backup jobs, and blocks unsafe tunnel ports", async () => {
     const endpoint = await start([
       "backups:read",
-      "backups:write",
       "backups:control",
-      "tunnels:read",
       "tunnels:control",
     ]);
 
@@ -637,5 +638,257 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(draftPayload.backupJob?.status).toBe("awaiting_confirmation");
     expect(draftPayload.backupJob?.engine).toBe("sqlite");
     expect(draftPayload.backupJob?.connectionId).toBe("workspace-sqlite-ro");
+  });
+
+  it("validates every tool schema and handler, trusts APP_URL origin, and surfaces tool errors honestly", async () => {
+    const { MCP_SUITE_SCOPES } = await import("@myshell/security");
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-mcp-test-"));
+    const outsideFile = path.join(os.tmpdir(), `myshell-outside-${Date.now()}.txt`);
+    fs.writeFileSync(outsideFile, "secret_outside_marker", "utf8");
+    const insideDir = path.join(tmpRoot, "docs");
+    fs.mkdirSync(insideDir, { recursive: true });
+    const insideFile = path.join(insideDir, "notes.txt");
+    fs.writeFileSync(insideFile, "hello needle_content world", "utf8");
+    try {
+      fs.symlinkSync(outsideFile, path.join(insideDir, "escape.txt"));
+    } catch {
+      // Skip symlink creation if OS restricts it.
+    }
+
+    const fsDevice: TestDevice = {
+      ...device,
+      trustLevel: 4,
+      policy: { allowedPaths: [tmpRoot] },
+    } as unknown as TestDevice;
+
+    const prevAppUrl = process.env["APP_URL"];
+    process.env["APP_URL"] = "https://hosted-preview.example.run.app";
+
+    const store = {
+      verifyMcpToken: async (token: string) =>
+        token === "valid-token"
+          ? { token: { name: "Audit Tester", scopes: [...MCP_SUITE_SCOPES] }, userUid: "user-a" }
+          : undefined,
+      listDevices: async () => [fsDevice],
+      getDevice: async (_u: string, id: string) => (id === fsDevice.id ? fsDevice : undefined),
+      getWorkspaceTrustLevel: async () => 4,
+      createJob: async () => ({ error: "unsupported-agent-tool" }),
+      dispatchMcpToolCall: async (_u: string, input: { toolName: string }) => {
+        if (input.toolName === "metrics.snapshot") {
+          return {
+            allowed: true,
+            reason: "permitted",
+            output: JSON.stringify({ cpuPercent: 12.5, memoryPercent: 40 }),
+            redactedCount: 0,
+            lifecycleState: "completed",
+          };
+        }
+        return {
+          allowed: false,
+          reason: "unsupported-agent-tool",
+          redactedCount: 0,
+          lifecycleState: "rejected",
+        };
+      },
+      listJobs: async () => [
+        {
+          id: "job-alias-1",
+          deviceId: fsDevice.id,
+          deviceName: fsDevice.name,
+          toolName: "processes.snapshot",
+          risk: "read",
+          status: "completed",
+          actor: "tester",
+          summary: "ok",
+          createdAt: "2026-12-23T00:00:00.000Z",
+          updatedAt: "2026-12-23T00:00:00.000Z",
+        },
+      ],
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return res.json() as Promise<{
+        result?: { isError?: boolean; content?: Array<{ text: string }> };
+      }>;
+    };
+
+    try {
+      // 1. APP_URL origin is accepted when matching forwarded host/proto
+      const originRes = await fetch(endpoint, {
+        method: "POST",
+        headers: headers({
+          Origin: "https://hosted-preview.example.run.app",
+          "X-Forwarded-Host": "hosted-preview.example.run.app",
+          "X-Forwarded-Proto": "https",
+        }),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 300,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "test-client", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(originRes.status).toBe(200);
+
+      // 2. Every exposed tool has a valid JSON Schema and no handler-missing error
+      const listRes = await fetch(endpoint, {
+        method: "POST",
+        headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 301, method: "tools/list" }),
+      });
+      const listJson = (await listRes.json()) as {
+        result?: {
+          tools?: Array<{
+            name: string;
+            inputSchema: {
+              type?: string;
+              properties?: Record<string, unknown>;
+              required?: string[];
+              additionalProperties?: boolean;
+            };
+          }>;
+        };
+      };
+      const tools = listJson.result?.tools ?? [];
+      expect(tools.length).toBeGreaterThanOrEqual(71);
+      for (const tool of tools) {
+        expect(tool.inputSchema.type).toBe("object");
+        expect(tool.inputSchema.additionalProperties).toBe(false);
+        const props = tool.inputSchema.properties ?? {};
+        for (const req of tool.inputSchema.required ?? []) {
+          expect(Object.prototype.hasOwnProperty.call(props, req)).toBe(true);
+        }
+        const probe = await callTool(400, tool.name, {});
+        const text = probe.result?.content?.[0]?.text ?? "";
+        expect(text).not.toContain("Unknown tool.");
+        expect(text).not.toContain("Tool handler not found");
+      }
+
+      // 3. Live metrics snapshot & get_job jobId alias
+      const metricsRes = await callTool(302, "myshell.get_device_metrics", { deviceId: fsDevice.id });
+      const metricsPayload = JSON.parse(metricsRes.result?.content?.[0]?.text ?? "{}") as {
+        source?: string;
+        metrics?: { cpuPercent?: number };
+      };
+      expect(metricsPayload.source).toBe("live");
+      expect(metricsPayload.metrics?.cpuPercent).toBe(12.5);
+
+      const jobAliasRes = await callTool(303, "myshell.get_job", { jobId: "job-alias-1" });
+      expect(jobAliasRes.result?.isError).toBeFalsy();
+      expect(jobAliasRes.result?.content?.[0]?.text).toContain("job-alias-1");
+
+      // 4. job_start & device_exec_many propagate errors with isError: true
+      const jobStartRes = await callTool(304, "myshell.job_start", { deviceId: fsDevice.id, command: "echo hi" });
+      expect(jobStartRes.result?.isError).toBe(true);
+      expect(jobStartRes.result?.content?.[0]?.text).toContain("unsupported-agent-tool");
+
+      const execManyRes = await callTool(305, "myshell.device_exec_many", {
+        deviceIds: ["missing-dev"],
+        command: "uptime",
+      });
+      expect(execManyRes.result?.isError).toBe(true);
+
+      // 5. session_exec surfaces agent refusal instead of silently faking success
+      const sesOpen = await callTool(306, "myshell.session_open", { deviceId: fsDevice.id, label: "Test" });
+      const sesId = (JSON.parse(sesOpen.result?.content?.[0]?.text ?? "{}") as { session?: { id: string } }).session?.id;
+      expect(sesId).toBeTruthy();
+      const sesExec = await callTool(307, "myshell.session_exec", { sessionId: sesId!, command: "ls" });
+      expect(sesExec.result?.isError).toBe(true);
+      expect(sesExec.result?.content?.[0]?.text).toContain("unsupported-agent-tool");
+
+      // 6. file_search matches content and ignores symlink escapes
+      const searchRes = await callTool(308, "myshell.file_search", {
+        deviceId: fsDevice.id,
+        path: tmpRoot,
+        query: "needle_content",
+      });
+      const searchPayload = JSON.parse(searchRes.result?.content?.[0]?.text ?? "{}") as {
+        matches?: string[];
+        matchDetails?: Array<{ matchType: string; line?: number }>;
+      };
+      expect(searchPayload.matches?.length).toBe(1);
+      expect(searchPayload.matchDetails?.[0]?.matchType).toBe("content");
+      expect(searchPayload.matchDetails?.[0]?.line).toBe(1);
+
+      const escapeRes = await callTool(309, "myshell.file_search", {
+        deviceId: fsDevice.id,
+        path: tmpRoot,
+        query: "secret_outside_marker",
+      });
+      const escapePayload = JSON.parse(escapeRes.result?.content?.[0]?.text ?? "{}") as { matches?: string[] };
+      expect(escapePayload.matches?.length).toBe(0);
+
+      // 7. web_link_update supports deviceId updates & clearing
+      const lnkCreate = await callTool(310, "myshell.web_link_create", {
+        name: "Docs",
+        url: "https://internal.example/docs",
+      });
+      const lnkId = (JSON.parse(lnkCreate.result?.content?.[0]?.text ?? "{}") as { link?: { id: string } }).link?.id;
+      const lnkUpdate = await callTool(311, "myshell.web_link_update", { id: lnkId!, deviceId: fsDevice.id });
+      expect((JSON.parse(lnkUpdate.result?.content?.[0]?.text ?? "{}") as { link?: { deviceId: string | null } }).link?.deviceId).toBe(fsDevice.id);
+      const lnkClear = await callTool(312, "myshell.web_link_update", { id: lnkId!, deviceId: null });
+      expect((JSON.parse(lnkClear.result?.content?.[0]?.text ?? "{}") as { link?: { deviceId: string | null } }).link?.deviceId).toBeNull();
+
+      // 8. desktop_click / desktop_move report honest errors instead of fake queued_via_agent
+      const { db: testDb, desktopSessions } = await import("@myshell/database");
+      const now = new Date().toISOString();
+      await testDb.insert(desktopSessions).values({
+        id: "dsk-test-audit",
+        userUid: "user-a",
+        deviceId: fsDevice.id,
+        deviceName: fsDevice.name,
+        label: "Audit Desktop",
+        url: "https://internal.example/ui",
+        status: "ready",
+        width: 1280,
+        height: 720,
+        lastScreenshotBase64: null,
+        lastScreenshotAt: null,
+        lastAction: "open",
+        createdByActor: "tester",
+        createdAt: now,
+        updatedAt: now,
+      });
+      const clickNoSel = await callTool(313, "myshell.desktop_click", {
+        sessionId: "dsk-test-audit",
+        x: 10,
+        y: 20,
+      });
+      expect(clickNoSel.result?.isError).toBe(true);
+      expect(clickNoSel.result?.content?.[0]?.text).toContain("browser-selector-required");
+
+      const moveRes = await callTool(314, "myshell.desktop_move", {
+        sessionId: "dsk-test-audit",
+        x: 50,
+        y: 60,
+      });
+      expect(moveRes.result?.isError).toBe(true);
+      expect(moveRes.result?.content?.[0]?.text).toContain("unsupported-desktop-input-action");
+
+      await testDb.delete(desktopSessions);
+    } finally {
+      if (prevAppUrl === undefined) delete process.env["APP_URL"];
+      else process.env["APP_URL"] = prevAppUrl;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(outsideFile, { force: true });
+    }
   });
 });

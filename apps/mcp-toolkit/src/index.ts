@@ -29,10 +29,10 @@ export const TOOLKIT_TOOL_NAMES = new Set<string>(
 export const TOOLKIT_REQUIRED_SCOPES: Record<string, string[]> = Object.fromEntries(
   TOOLKIT_TOOL_DEFINITIONS.map((tool) => {
     if (tool.name.startsWith("backup_")) {
-      return [tool.name, ["backups:write", "backups:read"]];
+      return [tool.name, ["backups:control", "backups:read"]];
     }
     if (tool.name.startsWith("tunnel_")) {
-      return [tool.name, ["tunnels:write", "tunnels:read"]];
+      return [tool.name, ["tunnels:control"]];
     }
     return [tool.name, ["toolkit:read", "devices:read", "services:read", "security:read"]];
   }),

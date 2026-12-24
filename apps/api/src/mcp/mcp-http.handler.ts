@@ -108,8 +108,10 @@ const TOOL_CATALOG: ToolEntry[] = [
       description: "Get read-only details and output status for a single workspace job.",
       inputSchema: {
         type: "object",
-        properties: { id: { type: "string", minLength: 1, maxLength: 128 } },
-        required: ["id"],
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 128 },
+          jobId: { type: "string", minLength: 1, maxLength: 128 },
+        },
         additionalProperties: false,
       },
     },
@@ -261,112 +263,414 @@ const TOOL_CATALOG: ToolEntry[] = [
 const CORE_TOOL_NAMES = new Set(TOOL_CATALOG.map((entry) => entry.definition.name));
 
 function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unknown> {
-  if (spec.myshellName === "myshell.generate_password") {
-    return {
-      type: "object",
-      properties: {
-        length: { type: "number", minimum: 12, maximum: 128 },
-        includeSymbols: { type: "boolean" },
-      },
-      additionalProperties: false,
-    };
+  const name = spec.myshellName;
+  const obj = (
+    properties: Record<string, unknown>,
+    required?: string[],
+  ): Record<string, unknown> => ({
+    type: "object",
+    properties,
+    ...(required && required.length > 0 ? { required } : {}),
+    additionalProperties: false,
+  });
+
+  if (name === "myshell.generate_password") {
+    return obj({
+      length: { type: "number", minimum: 12, maximum: 128 },
+      includeSymbols: { type: "boolean" },
+    });
   }
-  if (spec.myshellName === "myshell.data_query") {
-    return {
-      type: "object",
-      properties: {
+
+  // Commands
+  if (name === "myshell.device_exec" || name === "myshell.terminal_run") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        command: { type: "string", minLength: 1, maxLength: 4096 },
+      },
+      ["deviceId", "command"],
+    );
+  }
+  if (name === "myshell.device_exec_many" || name === "myshell.terminal_run_many") {
+    return obj(
+      {
+        deviceIds: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 128 },
+          minItems: 1,
+          maxItems: 10,
+        },
+        command: { type: "string", minLength: 1, maxLength: 4096 },
+      },
+      ["deviceIds", "command"],
+    );
+  }
+
+  // Background jobs
+  if (name === "myshell.job_start") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        command: { type: "string", minLength: 1, maxLength: 4096 },
+        summary: { type: "string", maxLength: 280 },
+      },
+      ["deviceId", "command"],
+    );
+  }
+  if (name === "myshell.job_stop") {
+    return obj({
+      jobId: { type: "string", minLength: 1, maxLength: 128 },
+      id: { type: "string", minLength: 1, maxLength: 128 },
+    });
+  }
+
+  // Monitoring & account mirrors
+  if (name === "myshell.metrics_history" || name === "myshell.account_server_metrics") {
+    return obj({
+      deviceId: { type: "string", maxLength: 128 },
+      limit: { type: "number", minimum: 1, maximum: 200 },
+    });
+  }
+  if (name === "myshell.alerts_list" || name === "myshell.account_alerts_list") {
+    return obj({
+      status: { type: "string", maxLength: 64 },
+    });
+  }
+  if (
+    name === "myshell.checks_list" ||
+    name === "myshell.account_checks_list" ||
+    name === "myshell.account_cron_list" ||
+    name === "myshell.account_hosts_list" ||
+    name === "myshell.terminal_hosts" ||
+    name === "myshell.costs_summary" ||
+    name === "myshell.account_costs_summary" ||
+    name === "myshell.updates_list" ||
+    name === "myshell.account_updates_list" ||
+    name === "myshell.data_list" ||
+    name === "myshell.session_list" ||
+    name === "myshell.terminal_sessions" ||
+    name === "myshell.tunnel_list" ||
+    name === "myshell.web_link_list" ||
+    name === "myshell.backup_list" ||
+    name === "myshell.account_backup_list" ||
+    name === "myshell.desktop_list"
+  ) {
+    return obj({});
+  }
+
+  // Logs & history
+  if (name === "myshell.logs_search") {
+    return obj({
+      query: { type: "string", maxLength: 256 },
+      deviceIds: {
+        type: "array",
+        items: { type: "string", minLength: 1, maxLength: 128 },
+        maxItems: 10,
+      },
+      limit: { type: "number", minimum: 1, maximum: 200 },
+    });
+  }
+  if (name === "myshell.mcp_history") {
+    return obj({
+      limit: { type: "number", minimum: 1, maximum: 200 },
+    });
+  }
+
+  // Confined files
+  if (name === "myshell.file_search") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        path: { type: "string", minLength: 1, maxLength: 512 },
+        query: { type: "string", minLength: 1, maxLength: 256 },
+      },
+      ["deviceId", "path", "query"],
+    );
+  }
+  if (
+    name === "myshell.files_list" ||
+    name === "myshell.files_get" ||
+    name === "myshell.files_read" ||
+    name === "myshell.files_mkdir" ||
+    name === "myshell.files_delete"
+  ) {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        path: { type: "string", minLength: 1, maxLength: 512 },
+      },
+      ["deviceId", "path"],
+    );
+  }
+  if (name === "myshell.files_write" || name === "myshell.files_put") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        path: { type: "string", minLength: 1, maxLength: 512 },
+        content: { type: "string" },
+      },
+      ["deviceId", "path", "content"],
+    );
+  }
+  if (name === "myshell.files_edit") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        path: { type: "string", minLength: 1, maxLength: 512 },
+        oldText: { type: "string", minLength: 1 },
+        newText: { type: "string" },
+      },
+      ["deviceId", "path", "oldText", "newText"],
+    );
+  }
+  if (name === "myshell.files_rename") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        path: { type: "string", minLength: 1, maxLength: 512 },
+        destination: { type: "string", minLength: 1, maxLength: 512 },
+      },
+      ["deviceId", "path", "destination"],
+    );
+  }
+
+  // Read-only databases
+  if (name === "myshell.data_query") {
+    return obj(
+      {
         connectionId: { type: "string", maxLength: 128 },
         sql: { type: "string", minLength: 1, maxLength: 4096 },
         explain: { type: "boolean" },
       },
-      required: ["sql"],
-      additionalProperties: false,
-    };
+      ["sql"],
+    );
   }
-  if (spec.myshellName === "myshell.data_schema") {
-    return {
-      type: "object",
-      properties: {
+  if (name === "myshell.data_schema") {
+    return obj(
+      {
         connectionId: { type: "string", maxLength: 128 },
         schema: { type: "string", maxLength: 128 },
         table: { type: "string", minLength: 1, maxLength: 128 },
       },
-      required: ["table"],
-      additionalProperties: false,
-    };
+      ["table"],
+    );
   }
-  if (spec.myshellName === "myshell.data_tables") {
-    return {
-      type: "object",
-      properties: {
+  if (name === "myshell.data_tables") {
+    return obj({
+      connectionId: { type: "string", maxLength: 128 },
+      schema: { type: "string", maxLength: 128 },
+    });
+  }
+
+  // Sessions & console tabs
+  if (
+    name === "myshell.session_open" ||
+    name === "myshell.session_start" ||
+    name === "myshell.terminal_open"
+  ) {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        program: { type: "string", maxLength: 48 },
+        label: { type: "string", maxLength: 100 },
+      },
+      ["deviceId"],
+    );
+  }
+  if (name === "myshell.session_exec" || name === "myshell.session_send") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        command: { type: "string", maxLength: 4096 },
+        input: { type: "string", maxLength: 4096 },
+      },
+      ["sessionId"],
+    );
+  }
+  if (
+    name === "myshell.session_read" ||
+    name === "myshell.session_close" ||
+    name === "myshell.session_stop"
+  ) {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      ["sessionId"],
+    );
+  }
+
+  // Tunnels
+  if (name === "myshell.tunnel_open") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        remotePort: { type: "number", minimum: 1, maximum: 65535 },
+        localPort: { type: "number", minimum: 0, maximum: 65535 },
+        remoteHost: { type: "string", maxLength: 128 },
+        ttlMinutes: { type: "number", minimum: 1, maximum: 240 },
+        protocol: { type: "string", maxLength: 32 },
+      },
+      ["deviceId", "remotePort"],
+    );
+  }
+  if (name === "myshell.tunnel_close") {
+    return obj({
+      tunnelId: { type: "string", minLength: 1, maxLength: 128 },
+      id: { type: "string", minLength: 1, maxLength: 128 },
+    });
+  }
+
+  // Internal web links
+  if (name === "myshell.web_link_create") {
+    return obj(
+      {
+        name: { type: "string", minLength: 1, maxLength: 120 },
+        url: { type: "string", minLength: 1, maxLength: 2048 },
+        deviceId: { type: "string", maxLength: 128 },
+        category: { type: "string", maxLength: 48 },
+        notes: { type: "string", maxLength: 400 },
+      },
+      ["name", "url"],
+    );
+  }
+  if (name === "myshell.web_link_update") {
+    return obj(
+      {
+        id: { type: "string", minLength: 1, maxLength: 128 },
+        deviceId: { type: ["string", "null"], maxLength: 128 },
+        name: { type: "string", maxLength: 120 },
+        url: { type: "string", maxLength: 2048 },
+        category: { type: "string", maxLength: 48 },
+        notes: { type: "string", maxLength: 400 },
+      },
+      ["id"],
+    );
+  }
+  if (name === "myshell.web_link_delete") {
+    return obj(
+      {
+        id: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      ["id"],
+    );
+  }
+
+  // Backups
+  if (name === "myshell.backup_job_create") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        name: { type: "string", minLength: 1, maxLength: 120 },
+        engine: { type: "string", enum: ["filesystem", "sqlite", "postgres", "mysql"] },
         connectionId: { type: "string", maxLength: 128 },
-        schema: { type: "string", maxLength: 128 },
+        targetPath: { type: "string", maxLength: 300 },
+        scheduleExpression: { type: "string", maxLength: 64 },
+        encryptionRef: { type: "string", maxLength: 160 },
+        retentionCount: { type: "number", minimum: 1, maximum: 90 },
       },
-      additionalProperties: false,
-    };
+      ["deviceId", "name"],
+    );
   }
-  if (spec.category === "web_links") {
-    return {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        deviceId: { type: "string" },
-        name: { type: "string" },
-        url: { type: "string" },
-        category: { type: "string" },
-        notes: { type: "string" },
+  if (name === "myshell.backup_create") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        engine: { type: "string", enum: ["filesystem", "sqlite", "postgres", "mysql"] },
+        connectionId: { type: "string", maxLength: 128 },
+        targetPath: { type: "string", maxLength: 300 },
+        jobId: { type: "string", maxLength: 128 },
+        encryptionRef: { type: "string", maxLength: 160 },
+        retentionCount: { type: "number", minimum: 1, maximum: 90 },
       },
-      additionalProperties: false,
-    };
+      ["deviceId"],
+    );
   }
-  return {
-    type: "object",
-    properties: {
-      id: { type: "string" },
-      deviceId: { type: "string" },
-      deviceIds: { type: "array", items: { type: "string" } },
-      jobId: { type: "string" },
-      archiveId: { type: "string" },
-      sessionId: { type: "string" },
-      tunnelId: { type: "string" },
-      connectionId: { type: "string" },
-      engine: { type: "string", enum: ["filesystem", "sqlite", "postgres", "mysql"] },
-      command: { type: "string" },
-      input: { type: "string" },
-      path: { type: "string" },
-      destination: { type: "string" },
-      targetPath: { type: "string" },
-      content: { type: "string" },
-      oldText: { type: "string" },
-      newText: { type: "string" },
-      query: { type: "string" },
-      name: { type: "string" },
-      label: { type: "string" },
-      url: { type: "string" },
-      selector: { type: "string" },
-      program: { type: "string" },
-      summary: { type: "string" },
-      status: { type: "string" },
-      scheduleExpression: { type: "string" },
-      encryptionRef: { type: "string" },
-      retentionCount: { type: "number" },
-      localPort: { type: "number" },
-      remoteHost: { type: "string" },
-      remotePort: { type: "number" },
-      ttlMinutes: { type: "number" },
-      protocol: { type: "string" },
-      probe: { type: "boolean" },
-      limit: { type: "number" },
-      width: { type: "number" },
-      height: { type: "number" },
-      x: { type: "number" },
-      y: { type: "number" },
-      deltaY: { type: "number" },
-      text: { type: "string" },
-      key: { type: "string" },
-    },
-    additionalProperties: false,
-  };
+
+  // Remote desktop
+  if (name === "myshell.desktop_open") {
+    return obj(
+      {
+        deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        url: { type: "string", maxLength: 2048 },
+        label: { type: "string", maxLength: 100 },
+        width: { type: "number", minimum: 320, maximum: 3840 },
+        height: { type: "number", minimum: 240, maximum: 2160 },
+      },
+      ["deviceId"],
+    );
+  }
+  if (name === "myshell.desktop_screenshot") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        url: { type: "string", maxLength: 2048 },
+      },
+      ["sessionId"],
+    );
+  }
+  if (name === "myshell.desktop_wait") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        timeoutMs: { type: "number", minimum: 100, maximum: 5000 },
+      },
+      ["sessionId"],
+    );
+  }
+  if (name === "myshell.desktop_click") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        x: { type: "number", minimum: 0, maximum: 7680 },
+        y: { type: "number", minimum: 0, maximum: 4320 },
+        selector: { type: "string", maxLength: 512 },
+      },
+      ["sessionId"],
+    );
+  }
+  if (name === "myshell.desktop_move") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        x: { type: "number", minimum: 0, maximum: 7680 },
+        y: { type: "number", minimum: 0, maximum: 4320 },
+      },
+      ["sessionId", "x", "y"],
+    );
+  }
+  if (name === "myshell.desktop_type") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        text: { type: "string", maxLength: 1000 },
+        selector: { type: "string", maxLength: 512 },
+      },
+      ["sessionId", "text"],
+    );
+  }
+  if (name === "myshell.desktop_key") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        key: { type: "string", minLength: 1, maxLength: 64 },
+      },
+      ["sessionId", "key"],
+    );
+  }
+  if (name === "myshell.desktop_scroll") {
+    return obj(
+      {
+        sessionId: { type: "string", minLength: 1, maxLength: 128 },
+        deltaY: { type: "number", minimum: -4000, maximum: 4000 },
+        x: { type: "number", minimum: 0, maximum: 7680 },
+        y: { type: "number", minimum: 0, maximum: 4320 },
+      },
+      ["sessionId", "deltaY"],
+    );
+  }
+
+  return obj({});
 }
 
 for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
@@ -398,13 +702,29 @@ const TRUSTED_PUBLIC_ORIGINS = new Set([
   "https://shell.dev.momken.com",
 ]);
 
+function getTrustedOrigins(): Set<string> {
+  const origins = new Set(TRUSTED_PUBLIC_ORIGINS);
+  const envUrl = process.env["APP_URL"]?.trim();
+  if (envUrl) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed APP_URL values.
+    }
+  }
+  return origins;
+}
+
 function hasValidOrigin(req: Request): boolean {
   const origin = req.get("origin");
   if (!origin) return req.get("sec-fetch-site") !== "cross-site";
   try {
     const parsed = new URL(origin);
     if (parsed.origin !== requestOrigin(req)) return false;
-    if (TRUSTED_PUBLIC_ORIGINS.has(parsed.origin)) return true;
+    if (getTrustedOrigins().has(parsed.origin)) return true;
     const isLoopback = ["localhost", "127.0.0.1", "::1"].includes(parsed.hostname);
     return process.env["NODE_ENV"] !== "production" && isLoopback;
   } catch {
@@ -531,13 +851,35 @@ async function executeTool(
     if (!deviceId || deviceId.length > 128) return textResult("Invalid deviceId.", true);
     const device = await store.getDevice(uid, deviceId);
     if (!device) return textResult("Device not found.", true);
+    let metrics: unknown = device.metrics ?? null;
+    let source: "live" | "cached" = "cached";
+    if (store.dispatchMcpToolCall && device.status === "online") {
+      try {
+        const liveRes = await store.dispatchMcpToolCall(uid, {
+          deviceId: device.id,
+          toolName: "metrics.snapshot",
+          toolGroup: "monitoring",
+          risk: "read",
+          actor: tokenName || "mcp-client",
+          approvalGranted: true,
+          source: "mcp",
+        });
+        if (liveRes.allowed && liveRes.output) {
+          metrics = JSON.parse(liveRes.output) as unknown;
+          source = "live";
+        }
+      } catch {
+        // Fall back to last cached device metrics.
+      }
+    }
     return textResult({
       deviceId: device.id,
       name: device.name,
       status: device.status,
       liveTunnelConnected: Boolean(device.liveTunnelConnected),
       lastHeartbeatAt: device.lastHeartbeatAt,
-      metrics: device.metrics ?? null,
+      source,
+      metrics,
     });
   }
 
@@ -582,7 +924,12 @@ async function executeTool(
 
   if (name === "myshell.get_job") {
     if (!store.listJobs) return textResult("Jobs store unavailable.", true);
-    const id = typeof args.id === "string" ? args.id.trim() : "";
+    const id =
+      typeof args.id === "string" && args.id.trim()
+        ? args.id.trim()
+        : typeof args.jobId === "string"
+          ? args.jobId.trim()
+          : "";
     if (!id) return textResult("Invalid job id.", true);
     const jobs = await store.listJobs(uid);
     const job = jobs.find((j) => j.id === id);
