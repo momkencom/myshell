@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import fs, { constants as fsConstants } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
