@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { AgentSkillDetail, AgentSkillSummary } from "@myshell/contracts";
-import { redactSensitiveOutput } from "@myshell/security";
+import { redactSensitiveOutput, replaceDirectoryAtomically } from "@myshell/security";
 
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_FILES_PER_SKILL = 32;
@@ -567,25 +567,6 @@ export async function installAgentSkill(input: {
     return { allowed: false, reason: "skill-file-too-large", redactedCount: 0, truncated: true };
   }
 
-  fs.mkdirSync(skillDir, { recursive: true });
-  const realSkillDir = fs.realpathSync(skillDir);
-  if (!isStrictlyInside(realSkillDir, realRoot)) {
-    return { allowed: false, reason: "path-outside-skills-root", redactedCount: 0, truncated: false };
-  }
-
-  for (const [rel, body] of filesToWrite.entries()) {
-    const dest = path.resolve(realSkillDir, rel);
-    if (!isStrictlyInside(dest, realSkillDir)) {
-      return { allowed: false, reason: "path-outside-skills-root", redactedCount: 0, truncated: false };
-    }
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    const realParent = fs.realpathSync(path.dirname(dest));
-    if (realParent !== realSkillDir && !isStrictlyInside(realParent, realSkillDir)) {
-      return { allowed: false, reason: "path-outside-skills-root", redactedCount: 0, truncated: false };
-    }
-    writeFileAtomic(dest, body);
-  }
-
   const parsed = parseSkillFrontmatter(skillMdBody);
   const meta: StoredSkillMetadata = {
     name,
@@ -596,7 +577,13 @@ export async function installAgentSkill(input: {
     ...(normalizedSourceUrl ? { sourceUrl: normalizedSourceUrl } : {}),
     installedAt: new Date().toISOString(),
   };
-  writeFileAtomic(path.join(realSkillDir, SKILL_METADATA_FILE), `${JSON.stringify(meta, null, 2)}\n`);
+  replaceDirectoryAtomically(
+    skillDir,
+    filesToWrite,
+    SKILL_METADATA_FILE,
+    `${JSON.stringify(meta, null, 2)}\n`,
+  );
+  const realSkillDir = fs.realpathSync(skillDir);
 
   const files = collectSkillFiles(realSkillDir, realRoot);
   return {
