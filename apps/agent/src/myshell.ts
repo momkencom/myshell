@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import fs from "node:fs/promises";
+import fs, { constants as fsConstants } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,6 +16,7 @@ import {
 } from "./skills.js";
 
 export const MYSHELL_CLI_VERSION = "0.1.0";
+const AGENT_VERSION = "0.5.1";
 
 type OutputMode = "text" | "json";
 type ParsedCommand = { group: string; action: string; args: string[]; flags: Map<string, string | boolean> };
@@ -102,18 +103,41 @@ async function readAgentConfig(configDir: string): Promise<{ enrolled: boolean; 
   }
 }
 
+async function inspectSkillsDirectory(skillsDir: string): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const stat = await fs.stat(skillsDir);
+    if (!stat.isDirectory()) return { ok: false, detail: "path exists but is not a directory" };
+    await fs.access(skillsDir, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+    return { ok: true, detail: "directory exists and is readable/writable" };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") return { ok: false, detail: "directory is not accessible" };
+  }
+
+  let parent = path.dirname(skillsDir);
+  while (parent !== path.dirname(parent)) {
+    try {
+      await fs.access(parent, fsConstants.W_OK | fsConstants.X_OK);
+      return { ok: true, detail: `directory can be created under ${parent}` };
+    } catch {
+      parent = path.dirname(parent);
+    }
+  }
+  return { ok: false, detail: "no writable parent directory found" };
+}
+
 async function run(): Promise<void> {
   const parsed = parseCliArgs(process.argv.slice(2));
   const mode: OutputMode = wantsJson(parsed) ? "json" : "text";
   const configDir = path.resolve(flag(parsed, "config-dir") ?? process.env.MYSHELL_CONFIG_DIR ?? path.join(os.homedir(), ".myshell"));
-  const skillsDir = path.resolve(flag(parsed, "skills-dir") ?? resolveSkillsRoot());
+  const skillsDir = path.resolve(flag(parsed, "skills-dir") ?? process.env.MYSHELL_SKILLS_DIR ?? resolveSkillsRoot());
 
   if (parsed.group === "help" || parsed.flags.has("help") || parsed.group === "--help") {
     help();
     return;
   }
   if (parsed.group === "version") {
-    print({ name: "myshell", version: MYSHELL_CLI_VERSION, agentVersion: "0.5.1" }, mode);
+    print({ name: "myshell", version: MYSHELL_CLI_VERSION, agentVersion: AGENT_VERSION }, mode);
     return;
   }
 
@@ -129,12 +153,16 @@ async function run(): Promise<void> {
   }
 
   if (parsed.group === "doctor") {
-    const [service, config] = await Promise.all([getAgentServiceStatus(), readAgentConfig(configDir)]);
+    const [service, config, skillsCheck] = await Promise.all([
+      getAgentServiceStatus(),
+      readAgentConfig(configDir),
+      inspectSkillsDirectory(skillsDir),
+    ]);
     const checks = [
       { name: "node", ok: Number(process.versions.node.split(".")[0]) >= 22, detail: process.version },
       { name: "agent-config", ok: config.enrolled, detail: config.enrolled ? "enrolled; credential redacted" : "not enrolled" },
       { name: "agent-service", ok: service.status === "running", detail: service.message },
-      { name: "skills-directory", ok: true, detail: skillsDir },
+      { name: "skills-directory", ...skillsCheck },
     ];
     const result = { ok: checks.every((item) => item.ok), checks };
     print(result, mode);
@@ -160,7 +188,7 @@ async function run(): Promise<void> {
       result = await loadAgentSkill({ name, ...(flag(parsed, "file") ? { file: flag(parsed, "file") } : {}), overrideDir: skillsDir });
     } else if (parsed.action === "install") {
       if (!name || !flag(parsed, "source")) throw new Error("usage: myshell skills install <name> --source <https-url>");
-      const sourceUrl = flag(parsed, "source");
+      const sourceUrl = flag(parsed, "source")!;
       const description = flag(parsed, "description");
       result = await installAgentSkill({ name, sourceUrl, ...(description ? { description } : {}), overrideDir: skillsDir });
     } else if (parsed.action === "uninstall") {
@@ -179,7 +207,7 @@ async function run(): Promise<void> {
   if (parsed.group === "completion") {
     const shell = parsed.action;
     const scripts: Record<string, string> = {
-      bash: `_myshell_complete() { COMPREPLY=( $(compgen -W "version status doctor agent skills completion" -- "${'$'}{COMP_WORDS[COMP_CWORD]}") ); }\ncomplete -F _myshell_complete myshell\n`,
+      bash: `_myshell_complete() { COMPREPLY=( $(compgen -W "version status doctor agent skills completion" -- "${"$"}{COMP_WORDS[COMP_CWORD]}") ); }\ncomplete -F _myshell_complete myshell\n`,
       zsh: `#compdef myshell\n_arguments '1:command:(version status doctor agent skills completion)'\n`,
       fish: `complete -c myshell -f -a "version status doctor agent skills completion"\n`,
     };
@@ -193,12 +221,12 @@ async function run(): Promise<void> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   run().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : "unknown-error";
-  if (wantsJson(parseCliArgs(process.argv.slice(2)))) {
-    process.stderr.write(`${JSON.stringify({ error: message })}\n`);
-  } else {
-    process.stderr.write(`myshell: ${message}\n`);
-  }
-  process.exitCode = 1;
+    const message = error instanceof Error ? error.message : "unknown-error";
+    if (wantsJson(parseCliArgs(process.argv.slice(2)))) {
+      process.stderr.write(`${JSON.stringify({ error: message })}\n`);
+    } else {
+      process.stderr.write(`myshell: ${message}\n`);
+    }
+    process.exitCode = 1;
   });
 }
