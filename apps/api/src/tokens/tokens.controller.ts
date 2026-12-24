@@ -21,6 +21,7 @@ const DEFAULT_READ_ONLY_SCOPES = [
   "vault:metadata",
   "monitoring:read",
   "history:read",
+  "toolkit:read",
 ];
 
 export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
@@ -60,6 +61,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
       "jobs:control",
       "monitoring:read",
       "history:read",
+      "toolkit:read",
       "approvals:request",
     ]),
     defaultExpiryDays: 30,

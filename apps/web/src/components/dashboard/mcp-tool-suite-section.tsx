@@ -255,6 +255,7 @@ const READ_ONLY_PRESET = [
   "costs:read",
   "links:read",
   "backups:read",
+  "toolkit:read",
 ];
 
 const STANDARD_PRESET = [
@@ -1169,7 +1170,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
               <span>·</span>
               <span><span className="font-mono tabular-nums">{catalog?.summary.byEffect.change ?? 32}</span> {ar ? "تغيير محمي" : "approval-gated"}</span>
               <span>·</span>
-              <span><span className="font-mono tabular-nums">{catalog?.scopes.length ?? 24}</span> {ar ? "صلاحيات" : "scopes"}</span>
+              <span><span className="font-mono tabular-nums">{catalog?.scopes.length ?? 25}</span> {ar ? "صلاحيات" : "scopes"}</span>
             </div>
           </div>
           <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void loadAll()}>
@@ -1356,7 +1357,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium">
-                    {ar ? "الصلاحيات الممنوحة" : "Granted scopes"} (<span className="font-mono tabular-nums">{selectedScopes.length}/{allCatalogScopes.length || 24}</span>)
+                    {ar ? "الصلاحيات الممنوحة" : "Granted scopes"} (<span className="font-mono tabular-nums">{selectedScopes.length}/{allCatalogScopes.length || 25}</span>)
                   </span>
                   <div className="flex flex-wrap gap-1">
                     {tokenPresets.length > 0 ? (
@@ -1406,7 +1407,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                           }}
                           className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
                         >
-                          {ar ? "الحزمة الكاملة (81)" : "Full 81-tool suite"}
+                          {ar ? "الحزمة الكاملة (95)" : "Full 95-tool suite"}
                         </button>
                       </>
                     )}

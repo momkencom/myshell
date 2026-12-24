@@ -22,6 +22,11 @@ export const TOOLKIT_TOOL_DEFINITIONS: readonly ToolkitToolDefinition[] = [
   ...OPERATIONS_TOOL_DEFINITIONS,
 ];
 
+export const STANDALONE_TOOLKIT_TOOL_DEFINITIONS: readonly ToolkitToolDefinition[] =
+  TOOLKIT_TOOL_DEFINITIONS.filter(
+    (tool) => !tool.name.startsWith("backup_") && !tool.name.startsWith("tunnel_"),
+  );
+
 export const TOOLKIT_TOOL_NAMES = new Set<string>(
   TOOLKIT_TOOL_DEFINITIONS.map((tool) => tool.name),
 );
@@ -34,7 +39,7 @@ export const TOOLKIT_REQUIRED_SCOPES: Record<string, string[]> = Object.fromEntr
     if (tool.name.startsWith("tunnel_")) {
       return [tool.name, ["tunnels:control"]];
     }
-    return [tool.name, ["toolkit:read", "devices:read", "services:read", "security:read"]];
+    return [tool.name, ["toolkit:read"]];
   }),
 );
 

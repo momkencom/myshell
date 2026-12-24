@@ -12,6 +12,7 @@
     "@myshell/agent": "*",
     "@myshell/contracts": "*",
     "@myshell/database": "*",
+    "@myshell/mcp-toolkit": "*",
     "@myshell/relay": "*",
     "@myshell/security": "*"
   },

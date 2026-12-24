@@ -1,6 +1,10 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import type { OperationRisk, ScheduleKind, SecretScope } from "@myshell/contracts";
 import {
+  executeToolkitTool,
+  STANDALONE_TOOLKIT_TOOL_DEFINITIONS,
+} from "@myshell/mcp-toolkit";
+import {
   MCP_SUITE_SCOPES,
   TERMALIN_MCP_PARITY_CATALOG,
   type TermalinParityToolSpec,
@@ -696,6 +700,20 @@ for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
   });
 }
 
+const TOOLKIT_TOOL_NAME_SET = new Set<string>();
+for (const tool of STANDALONE_TOOLKIT_TOOL_DEFINITIONS) {
+  if (TOOL_CATALOG.some((entry) => entry.definition.name === tool.name)) continue;
+  TOOLKIT_TOOL_NAME_SET.add(tool.name);
+  TOOL_CATALOG.push({
+    scope: "toolkit:read",
+    definition: {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    },
+  });
+}
+
 const TOOL_MAP = new Map<string, ToolEntry>(TOOL_CATALOG.map((entry) => [entry.definition.name, entry]));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1106,6 +1124,13 @@ async function executeTool(
       confirmUrl,
       message: "Schedule created paused in awaiting_confirmation state. Open confirmUrl to review and activate it.",
     });
+  }
+
+  if (TOOLKIT_TOOL_NAME_SET.has(name)) {
+    const toolkitResult = await executeToolkitTool(name, args);
+    if (toolkitResult) {
+      return textResult(toolkitResult.text, Boolean(toolkitResult.isError || !toolkitResult.ok));
+    }
   }
 
   const suiteResult = await executeMcpSuiteTool({

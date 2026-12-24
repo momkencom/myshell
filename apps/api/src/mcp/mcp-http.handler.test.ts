@@ -488,11 +488,18 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(81);
-    expect(names.size).toBe(81);
+    expect(tools.length).toBe(95);
+    expect(names.size).toBe(95);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
+    expect(names.has("util_hash_digest")).toBe(true);
+    expect(names.has("ops_cron_explain")).toBe(true);
+    expect(names.has("net_dns_lookup")).toBe(true);
+
+    const hashJson = await callTool(1001, "util_hash_digest", { text: "myshell", algorithm: "sha256" });
+    expect(hashJson.result?.isError).toBeUndefined();
+    expect(hashJson.result?.content?.[0]?.text).toContain("sha256");
 
     const tunnelOpen = tools.find((t) => t.name === "myshell.tunnel_open");
     expect(tunnelOpen?.inputSchema?.properties?.remotePort?.minimum).toBe(1024);
@@ -517,6 +524,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const opsPreset = MCP_TOKEN_PRESETS.find((p) => p.id === "ops-and-files");
     expect(opsPreset?.scopes).toContain("commands:exec");
     expect(opsPreset?.scopes).toContain("jobs:control");
+    expect(opsPreset?.scopes).toContain("toolkit:read");
     const fullPreset = MCP_TOKEN_PRESETS.find((p) => p.id === "full-suite");
     expect(fullPreset?.scopes.length).toBe(MCP_SUITE_SCOPES.length);
 

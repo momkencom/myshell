@@ -28,6 +28,7 @@ export const MCP_SUITE_SCOPES = [
   "monitoring:read",
   "costs:read",
   "history:read",
+  "toolkit:read",
 ] as const;
 
 export type McpSuiteScope = (typeof MCP_SUITE_SCOPES)[number];
