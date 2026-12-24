@@ -160,7 +160,9 @@ async function run(): Promise<void> {
       result = await loadAgentSkill({ name, ...(flag(parsed, "file") ? { file: flag(parsed, "file") } : {}), overrideDir: skillsDir });
     } else if (parsed.action === "install") {
       if (!name || !flag(parsed, "source")) throw new Error("usage: myshell skills install <name> --source <https-url>");
-      result = await installAgentSkill({ name, sourceUrl: flag(parsed, "source"), ...(flag(parsed, "description") ? { description: flag(parsed, "description") } : {}), overrideDir: skillsDir });
+      const sourceUrl = flag(parsed, "source");
+      const description = flag(parsed, "description");
+      result = await installAgentSkill({ name, sourceUrl, ...(description ? { description } : {}), overrideDir: skillsDir });
     } else if (parsed.action === "uninstall") {
       if (!name) throw new Error("usage: myshell skills uninstall <name> --yes");
       if (!parsed.flags.has("yes")) throw new Error("confirmation-required: pass --yes to uninstall a skill");
