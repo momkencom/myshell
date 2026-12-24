@@ -470,3 +470,24 @@ export function filterAllowedMcpScopes(rawScopes: unknown): McpSuiteScope[] {
   }
   return [...unique];
 }
+
+let readOnlyModeOverride: boolean | null = null;
+
+export function setMcpReadOnlyMode(enabled: boolean | null): void {
+  readOnlyModeOverride = enabled;
+}
+
+export function isMcpReadOnlyMode(argv: readonly string[] = process.argv): boolean {
+  if (readOnlyModeOverride !== null) {
+    return readOnlyModeOverride;
+  }
+  const envFlag = process.env["MYSHELL_READONLY"]?.trim().toLowerCase();
+  if (envFlag === "1" || envFlag === "true" || envFlag === "yes") {
+    return true;
+  }
+  if (envFlag === "0" || envFlag === "false" || envFlag === "no") {
+    return false;
+  }
+  return argv.includes("--readonly") || argv.includes("--read-only");
+}
+

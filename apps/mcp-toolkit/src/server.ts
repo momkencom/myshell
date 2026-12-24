@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "@myshell/security";
 import {
   executeToolkitTool,
   listToolkitTools,
@@ -11,6 +12,11 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PORT = Number(process.env["MCP_TOOLKIT_PORT"] ?? process.env["PORT"] ?? 3090);
 const REQUIRED_TOKEN = (process.env["MCP_TOOLKIT_TOKEN"] ?? "").trim();
 const HOST = process.env["MCP_TOOLKIT_HOST"] ?? (REQUIRED_TOKEN ? "0.0.0.0" : "127.0.0.1");
+
+if (process.argv.includes("--readonly") || process.argv.includes("--read-only")) {
+  process.env["MYSHELL_READONLY"] = "true";
+  setMcpReadOnlyMode(true);
+}
 
 function isAuthorized(authHeader: string | undefined): boolean {
   if (!REQUIRED_TOKEN) return true;
@@ -70,6 +76,7 @@ export function createToolkitServer(): http.Server {
         server: TOOLKIT_SERVER_NAME,
         version: TOOLKIT_SERVER_VERSION,
         toolsCount: listToolkitTools().length,
+        readOnlyMode: isMcpReadOnlyMode(),
         authRequired: Boolean(REQUIRED_TOKEN),
       });
       return;
@@ -196,7 +203,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const server = createToolkitServer();
   server.listen(PORT, HOST, () => {
     console.log(
-      `${TOOLKIT_SERVER_NAME} v${TOOLKIT_SERVER_VERSION} listening on http://${HOST}:${PORT}/mcp (${listToolkitTools().length} tools)`,
+      `${TOOLKIT_SERVER_NAME} v${TOOLKIT_SERVER_VERSION} listening on http://${HOST}:${PORT}/mcp (${listToolkitTools().length} tools${isMcpReadOnlyMode() ? ", readonly" : ""})`,
     );
   });
 }

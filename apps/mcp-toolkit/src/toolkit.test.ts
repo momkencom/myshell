@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setMcpReadOnlyMode } from "@myshell/security";
 import {
   executeToolkitTool,
   isToolkitTool,
@@ -7,9 +8,9 @@ import {
 } from "./index.js";
 
 describe("@myshell/mcp-toolkit", () => {
-  it("exposes 40 well-formed tool definitions with strict schemas and keeps standalone list to 14 local utilities", () => {
+  it("exposes 62 well-formed tool definitions with strict schemas and keeps standalone list to 14 local utilities", () => {
     const tools = listToolkitTools();
-    expect(tools).toHaveLength(40);
+    expect(tools).toHaveLength(62);
     expect(STANDALONE_TOOLKIT_TOOL_DEFINITIONS).toHaveLength(14);
     for (const tool of tools) {
       expect(isToolkitTool(tool.name)).toBe(true);
@@ -21,6 +22,49 @@ describe("@myshell/mcp-toolkit", () => {
     expect(standaloneNames.has("files_read")).toBe(false);
     expect(standaloneNames.has("backup_database_create")).toBe(false);
     expect(standaloneNames.has("skills_list")).toBe(false);
+    expect(standaloneNames.has("run_command")).toBe(false);
+    expect(standaloneNames.has("read_file")).toBe(false);
+  });
+
+  it("enforces --readonly mode in toolkit by switching off mutating tools and keeping read tools", async () => {
+    setMcpReadOnlyMode(true);
+    try {
+      const activeTools = listToolkitTools();
+      const activeNames = new Set(activeTools.map((t) => t.name));
+      // Mutating tools should be absent from list
+      expect(activeNames.has("run_command")).toBe(false);
+      expect(activeNames.has("start_process")).toBe(false);
+      expect(activeNames.has("interact_with_process")).toBe(false);
+      expect(activeNames.has("force_terminate")).toBe(false);
+      expect(activeNames.has("write_file")).toBe(false);
+      expect(activeNames.has("edit_block")).toBe(false);
+      expect(activeNames.has("move_file")).toBe(false);
+      expect(activeNames.has("create_directory")).toBe(false);
+      expect(activeNames.has("download_file")).toBe(false);
+
+      // Read tools should remain present
+      expect(activeNames.has("read_file")).toBe(true);
+      expect(activeNames.has("read_multiple_files")).toBe(true);
+      expect(activeNames.has("list_directory")).toBe(true);
+      expect(activeNames.has("get_file_info")).toBe(true);
+      expect(activeNames.has("open_file")).toBe(true);
+      expect(activeNames.has("search_files")).toBe(true);
+      expect(activeNames.has("start_search")).toBe(true);
+      expect(activeNames.has("get_more_search_results")).toBe(true);
+      expect(activeNames.has("stop_search")).toBe(true);
+      expect(activeNames.has("list_devices")).toBe(true);
+      expect(activeNames.has("read_process_output")).toBe(true);
+      expect(activeNames.has("list_sessions")).toBe(true);
+      expect(activeNames.has("list_processes")).toBe(true);
+
+      // Execution of switched-off tools returns clean error
+      const blocked = await executeToolkitTool("run_command", { command: "ls" });
+      expect(blocked?.ok).toBe(false);
+      expect(blocked?.isError).toBe(true);
+      expect(blocked?.text).toContain("is switched off in --readonly mode");
+    } finally {
+      setMcpReadOnlyMode(null);
+    }
   });
 
   it("computes SHA-256 and HMAC digests cleanly", async () => {

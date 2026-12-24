@@ -5,6 +5,7 @@ import {
   STANDALONE_TOOLKIT_TOOL_DEFINITIONS,
 } from "@myshell/mcp-toolkit";
 import {
+  isMcpReadOnlyMode,
   MCP_SUITE_SCOPES,
   TERMALIN_MCP_PARITY_CATALOG,
   type TermalinParityToolSpec,
@@ -48,6 +49,7 @@ export interface McpToolAnnotations {
 
 interface ToolEntry {
   scope: (typeof MCP_SUPPORTED_SCOPES)[number];
+  offInReadOnly?: boolean;
   definition: {
     name: string;
     description: string;
@@ -88,6 +90,28 @@ const CORE_TOOL_META: Record<
   "myshell.skills_install": { effect: "change", risk: "write", idempotent: true, openWorld: true },
   "skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
   "myshell.skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
+  "run_command": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "start_process": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "interact_with_process": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "read_process_output": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "list_sessions": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "force_terminate": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
+  "list_processes": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "read_file": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "read_multiple_files": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "write_file": { effect: "change", risk: "write", idempotent: true, openWorld: false },
+  "edit_block": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "move_file": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "create_directory": { effect: "change", risk: "write", idempotent: true, openWorld: false },
+  "list_directory": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "get_file_info": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "download_file": { effect: "change", risk: "write", idempotent: true, openWorld: true },
+  "open_file": { effect: "read", risk: "read", idempotent: true, openWorld: true },
+  "search_files": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "start_search": { effect: "read", risk: "read", idempotent: false, openWorld: false },
+  "get_more_search_results": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "stop_search": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "list_devices": { effect: "read", risk: "read", idempotent: true, openWorld: false },
 };
 
 const IDEMPOTENT_CHANGE_TOOLS = new Set([
@@ -600,6 +624,409 @@ const TOOL_CATALOG: ToolEntry[] = [
       },
     },
   },
+  // ── 22 Paired-Computer Tools (with --readonly mode support) ────────────────
+  {
+    scope: "commands:exec",
+    offInReadOnly: true,
+    definition: {
+      name: "run_command",
+      description: "Run a command on a paired computer and get its output. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "sessions:control",
+    offInReadOnly: true,
+    definition: {
+      name: "start_process",
+      description:
+        "Start a program that keeps running on a paired computer, such as a dev server, Python, Node, or ssh session. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+          timeoutMs: { type: "number", minimum: 100, maximum: 15000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "sessions:control",
+    offInReadOnly: true,
+    definition: {
+      name: "interact_with_process",
+      description:
+        "Type input into a running program started by start_process and see what it answers. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sessionId: { type: "string", minLength: 1, maxLength: 128 },
+          pid: { type: "number", minimum: 1 },
+          input: { type: "string", maxLength: 16384 },
+          text: { type: "string", maxLength: 16384 },
+          timeoutMs: { type: "number", minimum: 100, maximum: 15000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "sessions:control",
+    offInReadOnly: false,
+    definition: {
+      name: "read_process_output",
+      description: "See what a running program started on a paired computer has printed since you last looked.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sessionId: { type: "string", minLength: 1, maxLength: 128 },
+          pid: { type: "number", minimum: 1 },
+          timeoutMs: { type: "number", minimum: 50, maximum: 10000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "sessions:control",
+    offInReadOnly: false,
+    definition: {
+      name: "list_sessions",
+      description: "List the programs MyShell started on a paired computer and whether they are still running.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "sessions:control",
+    offInReadOnly: true,
+    definition: {
+      name: "force_terminate",
+      description: "Stop a program MyShell started on a paired computer. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sessionId: { type: "string", minLength: 1, maxLength: 128 },
+          pid: { type: "number", minimum: 1 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "monitoring:read",
+    offInReadOnly: false,
+    definition: {
+      name: "list_processes",
+      description: "Show the programs running on the paired computer, busiest first.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          limit: { type: "number", minimum: 1, maximum: 200 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "read_file",
+      description: "Read a text file from a paired computer (supports optional line offset and length).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          offset: { type: "number" },
+          length: { type: "number", minimum: 1, maximum: 2000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "read_multiple_files",
+      description: "Read up to 20 text files in one go on a paired computer.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          paths: {
+            type: "array",
+            items: { type: "string", minLength: 1, maxLength: 512 },
+            minItems: 1,
+            maxItems: 20,
+          },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["paths"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    offInReadOnly: true,
+    definition: {
+      name: "write_file",
+      description: "Create, overwrite, or add to a file on a paired computer. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          content: { type: "string" },
+          mode: { type: "string", enum: ["rewrite", "append"] },
+          append: { type: "boolean" },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    offInReadOnly: true,
+    definition: {
+      name: "edit_block",
+      description: "Replace exact text inside a file on a paired computer. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          oldText: { type: "string", minLength: 1 },
+          newText: { type: "string" },
+          old_string: { type: "string", minLength: 1 },
+          new_string: { type: "string" },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    offInReadOnly: true,
+    definition: {
+      name: "move_file",
+      description: "Move or rename a file or folder on a paired computer. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          source: { type: "string", minLength: 1, maxLength: 512 },
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          destination: { type: "string", minLength: 1, maxLength: 512 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["destination"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    offInReadOnly: true,
+    definition: {
+      name: "create_directory",
+      description: "Create a folder on a paired computer. Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "list_directory",
+      description: "List what is inside a folder on a paired computer, with optional recursive depth up to 10.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          depth: { type: "number", minimum: 1, maximum: 10 },
+          limit: { type: "number", minimum: 1, maximum: 2000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "get_file_info",
+      description: "Show a file's size, dates, and permissions on a paired computer.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    offInReadOnly: true,
+    definition: {
+      name: "download_file",
+      description:
+        "Download a file from any HTTP or HTTPS URL and save it to the paired computer (up to 500 MB). Off in read-only mode.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", minLength: 8, maxLength: 2048 },
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          destination: { type: "string", minLength: 1, maxLength: 512 },
+          maxBytes: { type: "number", minimum: 1, maximum: 524288000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "open_file",
+      description: "Open a file or URL in the paired computer's default application.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          url: { type: "string", minLength: 8, maxLength: 2048 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "search_files",
+      description: "Quick search by file name or by text inside files on a paired computer.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          pattern: { type: "string", minLength: 1, maxLength: 256 },
+          query: { type: "string", minLength: 1, maxLength: 256 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "start_search",
+      description: "Start a bigger search in the background with filters on a paired computer.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string", minLength: 1, maxLength: 512 },
+          pattern: { type: "string", minLength: 1, maxLength: 256 },
+          searchType: { type: "string", enum: ["files", "content", "both"] },
+          filePattern: { type: "string", maxLength: 128 },
+          ignoreCase: { type: "boolean" },
+          literalSearch: { type: "boolean" },
+          maxResults: { type: "number", minimum: 1, maximum: 5000 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["pattern"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "get_more_search_results",
+      description: "Read the next page of results of a background search started by start_search.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          searchId: { type: "string", minLength: 1, maxLength: 128 },
+          offset: { type: "number", minimum: 0 },
+          length: { type: "number", minimum: 1, maximum: 500 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["searchId"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    offInReadOnly: false,
+    definition: {
+      name: "stop_search",
+      description: "Stop a background search that is still running on a paired computer.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          searchId: { type: "string", minLength: 1, maxLength: 128 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["searchId"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "devices:read",
+    offInReadOnly: false,
+    definition: {
+      name: "list_devices",
+      description: "List the computers paired to your account and whether they are online.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
 ];
 
 const CORE_TOOL_NAMES = new Set(TOOL_CATALOG.map((entry) => entry.definition.name));
@@ -1076,8 +1503,23 @@ for (const tool of STANDALONE_TOOLKIT_TOOL_DEFINITIONS) {
 
 const TOOL_MAP = new Map<string, ToolEntry>(TOOL_CATALOG.map((entry) => [entry.definition.name, entry]));
 
+export function isMcpToolEnabledInCurrentMode(entry: ToolEntry): boolean {
+  if (!isMcpReadOnlyMode()) {
+    return true;
+  }
+  if (entry.offInReadOnly === true) {
+    return false;
+  }
+  if (entry.offInReadOnly === false) {
+    return true;
+  }
+  return entry.definition.annotations?.readOnlyHint === true;
+}
+
 export function getMcpScopeCatalogMetadata(): {
   totalTools: number;
+  activeToolsCount: number;
+  readOnlyMode: boolean;
   scopes: Array<{
     scope: (typeof MCP_SUPPORTED_SCOPES)[number];
     toolCount: number;
@@ -1102,6 +1544,8 @@ export function getMcpScopeCatalogMetadata(): {
   }
   return {
     totalTools: TOOL_CATALOG.length,
+    activeToolsCount: TOOL_CATALOG.filter((entry) => isMcpToolEnabledInCurrentMode(entry)).length,
+    readOnlyMode: isMcpReadOnlyMode(),
     scopes: MCP_SUPPORTED_SCOPES.map((scope) => {
       const bucket = grouped.get(scope) ?? { tools: [], readOnlyCount: 0 };
       return {
@@ -1257,11 +1701,12 @@ async function executeTool(
 ) {
   const baseUrl = resolvePublicBaseUrl(origin);
 
-  if (name === "myshell.list_devices") {
+  if (name === "myshell.list_devices" || name === "list_devices") {
     const devices = await store.listDevices(uid);
     return textResult({
       devices: devices.slice(0, 100).map((device) => safeDevice(device)),
       total: devices.length,
+      onlineCount: devices.filter((device) => device.status === "online").length,
       truncated: devices.length > 100,
     });
   }
@@ -1715,9 +2160,9 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
 
       const grantedScopes = new Set(verified.token.scopes);
       if (method === "tools/list") {
-        const tools = TOOL_CATALOG.filter((entry) => grantedScopes.has(entry.scope)).map(
-          (entry) => entry.definition,
-        );
+        const tools = TOOL_CATALOG.filter(
+          (entry) => grantedScopes.has(entry.scope) && isMcpToolEnabledInCurrentMode(entry),
+        ).map((entry) => entry.definition);
         if (tools.length === 0) {
           sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read or another MyShell MCP scope."));
           return;
@@ -1733,6 +2178,10 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         const entry = TOOL_MAP.get(name);
         if (!entry) {
           sendJson(res, 200, rpcError(id, -32601, "Unknown tool."));
+          return;
+        }
+        if (!isMcpToolEnabledInCurrentMode(entry)) {
+          sendJson(res, 200, rpcError(id, -32601, `Tool '${name}' is switched off in --readonly mode.`));
           return;
         }
         if (!grantedScopes.has(entry.scope)) {

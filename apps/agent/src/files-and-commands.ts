@@ -1,5 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DevicePolicyConfig, DeviceUpdatePackage, OperationRisk } from "@myshell/contracts";
@@ -10,6 +13,8 @@ const execFileAsync = promisify(execFile);
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_OUTPUT_BYTES = 128 * 1024;
 const MAX_SEARCH_RESULTS = 100;
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 120_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 const SHELL_META_REGEX = /[;&|`$<>()\n\r\0]/;
 
@@ -40,7 +45,7 @@ export interface AgentOpResult {
   truncated: boolean;
 }
 
-function tokenizeSimpleCommand(raw: string): string[] | null {
+export function tokenizeSimpleCommand(raw: string): string[] | null {
   const trimmed = raw.trim();
   if (!trimmed || SHELL_META_REGEX.test(trimmed)) return null;
   const tokens: string[] = [];
@@ -74,7 +79,11 @@ function tokenizeSimpleCommand(raw: string): string[] | null {
   return tokens.length > 0 ? tokens : null;
 }
 
-function redactAndBound(raw: string): { text: string; redactedCount: number; truncated: boolean } {
+export function redactAndBoundOutput(raw: string): {
+  text: string;
+  redactedCount: number;
+  truncated: boolean;
+} {
   const truncated = Buffer.byteLength(raw, "utf8") > MAX_OUTPUT_BYTES;
   const sliced = truncated ? raw.slice(0, MAX_OUTPUT_BYTES) : raw;
   const redacted = redactSensitiveOutput(sliced);
@@ -85,7 +94,23 @@ function redactAndBound(raw: string): { text: string; redactedCount: number; tru
   };
 }
 
-function isWithinRealRoot(target: string, root: string): boolean {
+export function buildEffectiveCommandPolicy(policy: DevicePolicyConfig): DevicePolicyConfig {
+  const { allowedCommands: configuredAllowlist, ...restPolicy } = policy;
+  const explicitAllowlist =
+    Array.isArray(configuredAllowlist) && configuredAllowlist.length > 0
+      ? configuredAllowlist
+      : undefined;
+  return {
+    ...restPolicy,
+    ...(policy.mode === "full"
+      ? explicitAllowlist !== undefined
+        ? { allowedCommands: explicitAllowlist }
+        : {}
+      : { allowedCommands: explicitAllowlist ?? DEFAULT_ALLOWED_COMMANDS }),
+  };
+}
+
+export function isWithinRealRoot(target: string, root: string): boolean {
   if (root === path.sep) return target.startsWith(path.sep);
   return target === root || target.startsWith(root + path.sep);
 }
@@ -138,6 +163,109 @@ export function resolveConfinedPath(
   return { ok: true, resolved: realCandidate, roots };
 }
 
+function parseJsonOptions(raw: string | undefined): Record<string, unknown> {
+  if (!raw || !raw.trim().startsWith("{")) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function formatPermissionsMode(mode: number): { octal: string; rwx: string } {
+  const perm = mode & 0o777;
+  const octal = `0${perm.toString(8).padStart(3, "0")}`;
+  const bits = [0o400, 0o200, 0o100, 0o040, 0o020, 0o010, 0o004, 0o002, 0o001];
+  const chars = ["r", "w", "x", "r", "w", "x", "r", "w", "x"];
+  const rwx = bits.map((b, idx) => ((perm & b) !== 0 ? chars[idx]! : "-")).join("");
+  return { octal, rwx };
+}
+
+export function isBlockedDownloadIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase();
+  if (!cleaned) return true;
+  if (cleaned.startsWith("::ffff:")) {
+    return isBlockedDownloadIp(cleaned.slice(7));
+  }
+  const ipVersion = net.isIP(cleaned);
+  if (ipVersion === 4) {
+    const parts = cleaned.split(".").map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (ipVersion === 6) {
+    if (cleaned === "::" || cleaned === "::1") return true;
+    if (cleaned.startsWith("fc") || cleaned.startsWith("fd")) return true; // Unique local fc00::/7
+    if (
+      cleaned.startsWith("fe8") ||
+      cleaned.startsWith("fe9") ||
+      cleaned.startsWith("fea") ||
+      cleaned.startsWith("feb")
+    ) {
+      return true; // Link-local fe80::/10
+    }
+    if (cleaned.startsWith("ff")) return true; // Multicast
+    return false;
+  }
+  return true;
+}
+
+export async function validateDownloadTargetUrl(
+  rawUrl: string,
+): Promise<{ ok: true; url: URL } | { ok: false; reason: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, reason: "invalid-download-url" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "unsupported-url-scheme" };
+  }
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return { ok: false, reason: "ssrf-host-blocked" };
+  }
+  if (net.isIP(host)) {
+    if (isBlockedDownloadIp(host)) {
+      return { ok: false, reason: "ssrf-ip-blocked" };
+    }
+    return { ok: true, url: parsed };
+  }
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (records.length === 0) {
+      return { ok: false, reason: "dns-resolution-failed" };
+    }
+    for (const rec of records) {
+      if (isBlockedDownloadIp(rec.address)) {
+        return { ok: false, reason: "ssrf-resolved-ip-blocked" };
+      }
+    }
+    return { ok: true, url: parsed };
+  } catch {
+    return { ok: false, reason: "dns-resolution-failed" };
+  }
+}
+
 /**
  * Execute a strictly allowlist-gated command using execFile with no shell interpolation.
  */
@@ -148,19 +276,7 @@ export async function executeAllowlistedCommand(input: {
   approvalGranted?: boolean;
   cwd?: string;
 }): Promise<AgentOpResult> {
-  const { allowedCommands: configuredAllowlist, ...restPolicy } = input.policy;
-  const explicitAllowlist =
-    Array.isArray(configuredAllowlist) && configuredAllowlist.length > 0
-      ? configuredAllowlist
-      : undefined;
-  const effectivePolicy: DevicePolicyConfig = {
-    ...restPolicy,
-    ...(input.policy.mode === "full"
-      ? explicitAllowlist !== undefined
-        ? { allowedCommands: explicitAllowlist }
-        : {}
-      : { allowedCommands: explicitAllowlist ?? DEFAULT_ALLOWED_COMMANDS }),
-  };
+  const effectivePolicy = buildEffectiveCommandPolicy(input.policy);
 
   const decision = evaluateDevicePolicy(effectivePolicy, {
     risk: input.risk,
@@ -204,8 +320,8 @@ export async function executeAllowlistedCommand(input: {
       shell: false,
       windowsHide: true,
     });
-    const out = redactAndBound(stdout ?? "");
-    const err = redactAndBound(stderr ?? "");
+    const out = redactAndBoundOutput(stdout ?? "");
+    const err = redactAndBoundOutput(stderr ?? "");
     return {
       allowed: true,
       reason: "permitted",
@@ -220,8 +336,8 @@ export async function executeAllowlistedCommand(input: {
   } catch (error) {
     const errObj = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
     const exitCode = typeof errObj.code === "number" ? errObj.code : 1;
-    const out = redactAndBound(typeof errObj.stdout === "string" ? errObj.stdout : "");
-    const errText = redactAndBound(
+    const out = redactAndBoundOutput(typeof errObj.stdout === "string" ? errObj.stdout : "");
+    const errText = redactAndBoundOutput(
       typeof errObj.stderr === "string" && errObj.stderr.length > 0
         ? errObj.stderr
         : (errObj.message ?? "command-failed"),
@@ -250,7 +366,84 @@ export interface RemoteFileInput {
   oldText?: string;
   newText?: string;
   query?: string;
+  url?: string;
   approvalGranted?: boolean;
+}
+
+function readConfinedTextFile(
+  target: string,
+  options?: { offset?: number; length?: number },
+): {
+  ok: true;
+  payload: Record<string, unknown>;
+  redactedCount: number;
+  truncated: boolean;
+} | { ok: false; reason: string } {
+  const stat = fs.statSync(target);
+  if (stat.isDirectory()) {
+    return { ok: false, reason: "path-is-directory" };
+  }
+
+  let rawText: string;
+  let byteTruncated = false;
+  if (stat.size > MAX_FILE_BYTES) {
+    const fd = fs.openSync(target, "r");
+    try {
+      const buf = Buffer.alloc(MAX_FILE_BYTES);
+      const bytesRead = fs.readSync(fd, buf, 0, MAX_FILE_BYTES, 0);
+      rawText = buf.subarray(0, bytesRead).toString("utf8");
+      byteTruncated = true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    rawText = fs.readFileSync(target, "utf8");
+  }
+
+  const hasSliceOptions =
+    typeof options?.offset === "number" || typeof options?.length === "number";
+  if (hasSliceOptions) {
+    const lines = rawText.split(/\r?\n/);
+    const totalLines = lines.length;
+    const rawOffset = typeof options?.offset === "number" && Number.isFinite(options.offset)
+      ? Math.trunc(options.offset)
+      : 0;
+    const startLine = rawOffset < 0 ? Math.max(0, totalLines + rawOffset) : Math.min(totalLines, rawOffset);
+    const maxLines =
+      typeof options?.length === "number" && Number.isFinite(options.length) && options.length > 0
+        ? Math.min(2000, Math.floor(options.length))
+        : totalLines - startLine;
+    const selectedLines = lines.slice(startLine, startLine + maxLines);
+    const redacted = redactSensitiveOutput(selectedLines.join("\n"));
+    const lineTruncated = startLine + selectedLines.length < totalLines || byteTruncated;
+    return {
+      ok: true,
+      payload: {
+        path: target,
+        size: stat.size,
+        content: redacted.text,
+        totalLines,
+        offset: startLine,
+        linesReturned: selectedLines.length,
+        truncated: lineTruncated,
+      },
+      redactedCount: redacted.redactedCount,
+      truncated: lineTruncated,
+    };
+  }
+
+  const redacted = redactSensitiveOutput(rawText);
+  return {
+    ok: true,
+    payload: {
+      path: target,
+      size: stat.size,
+      content: redacted.text,
+      truncated: byteTruncated,
+    },
+    redactedCount: redacted.redactedCount,
+    truncated: byteTruncated,
+  };
 }
 
 /**
@@ -258,6 +451,157 @@ export interface RemoteFileInput {
  * with realpath symlink-escape protection.
  */
 export async function executeConfinedFileOperation(input: RemoteFileInput): Promise<AgentOpResult> {
+  // Handle files.open explicitly first so HTTP/HTTPS URLs do not require a local path.
+  if (input.toolName === "files.open") {
+    const rawTarget = (input.url ?? input.path ?? "").trim();
+    if (!rawTarget) {
+      return { allowed: false, reason: "path-or-url-required", redactedCount: 0, truncated: false };
+    }
+
+    let targetToOpen: string;
+    let kind: "url" | "file" | "directory";
+    if (/^https?:\/\//i.test(rawTarget)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawTarget);
+      } catch {
+        return { allowed: false, reason: "invalid-url", redactedCount: 0, truncated: false };
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { allowed: false, reason: "unsupported-url-scheme", redactedCount: 0, truncated: false };
+      }
+      const decision = evaluateDevicePolicy(input.policy, {
+        risk: input.risk,
+        ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+      });
+      if (!decision.allowed) {
+        return { allowed: false, reason: decision.reason, redactedCount: 0, truncated: false };
+      }
+      targetToOpen = parsed.toString();
+      kind = "url";
+    } else {
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawTarget) && !/^[a-zA-Z]:[\\/]/.test(rawTarget)) {
+        return { allowed: false, reason: "unsupported-url-scheme", redactedCount: 0, truncated: false };
+      }
+      const checked = resolveConfinedPath(input.policy, rawTarget);
+      if (!checked.ok) {
+        return { allowed: false, reason: checked.reason, redactedCount: 0, truncated: false };
+      }
+      const decision = evaluateDevicePolicy(input.policy, {
+        risk: input.risk,
+        path: checked.resolved,
+        ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+      });
+      if (!decision.allowed) {
+        return { allowed: false, reason: decision.reason, redactedCount: 0, truncated: false };
+      }
+      if (!fs.existsSync(checked.resolved)) {
+        return { allowed: false, reason: "path-not-found", redactedCount: 0, truncated: false };
+      }
+      const stat = fs.statSync(checked.resolved);
+      targetToOpen = checked.resolved;
+      kind = stat.isDirectory() ? "directory" : "file";
+    }
+
+    const launcher =
+      process.platform === "darwin"
+        ? { bin: "open", args: [targetToOpen] }
+        : process.platform === "win32"
+          ? { bin: "rundll32", args: ["url.dll,FileProtocolHandler", targetToOpen] }
+          : { bin: "xdg-open", args: [targetToOpen] };
+
+    try {
+      const child = spawn(launcher.bin, launcher.args, {
+        shell: false,
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+      return {
+        allowed: true,
+        reason: "permitted",
+        output: JSON.stringify({
+          opened: true,
+          kind,
+          target: targetToOpen,
+          launcher: launcher.bin,
+        }),
+        redactedCount: 0,
+        truncated: false,
+      };
+    } catch (error) {
+      return {
+        allowed: false,
+        reason: error instanceof Error ? error.message.slice(0, 160) : "open-file-failed",
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+  }
+
+  // Handle files.read_many (up to 20 confined paths)
+  if (input.toolName === "files.read_many") {
+    const opts = parseJsonOptions(input.content);
+    const rawPaths = Array.isArray(opts["paths"])
+      ? opts["paths"].filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
+    if (rawPaths.length === 0) {
+      return { allowed: false, reason: "paths-required", redactedCount: 0, truncated: false };
+    }
+    if (rawPaths.length > 20) {
+      return { allowed: false, reason: "max-20-files-exceeded", redactedCount: 0, truncated: false };
+    }
+
+    const decision = evaluateDevicePolicy(input.policy, {
+      risk: input.risk,
+      ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+    });
+    if (!decision.allowed) {
+      return { allowed: false, reason: decision.reason, redactedCount: 0, truncated: false };
+    }
+
+    let totalRedacted = 0;
+    let anyTruncated = false;
+    const files: Array<Record<string, unknown>> = [];
+
+    for (const rawItem of rawPaths) {
+      const checked = resolveConfinedPath(input.policy, rawItem);
+      if (!checked.ok) {
+        files.push({ path: rawItem, ok: false, error: checked.reason });
+        continue;
+      }
+      try {
+        const readRes = readConfinedTextFile(checked.resolved);
+        if (!readRes.ok) {
+          files.push({ path: checked.resolved, ok: false, error: readRes.reason });
+          continue;
+        }
+        totalRedacted += readRes.redactedCount;
+        if (readRes.truncated) anyTruncated = true;
+        files.push({ ok: true, ...readRes.payload });
+      } catch (error) {
+        files.push({
+          path: checked.resolved,
+          ok: false,
+          error: error instanceof Error ? error.message.slice(0, 120) : "read-failed",
+        });
+      }
+    }
+
+    return {
+      allowed: true,
+      reason: "permitted",
+      output: JSON.stringify({
+        files,
+        count: files.length,
+        succeededCount: files.filter((f) => f["ok"] === true).length,
+      }),
+      redactedCount: totalRedacted,
+      truncated: anyTruncated,
+    };
+  }
+
   const checked = resolveConfinedPath(input.policy, input.path);
   if (!checked.ok) {
     return { allowed: false, reason: checked.reason, redactedCount: 0, truncated: false };
@@ -277,66 +621,273 @@ export async function executeConfinedFileOperation(input: RemoteFileInput): Prom
 
   try {
     if (input.toolName === "files.list") {
-      const entries = fs.readdirSync(target, { withFileTypes: true }).slice(0, 500);
-      const items = entries.map((entry) => {
-        const entryPath = path.join(target, entry.name);
-        let size = 0;
-        let mtime = "";
-        try {
-          const stat = fs.lstatSync(entryPath);
-          size = stat.size;
-          mtime = stat.mtime.toISOString();
-        } catch {
-          // ignore unreadable metadata
+      const opts = parseJsonOptions(input.content);
+      const maxDepth = Math.max(
+        1,
+        Math.min(10, Math.floor(typeof opts["depth"] === "number" ? opts["depth"] : 1)),
+      );
+      const maxEntries = Math.max(
+        1,
+        Math.min(2000, Math.floor(typeof opts["limit"] === "number" ? opts["limit"] : 500)),
+      );
+
+      const items: Array<{
+        name: string;
+        path: string;
+        relativePath: string;
+        type: "directory" | "symlink" | "file";
+        depth: number;
+        size: number;
+        mtime: string;
+      }> = [];
+      const visitedRealDirs = new Set<string>();
+      let truncated = false;
+
+      const walkDir = (currentDir: string, depth: number) => {
+        if (items.length >= maxEntries) {
+          truncated = true;
+          return;
         }
-        return {
-          name: entry.name,
-          path: entryPath,
-          type: entry.isDirectory() ? "directory" : entry.isSymbolicLink() ? "symlink" : "file",
-          size,
-          mtime,
-        };
-      });
+        let realDir: string;
+        try {
+          realDir = fs.realpathSync(currentDir);
+        } catch {
+          return;
+        }
+        if (
+          visitedRealDirs.has(realDir) ||
+          !checked.roots.some((root) => isWithinRealRoot(realDir, root))
+        ) {
+          return;
+        }
+        visitedRealDirs.add(realDir);
+
+        const entries = fs.readdirSync(realDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (items.length >= maxEntries) {
+            truncated = true;
+            return;
+          }
+          const entryPath = path.join(realDir, entry.name);
+          const relPath = path.relative(target, entryPath) || entry.name;
+          let size = 0;
+          let mtime = "";
+          try {
+            const stat = fs.lstatSync(entryPath);
+            size = stat.size;
+            mtime = stat.mtime.toISOString();
+          } catch {
+            // ignore unreadable metadata
+          }
+          const type = entry.isDirectory()
+            ? "directory"
+            : entry.isSymbolicLink()
+              ? "symlink"
+              : "file";
+          items.push({
+            name: entry.name,
+            path: entryPath,
+            relativePath: relPath,
+            type,
+            depth,
+            size,
+            mtime,
+          });
+          if (entry.isDirectory() && depth < maxDepth) {
+            walkDir(entryPath, depth + 1);
+          }
+        }
+      };
+
+      walkDir(target, 1);
       return {
         allowed: true,
         reason: "permitted",
-        output: JSON.stringify({ path: target, entries: items }),
+        output: JSON.stringify({ path: target, depth: maxDepth, entries: items }),
         redactedCount: 0,
-        truncated: entries.length >= 500,
+        truncated,
+      };
+    }
+
+    if (input.toolName === "files.info") {
+      const lstat = fs.lstatSync(target);
+      const isSymlink = lstat.isSymbolicLink();
+      const stat = isSymlink ? fs.statSync(target) : lstat;
+      const perms = formatPermissionsMode(stat.mode);
+      return {
+        allowed: true,
+        reason: "permitted",
+        output: JSON.stringify({
+          path: target,
+          name: path.basename(target),
+          type: stat.isDirectory() ? "directory" : stat.isFile() ? "file" : "other",
+          isSymlink,
+          size: stat.size,
+          createdAt: stat.birthtime.toISOString(),
+          modifiedAt: stat.mtime.toISOString(),
+          accessedAt: stat.atime.toISOString(),
+          modeOctal: perms.octal,
+          permissions: perms.rwx,
+          uid: stat.uid,
+          gid: stat.gid,
+        }),
+        redactedCount: 0,
+        truncated: false,
       };
     }
 
     if (input.toolName === "files.read") {
-      const stat = fs.statSync(target);
-      if (stat.isDirectory()) {
-        return { allowed: false, reason: "path-is-directory", redactedCount: 0, truncated: false };
+      const opts = parseJsonOptions(input.content);
+      const sliceOpts: { offset?: number; length?: number } = {};
+      if (typeof opts["offset"] === "number" && Number.isFinite(opts["offset"])) {
+        sliceOpts.offset = opts["offset"];
       }
-      if (stat.size > MAX_FILE_BYTES) {
-        const fd = fs.openSync(target, "r");
-        try {
-          const buf = Buffer.alloc(MAX_FILE_BYTES);
-          const bytesRead = fs.readSync(fd, buf, 0, MAX_FILE_BYTES, 0);
-          const redacted = redactSensitiveOutput(buf.subarray(0, bytesRead).toString("utf8"));
-          return {
-            allowed: true,
-            reason: "permitted",
-            output: JSON.stringify({ path: target, size: stat.size, content: redacted.text, truncated: true }),
-            redactedCount: redacted.redactedCount,
-            truncated: true,
-          };
-        } finally {
-          fs.closeSync(fd);
-        }
+      if (typeof opts["length"] === "number" && Number.isFinite(opts["length"])) {
+        sliceOpts.length = opts["length"];
       }
-      const raw = fs.readFileSync(target, "utf8");
-      const redacted = redactSensitiveOutput(raw);
+      const readRes = readConfinedTextFile(target, sliceOpts);
+      if (!readRes.ok) {
+        return { allowed: false, reason: readRes.reason, redactedCount: 0, truncated: false };
+      }
       return {
         allowed: true,
         reason: "permitted",
-        output: JSON.stringify({ path: target, size: stat.size, content: redacted.text, truncated: false }),
-        redactedCount: redacted.redactedCount,
-        truncated: false,
+        output: JSON.stringify(readRes.payload),
+        redactedCount: readRes.redactedCount,
+        truncated: readRes.truncated,
       };
+    }
+
+    if (input.toolName === "files.download") {
+      const rawUrl = (input.url ?? "").trim();
+      if (!rawUrl) {
+        return { allowed: false, reason: "url-required", redactedCount: 0, truncated: false };
+      }
+      if (isAllowedRoot || (fs.existsSync(target) && fs.statSync(target).isDirectory())) {
+        return { allowed: false, reason: "destination-file-path-required", redactedCount: 0, truncated: false };
+      }
+
+      const opts = parseJsonOptions(input.content);
+      const requestedMax =
+        typeof opts["maxBytes"] === "number" && Number.isFinite(opts["maxBytes"]) && opts["maxBytes"] > 0
+          ? Math.floor(opts["maxBytes"])
+          : MAX_DOWNLOAD_BYTES;
+      const maxBytes = Math.min(MAX_DOWNLOAD_BYTES, requestedMax);
+
+      let currentUrl = rawUrl;
+      let response: Response | null = null;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+      timeout.unref();
+
+      try {
+        for (let hop = 0; hop <= 5; hop += 1) {
+          const urlCheck = await validateDownloadTargetUrl(currentUrl);
+          if (!urlCheck.ok) {
+            return { allowed: false, reason: urlCheck.reason, redactedCount: 0, truncated: false };
+          }
+          const res = await fetch(urlCheck.url.toString(), {
+            method: "GET",
+            redirect: "manual",
+            signal: controller.signal,
+            headers: { "User-Agent": "MyShell-Agent/0.5" },
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers.get("location");
+            await res.body?.cancel().catch(() => undefined);
+            if (!loc || hop === 5) {
+              return { allowed: false, reason: "too-many-redirects", redactedCount: 0, truncated: false };
+            }
+            currentUrl = new URL(loc, urlCheck.url).toString();
+            continue;
+          }
+          response = res;
+          break;
+        }
+
+        if (!response) {
+          return { allowed: false, reason: "download-failed", redactedCount: 0, truncated: false };
+        }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          return {
+            allowed: false,
+            reason: `download-http-${response.status}`,
+            redactedCount: 0,
+            truncated: false,
+          };
+        }
+
+        const contentLenHeader = response.headers.get("content-length");
+        if (contentLenHeader) {
+          const declaredSize = Number(contentLenHeader);
+          if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+            await response.body?.cancel().catch(() => undefined);
+            return {
+              allowed: false,
+              reason: "download-exceeds-500mb-limit",
+              redactedCount: 0,
+              truncated: false,
+            };
+          }
+        }
+
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        const tmpPath = `${target}.${process.pid}.${crypto.randomUUID()}.part`;
+        let fd: number | undefined;
+        let bytesDownloaded = 0;
+        try {
+          fd = fs.openSync(tmpPath, "wx", 0o644);
+          if (response.body) {
+            const reader = response.body.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (!value || value.byteLength === 0) continue;
+              bytesDownloaded += value.byteLength;
+              if (bytesDownloaded > maxBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new Error("download-exceeds-500mb-limit");
+              }
+              fs.writeSync(fd, value);
+            }
+          }
+          fs.fsyncSync(fd);
+          fs.closeSync(fd);
+          fd = undefined;
+          fs.renameSync(tmpPath, target);
+        } catch (err) {
+          if (fd !== undefined) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify({
+            path: target,
+            url: currentUrl,
+            bytesDownloaded,
+            contentType: response.headers.get("content-type") ?? "application/octet-stream",
+            maxBytesLimit: maxBytes,
+          }),
+          redactedCount: 0,
+          truncated: false,
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
     }
 
     if (input.toolName === "files.search") {
@@ -417,15 +968,29 @@ export async function executeConfinedFileOperation(input: RemoteFileInput): Prom
 
     if (input.toolName === "files.write") {
       const content = input.content ?? "";
-      if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) {
+      const isAppend = input.query === "append" || input.query === "mode=append";
+      const byteSize = Buffer.byteLength(content, "utf8");
+      if (byteSize > MAX_FILE_BYTES) {
         return { allowed: false, reason: "file-too-large", redactedCount: 0, truncated: false };
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, "utf8");
+      if (isAppend) {
+        const existingBytes = fs.existsSync(target) ? fs.statSync(target).size : 0;
+        if (existingBytes + byteSize > MAX_FILE_BYTES) {
+          return { allowed: false, reason: "file-too-large", redactedCount: 0, truncated: false };
+        }
+        fs.appendFileSync(target, content, "utf8");
+      } else {
+        fs.writeFileSync(target, content, "utf8");
+      }
       return {
         allowed: true,
         reason: "permitted",
-        output: JSON.stringify({ path: target, bytesWritten: Buffer.byteLength(content, "utf8") }),
+        output: JSON.stringify({
+          path: target,
+          mode: isAppend ? "append" : "rewrite",
+          bytesWritten: byteSize,
+        }),
         redactedCount: 0,
         truncated: false,
       };

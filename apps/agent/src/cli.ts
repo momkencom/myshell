@@ -202,14 +202,20 @@ async function ensureLocalPolicyFile(configDir: string): Promise<DevicePolicyCon
 }
 
 async function applyCliPolicyOverrides(configDir: string): Promise<{ policy: DevicePolicyConfig; updated: boolean }> {
-  const fullAccess = hasFlag("--full-access", "--full-access");
+  const readOnlyFlag = hasFlag("--readonly", "--read-only");
+  const fullAccess = !readOnlyFlag && hasFlag("--full-access", "--full-access");
   const rawMode = getArg("--mode", "--mode")?.trim().toLowerCase();
   const explicitPaths = getMultiArgs("--allow-path");
   const explicitCmds = getMultiArgs("--allow-cmd");
   const explicitBlocked = getMultiArgs("--blocked-cmd");
   const explicitShell = parseBoolArg(getArg("--shell", "--shell"));
 
+  if (readOnlyFlag) {
+    process.env["MYSHELL_READONLY"] = "true";
+  }
+
   const hasChanges =
+    readOnlyFlag ||
     fullAccess ||
     rawMode !== undefined ||
     explicitPaths.length > 0 ||
@@ -223,7 +229,9 @@ async function applyCliPolicyOverrides(configDir: string): Promise<{ policy: Dev
   }
 
   let nextMode: DevicePolicyConfig["mode"] = existing.mode;
-  if (fullAccess) {
+  if (readOnlyFlag) {
+    nextMode = "read-only";
+  } else if (fullAccess) {
     nextMode = "full";
   } else if (rawMode === "read-only" || rawMode === "restricted" || rawMode === "full") {
     nextMode = rawMode;
@@ -302,6 +310,7 @@ Options:
   --stop-service         Stop the installed background service
   --restart-service      Restart the installed background service
   --full-access          Configure local policy ceiling for Full-Access CLI mode (mode=full, shell=true)
+  --readonly             Lock local policy to read-only mode (shell=false, mutating tools off)
   --mode <MODE>          Set local policy mode: "read-only", "restricted", or "full"
   --allow-path <DIR>     Set allowed filesystem/cwd paths (repeatable or comma-separated)
   --allow-cmd <CMD>      Restrict allowed command prefixes (repeatable or comma-separated)

@@ -506,6 +506,28 @@ const NATIVE_SUITE_SPECS: Record<
   "myshell.skills_install": { risk: "write", effect: "change" },
   "skills_uninstall": { risk: "destructive", effect: "change" },
   "myshell.skills_uninstall": { risk: "destructive", effect: "change" },
+  // 21 computer tools (list_devices is handled in mcp-http.handler.ts)
+  "run_command": { risk: "write", effect: "change" },
+  "start_process": { risk: "write", effect: "change" },
+  "interact_with_process": { risk: "write", effect: "change" },
+  "read_process_output": { risk: "read", effect: "read" },
+  "list_sessions": { risk: "read", effect: "read" },
+  "force_terminate": { risk: "destructive", effect: "change" },
+  "list_processes": { risk: "read", effect: "read" },
+  "read_file": { risk: "read", effect: "read" },
+  "read_multiple_files": { risk: "read", effect: "read" },
+  "write_file": { risk: "write", effect: "change" },
+  "edit_block": { risk: "write", effect: "change" },
+  "move_file": { risk: "write", effect: "change" },
+  "create_directory": { risk: "write", effect: "change" },
+  "list_directory": { risk: "read", effect: "read" },
+  "get_file_info": { risk: "read", effect: "read" },
+  "download_file": { risk: "write", effect: "change" },
+  "open_file": { risk: "read", effect: "read" },
+  "search_files": { risk: "read", effect: "read" },
+  "start_search": { risk: "read", effect: "read" },
+  "get_more_search_results": { risk: "read", effect: "read" },
+  "stop_search": { risk: "read", effect: "read" },
 };
 
 async function resolveTargetSkillDevice(
@@ -754,6 +776,769 @@ async function executeMcpSuiteToolInner(params: {
       deviceName: device.name,
       ...parsed,
     });
+  }
+
+  // ── Paired-Computer Direct Tools (21 handlers; list_devices in mcp-http.handler.ts) ──
+  if (name === "run_command") {
+    const deviceId = strArg(args, "deviceId");
+    const command = strArg(args, "command");
+    const cwd = strArg(args, "cwd");
+    if (!command) return textResult("command is required.", true);
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No paired device available for run_command." },
+        true,
+      );
+    }
+
+    if (cwd) {
+      const rawRoots = getRawAllowedRoots(device);
+      const cwdCheck = resolveLexicalConfinedPath(cwd, rawRoots);
+      if (!cwdCheck.ok) {
+        return textResult(
+          { error: cwdCheck.reason, allowedRootsCount: rawRoots.length },
+          true,
+        );
+      }
+    }
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "terminal",
+      risk: spec.risk,
+      command,
+      ...(cwd ? { targetPath: cwd } : {}),
+      reason: "MCP run_command requested command execution",
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "command.exec",
+      toolGroup: "terminal",
+      risk: spec.risk,
+      actor: tokenName,
+      command,
+      ...(cwd ? { path: cwd } : {}),
+      approvalGranted: true,
+      source: "mcp",
+    });
+    const parsedOutput = parseCommandExecOutput(res.output);
+    return textResult(
+      {
+        deviceId: device.id,
+        deviceName: device.name,
+        command,
+        ...(cwd ? { cwd } : {}),
+        allowed: res.allowed,
+        reason: res.reason,
+        lifecycleState: res.lifecycleState,
+        ...parsedOutput,
+        redactedCount: res.redactedCount,
+        jobId: res.jobId ?? null,
+      },
+      !res.allowed,
+    );
+  }
+
+  if (
+    name === "start_process" ||
+    name === "interact_with_process" ||
+    name === "read_process_output" ||
+    name === "list_sessions" ||
+    name === "force_terminate" ||
+    name === "list_processes"
+  ) {
+    const deviceId = strArg(args, "deviceId");
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : `No paired device available for ${name}.` },
+        true,
+      );
+    }
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+
+    const sessionId = strArg(args, "sessionId");
+    const pid = typeof args.pid === "number" && Number.isFinite(args.pid) ? Math.floor(args.pid) : undefined;
+    const timeoutMs =
+      typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
+        ? Math.floor(args.timeoutMs)
+        : undefined;
+
+    if (name === "start_process") {
+      const command = strArg(args, "command");
+      const cwd = strArg(args, "cwd");
+      if (!command) return textResult("command is required.", true);
+      if (cwd) {
+        const rawRoots = getRawAllowedRoots(device);
+        const cwdCheck = resolveLexicalConfinedPath(cwd, rawRoots);
+        if (!cwdCheck.ok) {
+          return textResult({ error: cwdCheck.reason, allowedRootsCount: rawRoots.length }, true);
+        }
+      }
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "terminal",
+        risk: spec.risk,
+        command,
+        ...(cwd ? { targetPath: cwd } : {}),
+        reason: "MCP start_process requested starting a background process",
+      });
+      if (gate) return gate;
+
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "process.start",
+        toolGroup: "terminal",
+        risk: spec.risk,
+        actor: tokenName,
+        command,
+        ...(cwd ? { path: cwd } : {}),
+        ...(timeoutMs !== undefined ? { content: JSON.stringify({ timeoutMs }) } : {}),
+        approvalGranted: true,
+        source: "mcp",
+      });
+      if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+      } catch {
+        return textResult({ deviceId: device.id, output: res.output ?? "" });
+      }
+    }
+
+    if (name === "interact_with_process") {
+      if (!sessionId && pid === undefined) return textResult("sessionId or pid is required.", true);
+      const inputText =
+        typeof args.input === "string" ? args.input : typeof args.text === "string" ? args.text : "";
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "terminal",
+        risk: spec.risk,
+        reason: `MCP interact_with_process requested input to process ${sessionId || String(pid)}`,
+      });
+      if (gate) return gate;
+
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "process.interact",
+        toolGroup: "terminal",
+        risk: spec.risk,
+        actor: tokenName,
+        sessionId: sessionId || String(pid),
+        text: inputText,
+        content: JSON.stringify({ ...(pid !== undefined ? { pid } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) }),
+        approvalGranted: true,
+        source: "mcp",
+      });
+      if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+      } catch {
+        return textResult({ deviceId: device.id, output: res.output ?? "" });
+      }
+    }
+
+    if (name === "read_process_output") {
+      if (!sessionId && pid === undefined) return textResult("sessionId or pid is required.", true);
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "process.read",
+        toolGroup: "terminal",
+        risk: "read",
+        actor: tokenName,
+        sessionId: sessionId || String(pid),
+        content: JSON.stringify({ ...(pid !== undefined ? { pid } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) }),
+        source: "mcp",
+      });
+      if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+      } catch {
+        return textResult({ deviceId: device.id, output: res.output ?? "" });
+      }
+    }
+
+    if (name === "list_sessions") {
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "process.sessions",
+        toolGroup: "terminal",
+        risk: "read",
+        actor: tokenName,
+        source: "mcp",
+      });
+      if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+      } catch {
+        return textResult({ deviceId: device.id, output: res.output ?? "" });
+      }
+    }
+
+    if (name === "force_terminate") {
+      if (!sessionId && pid === undefined) return textResult("sessionId or pid is required.", true);
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "terminal",
+        risk: spec.risk,
+        reason: `MCP force_terminate requested stopping process ${sessionId || String(pid)}`,
+      });
+      if (gate) return gate;
+
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "process.terminate",
+        toolGroup: "terminal",
+        risk: spec.risk,
+        actor: tokenName,
+        sessionId: sessionId || String(pid),
+        ...(pid !== undefined ? { content: JSON.stringify({ pid }) } : {}),
+        approvalGranted: true,
+        source: "mcp",
+      });
+      if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+      } catch {
+        return textResult({ deviceId: device.id, output: res.output ?? "" });
+      }
+    }
+
+    // list_processes
+    const limit = Math.max(1, Math.min(200, Math.floor(numArg(args, "limit", 50))));
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "process.list",
+      toolGroup: "monitoring",
+      risk: "read",
+      actor: tokenName,
+      content: JSON.stringify({ limit }),
+      source: "mcp",
+    });
+    if (!res.allowed) return textResult({ deviceId: device.id, error: res.reason }, true);
+    try {
+      return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>) });
+    } catch {
+      return textResult({ deviceId: device.id, output: res.output ?? "" });
+    }
+  }
+
+  if (
+    name === "read_file" ||
+    name === "read_multiple_files" ||
+    name === "write_file" ||
+    name === "edit_block" ||
+    name === "move_file" ||
+    name === "create_directory" ||
+    name === "list_directory" ||
+    name === "get_file_info" ||
+    name === "download_file" ||
+    name === "open_file" ||
+    name === "search_files" ||
+    name === "start_search" ||
+    name === "get_more_search_results" ||
+    name === "stop_search"
+  ) {
+    const deviceId = strArg(args, "deviceId");
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : `No paired device available for ${name}.` },
+        true,
+      );
+    }
+
+    const rawRoots = getRawAllowedRoots(device);
+    const defaultRoot = rawRoots[0] ?? "";
+    const dispatchRemote = async (dispatchPayload: {
+      toolName: string;
+      toolGroup: "files" | "browser";
+      path?: string;
+      destination?: string;
+      content?: string;
+      oldText?: string;
+      newText?: string;
+      query?: string;
+      url?: string;
+      sessionId?: string;
+      approvalGranted?: boolean;
+    }): Promise<McpToolResult | null> => {
+      if (
+        !store.dispatchMcpToolCall ||
+        (device as { liveTunnelConnected?: boolean }).liveTunnelConnected !== true
+      ) {
+        return null;
+      }
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: dispatchPayload.toolName,
+        toolGroup: dispatchPayload.toolGroup,
+        risk: spec.risk,
+        actor: tokenName,
+        ...(dispatchPayload.path !== undefined ? { path: dispatchPayload.path } : {}),
+        ...(dispatchPayload.destination !== undefined ? { destination: dispatchPayload.destination } : {}),
+        ...(dispatchPayload.content !== undefined ? { content: dispatchPayload.content } : {}),
+        ...(dispatchPayload.oldText !== undefined ? { oldText: dispatchPayload.oldText } : {}),
+        ...(dispatchPayload.newText !== undefined ? { newText: dispatchPayload.newText } : {}),
+        ...(dispatchPayload.query !== undefined ? { query: dispatchPayload.query } : {}),
+        ...(dispatchPayload.url !== undefined ? { url: dispatchPayload.url } : {}),
+        ...(dispatchPayload.sessionId !== undefined ? { sessionId: dispatchPayload.sessionId } : {}),
+        ...(dispatchPayload.approvalGranted !== undefined ? { approvalGranted: dispatchPayload.approvalGranted } : {}),
+        source: "mcp",
+      });
+      if (spec.effect === "change" || !res.allowed) {
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: res.allowed ? "allowed" : "denied",
+          reason: res.reason,
+          ...(dispatchPayload.path ? { path: dispatchPayload.path } : {}),
+        });
+      }
+      if (!res.allowed) {
+        return textResult({ deviceId: device.id, allowed: false, error: res.reason, viaAgent: true }, true);
+      }
+      try {
+        return textResult({ deviceId: device.id, deviceName: device.name, ...(JSON.parse(res.output ?? "{}") as Record<string, unknown>), viaAgent: true });
+      } catch {
+        return textResult({ deviceId: device.id, deviceName: device.name, output: res.output ?? "", viaAgent: true });
+      }
+    };
+
+    if (name === "open_file") {
+      const targetUrl = strArg(args, "url");
+      const targetPath = strArg(args, "path");
+      if (!targetUrl && !targetPath) return textResult("path or url is required.", true);
+      if (targetUrl) {
+        const check = validateWebLinkUrl(targetUrl);
+        if (!check.ok) return textResult({ error: check.reason }, true);
+      } else {
+        const check = resolveLexicalConfinedPath(targetPath, rawRoots);
+        if (!check.ok) return textResult({ error: check.reason, allowedRootsCount: rawRoots.length }, true);
+      }
+      const remoteRes = await dispatchRemote({
+        toolName: "files.open",
+        toolGroup: "files",
+        ...(targetPath ? { path: targetPath } : {}),
+        ...(targetUrl ? { url: targetUrl } : {}),
+      });
+      if (remoteRes) return remoteRes;
+      return textResult({ error: "Agent live tunnel is offline; cannot open file or URL on device.", deviceId: device.id }, true);
+    }
+
+    if (name === "download_file") {
+      const rawUrl = strArg(args, "url");
+      const destPath = strArg(args, "path") || strArg(args, "destination");
+      if (!rawUrl || !destPath) return textResult("url and path are required.", true);
+      const urlCheck = validateWebLinkUrl(rawUrl);
+      if (!urlCheck.ok) return textResult({ error: urlCheck.reason }, true);
+      const destCheck = resolveLexicalConfinedPath(destPath, rawRoots);
+      if (!destCheck.ok) return textResult({ error: destCheck.reason, allowedRootsCount: rawRoots.length }, true);
+
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "files",
+        risk: spec.risk,
+        targetPath: destCheck.fullPath,
+        reason: `MCP download_file requested saving ${urlCheck.url}`,
+      });
+      if (gate) return gate;
+
+      const maxBytes =
+        typeof args.maxBytes === "number" && Number.isFinite(args.maxBytes) && args.maxBytes > 0
+          ? Math.min(500 * 1024 * 1024, Math.floor(args.maxBytes))
+          : undefined;
+      const remoteRes = await dispatchRemote({
+        toolName: "files.download",
+        toolGroup: "files",
+        path: destPath,
+        url: urlCheck.url,
+        ...(maxBytes !== undefined ? { content: JSON.stringify({ maxBytes }) } : {}),
+        approvalGranted: true,
+      });
+      if (remoteRes) return remoteRes;
+      return textResult({ error: "Agent live tunnel is offline; cannot download file to device.", deviceId: device.id }, true);
+    }
+
+    if (name === "get_more_search_results" || name === "stop_search") {
+      const searchId = strArg(args, "searchId");
+      if (!searchId) return textResult("searchId is required.", true);
+      const opts: Record<string, unknown> = {};
+      if (typeof args.offset === "number" && Number.isFinite(args.offset)) opts["offset"] = args.offset;
+      if (typeof args.length === "number" && Number.isFinite(args.length)) opts["length"] = args.length;
+      const remoteRes = await dispatchRemote({
+        toolName: name === "get_more_search_results" ? "search.results" : "search.stop",
+        toolGroup: "files",
+        sessionId: searchId,
+        ...(Object.keys(opts).length > 0 ? { content: JSON.stringify(opts) } : {}),
+      });
+      if (remoteRes) return remoteRes;
+      return textResult({ error: "Agent live tunnel is offline; search session unavailable.", deviceId: device.id }, true);
+    }
+
+    if (name === "start_search" || name === "search_files") {
+      const pattern = strArg(args, "pattern") || strArg(args, "query");
+      const targetPath = strArg(args, "path") || defaultRoot;
+      if (!pattern) return textResult("pattern (or query) is required.", true);
+      if (!targetPath) return textResult("path is required.", true);
+      const check = resolveLexicalConfinedPath(targetPath, rawRoots);
+      if (!check.ok) return textResult({ error: check.reason, allowedRootsCount: rawRoots.length }, true);
+
+      if (name === "start_search") {
+        const searchOpts: Record<string, unknown> = {
+          ...(typeof args.searchType === "string" ? { searchType: args.searchType } : {}),
+          ...(typeof args.filePattern === "string" ? { filePattern: args.filePattern } : {}),
+          ...(typeof args.ignoreCase === "boolean" ? { ignoreCase: args.ignoreCase } : {}),
+          ...(typeof args.literalSearch === "boolean" ? { literalSearch: args.literalSearch } : {}),
+          ...(typeof args.maxResults === "number" ? { maxResults: args.maxResults } : {}),
+        };
+        const remoteRes = await dispatchRemote({
+          toolName: "search.start",
+          toolGroup: "files",
+          path: targetPath,
+          query: pattern,
+          ...(Object.keys(searchOpts).length > 0 ? { content: JSON.stringify(searchOpts) } : {}),
+        });
+        if (remoteRes) return remoteRes;
+      } else {
+        const remoteRes = await dispatchRemote({
+          toolName: "files.search",
+          toolGroup: "files",
+          path: targetPath,
+          query: pattern,
+        });
+        if (remoteRes) return remoteRes;
+      }
+      // Fallback search via local confined paths if tunnel offline (works in single-host / test stores)
+      const allowedRoots = getAllowedRoots(device);
+      const resolved = resolveConfinedPath(targetPath, allowedRoots, false);
+      if (!resolved.ok) return textResult({ error: resolved.reason, allowedRootsCount: allowedRoots.length }, true);
+      const needle = pattern.toLowerCase();
+      const matches: Array<{ path: string; matchType: "filename" | "content"; line?: number; preview?: string }> = [];
+      const visited = new Set<string>();
+      const walk = (dir: string, depth: number) => {
+        if (depth > 6 || matches.length >= 100) return;
+        let realDir: string;
+        try {
+          realDir = fs.realpathSync(dir);
+        } catch {
+          return;
+        }
+        if (visited.has(realDir) || !isInsideRoot(realDir, resolved.root)) return;
+        visited.add(realDir);
+        let dirEntries: fs.Dirent[];
+        try {
+          dirEntries = fs.readdirSync(realDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of dirEntries) {
+          if (matches.length >= 100) break;
+          if (entry.name === "node_modules" || entry.name === ".git") continue;
+          const full = path.join(realDir, entry.name);
+          let realEntry: string;
+          try {
+            realEntry = fs.realpathSync(full);
+          } catch {
+            continue;
+          }
+          if (!isInsideRoot(realEntry, resolved.root)) continue;
+          if (entry.name.toLowerCase().includes(needle)) {
+            matches.push({ path: realEntry, matchType: "filename" });
+          }
+          if (entry.isDirectory()) {
+            walk(realEntry, depth + 1);
+          } else if (entry.isFile() && matches.length < 100) {
+            try {
+              const stat = fs.statSync(realEntry);
+              if (stat.size <= MAX_FILE_BYTES) {
+                const raw = fs.readFileSync(realEntry, "utf8");
+                if (!raw.includes("\0")) {
+                  const lines = raw.split(/\r?\n/);
+                  for (let i = 0; i < lines.length; i += 1) {
+                    if (lines[i]!.toLowerCase().includes(needle)) {
+                      matches.push({
+                        path: realEntry,
+                        matchType: "content",
+                        line: i + 1,
+                        preview: redactSensitiveOutput(lines[i]!.slice(0, 180)).text,
+                      });
+                      break;
+                    }
+                  }
+                }
+              }
+            } catch {
+              // ignore unreadable file
+            }
+          }
+        }
+      };
+      walk(resolved.fullPath, 0);
+      return textResult({ deviceId: device.id, root: resolved.fullPath, pattern, results: matches, matches, viaAgent: false });
+    }
+
+    if (name === "read_multiple_files") {
+      const paths = asStringArray(args.paths, 25);
+      if (paths.length === 0) return textResult("paths is required.", true);
+      if (paths.length > 20) return textResult({ error: "max-20-files-exceeded" }, true);
+      for (const p of paths) {
+        const check = resolveLexicalConfinedPath(p, rawRoots);
+        if (!check.ok) return textResult({ error: check.reason, path: p, allowedRootsCount: rawRoots.length }, true);
+      }
+      const remoteRes = await dispatchRemote({
+        toolName: "files.read_many",
+        toolGroup: "files",
+        content: JSON.stringify({ paths }),
+      });
+      if (remoteRes) return remoteRes;
+
+      const allowedRoots = getAllowedRoots(device);
+      let totalRedacted = 0;
+      const files = paths.map((rawItem) => {
+        const resolved = resolveConfinedPath(rawItem, allowedRoots, false);
+        if (!resolved.ok) return { path: rawItem, ok: false, error: resolved.reason };
+        try {
+          const stat = fs.statSync(resolved.fullPath);
+          if (stat.isDirectory()) return { path: resolved.fullPath, ok: false, error: "path-is-directory" };
+          if (stat.size > MAX_FILE_BYTES) return { path: resolved.fullPath, ok: false, error: "file-too-large" };
+          const redacted = redactSensitiveOutput(fs.readFileSync(resolved.fullPath, "utf8"));
+          totalRedacted += redacted.redactedCount;
+          return { path: resolved.fullPath, ok: true, size: stat.size, content: redacted.text };
+        } catch (err) {
+          return { path: resolved.fullPath, ok: false, error: err instanceof Error ? err.message : "read-failed" };
+        }
+      });
+      return textResult({
+        deviceId: device.id,
+        files,
+        count: files.length,
+        succeededCount: files.filter((f) => f.ok).length,
+        redactedCount: totalRedacted,
+      });
+    }
+
+    // Remaining single-path file operations
+    const sourcePath = strArg(args, "source") || strArg(args, "path") || (name === "list_directory" ? defaultRoot : "");
+    const destPath = strArg(args, "destination");
+    if (!sourcePath) return textResult("path is required.", true);
+    const lexical = resolveLexicalConfinedPath(sourcePath, rawRoots);
+    if (!lexical.ok) return textResult({ error: lexical.reason, allowedRootsCount: rawRoots.length }, true);
+
+    if (name === "move_file") {
+      if (!destPath) return textResult("destination is required.", true);
+      const destLexical = resolveLexicalConfinedPath(destPath, rawRoots);
+      if (!destLexical.ok) return textResult({ error: destLexical.reason, allowedRootsCount: rawRoots.length }, true);
+    }
+
+    if (spec.effect === "change") {
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "files",
+        risk: spec.risk,
+        targetPath: lexical.fullPath,
+        reason: `MCP ${name} requested file modification`,
+      });
+      if (gate) return gate;
+    }
+
+    if (name === "read_file") {
+      const opts: Record<string, unknown> = {};
+      if (typeof args.offset === "number" && Number.isFinite(args.offset)) opts["offset"] = args.offset;
+      if (typeof args.length === "number" && Number.isFinite(args.length)) opts["length"] = args.length;
+      const remoteRes = await dispatchRemote({
+        toolName: "files.read",
+        toolGroup: "files",
+        path: sourcePath,
+        ...(Object.keys(opts).length > 0 ? { content: JSON.stringify(opts) } : {}),
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "write_file") {
+      const content = typeof args.content === "string" ? args.content : "";
+      const isAppend = args.mode === "append" || args.append === true;
+      const remoteRes = await dispatchRemote({
+        toolName: "files.write",
+        toolGroup: "files",
+        path: sourcePath,
+        content,
+        ...(isAppend ? { query: "append" } : {}),
+        approvalGranted: true,
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "edit_block") {
+      const oldText = typeof args.oldText === "string" ? args.oldText : typeof args.old_string === "string" ? args.old_string : "";
+      const newText = typeof args.newText === "string" ? args.newText : typeof args.new_string === "string" ? args.new_string : "";
+      if (!oldText) return textResult("oldText is required.", true);
+      const remoteRes = await dispatchRemote({
+        toolName: "files.edit",
+        toolGroup: "files",
+        path: sourcePath,
+        oldText,
+        newText,
+        approvalGranted: true,
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "move_file") {
+      const remoteRes = await dispatchRemote({
+        toolName: "files.rename",
+        toolGroup: "files",
+        path: sourcePath,
+        destination: destPath,
+        approvalGranted: true,
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "create_directory") {
+      const remoteRes = await dispatchRemote({
+        toolName: "files.mkdir",
+        toolGroup: "files",
+        path: sourcePath,
+        approvalGranted: true,
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "list_directory") {
+      const depth = typeof args.depth === "number" && Number.isFinite(args.depth) ? Math.max(1, Math.min(10, Math.floor(args.depth))) : 1;
+      const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.max(1, Math.min(2000, Math.floor(args.limit))) : 500;
+      const remoteRes = await dispatchRemote({
+        toolName: "files.list",
+        toolGroup: "files",
+        path: sourcePath,
+        content: JSON.stringify({ depth, limit }),
+      });
+      if (remoteRes) return remoteRes;
+    } else if (name === "get_file_info") {
+      const remoteRes = await dispatchRemote({
+        toolName: "files.info",
+        toolGroup: "files",
+        path: sourcePath,
+      });
+      if (remoteRes) return remoteRes;
+    }
+
+    // Local confined fallback for tests/host execution when live WebSocket tunnel is not connected
+    const allowedRoots = getAllowedRoots(device);
+    const allowMissing = name === "write_file" || name === "create_directory";
+    const resolved = resolveConfinedPath(sourcePath, allowedRoots, allowMissing);
+    if (!resolved.ok) {
+      return textResult({ error: resolved.reason, allowedRootsCount: allowedRoots.length }, true);
+    }
+    try {
+      if (name === "read_file") {
+        const stat = fs.statSync(resolved.fullPath);
+        if (stat.isDirectory()) return textResult("Path is a directory.", true);
+        if (stat.size > MAX_FILE_BYTES) return textResult("File exceeds 512 KB read cap.", true);
+        const content = fs.readFileSync(resolved.fullPath, "utf8");
+        const redacted = redactSensitiveOutput(content);
+        return textResult({ path: resolved.fullPath, size: stat.size, content: redacted.text, redactedCount: redacted.redactedCount });
+      }
+      if (name === "write_file") {
+        const content = typeof args.content === "string" ? args.content : "";
+        const isAppend = args.mode === "append" || args.append === true;
+        if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) return textResult("Content exceeds 512 KB cap.", true);
+        fs.mkdirSync(path.dirname(resolved.fullPath), { recursive: true });
+        if (isAppend) fs.appendFileSync(resolved.fullPath, content, "utf8");
+        else fs.writeFileSync(resolved.fullPath, content, "utf8");
+        return textResult({ path: resolved.fullPath, mode: isAppend ? "append" : "rewrite", bytesWritten: Buffer.byteLength(content, "utf8") });
+      }
+      if (name === "edit_block") {
+        const oldText = typeof args.oldText === "string" ? args.oldText : typeof args.old_string === "string" ? args.old_string : "";
+        const newText = typeof args.newText === "string" ? args.newText : typeof args.new_string === "string" ? args.new_string : "";
+        const current = fs.readFileSync(resolved.fullPath, "utf8");
+        const matchesCount = current.split(oldText).length - 1;
+        if (matchesCount !== 1) return textResult(`Expected exactly 1 match for oldText, found ${matchesCount}.`, true);
+        const updated = current.replace(oldText, newText);
+        fs.writeFileSync(resolved.fullPath, updated, "utf8");
+        return textResult({ path: resolved.fullPath, bytesWritten: Buffer.byteLength(updated, "utf8") });
+      }
+      if (name === "move_file") {
+        const destResolved = resolveConfinedPath(destPath, allowedRoots, true);
+        if (!destResolved.ok) return textResult({ error: destResolved.reason }, true);
+        fs.mkdirSync(path.dirname(destResolved.fullPath), { recursive: true });
+        fs.renameSync(resolved.fullPath, destResolved.fullPath);
+        return textResult({ from: resolved.fullPath, to: destResolved.fullPath });
+      }
+      if (name === "create_directory") {
+        fs.mkdirSync(resolved.fullPath, { recursive: true });
+        return textResult({ path: resolved.fullPath, created: true });
+      }
+      if (name === "list_directory") {
+        const entries = fs.readdirSync(resolved.fullPath, { withFileTypes: true }).slice(0, 500);
+        return textResult({
+          path: resolved.fullPath,
+          depth: 1,
+          entries: entries.map((e) => ({
+            name: e.name,
+            path: path.join(resolved.fullPath, e.name),
+            type: e.isDirectory() ? "directory" : e.isSymbolicLink() ? "symlink" : "file",
+          })),
+        });
+      }
+      if (name === "get_file_info") {
+        const stat = fs.statSync(resolved.fullPath);
+        const perm = `0${(stat.mode & 0o777).toString(8).padStart(3, "0")}`;
+        return textResult({
+          path: resolved.fullPath,
+          name: path.basename(resolved.fullPath),
+          type: stat.isDirectory() ? "directory" : "file",
+          size: stat.size,
+          createdAt: stat.birthtime.toISOString(),
+          modifiedAt: stat.mtime.toISOString(),
+          accessedAt: stat.atime.toISOString(),
+          modeOctal: perm,
+        });
+      }
+    } catch (error) {
+      return textResult({ error: error instanceof Error ? error.message : "file-operation-failed" }, true);
+    }
   }
 
   // ── Password Generator (NEVER persisted or logged) ───────────────────────

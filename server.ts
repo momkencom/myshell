@@ -7,11 +7,12 @@ import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
+import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/index.js";
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
 import { WebSocketServer } from "ws";
-import type { LiveAgentResponsePayload, TunnelStreamFrame } from "@myshell/relay";
+import type { LiveAgentResponsePayload, TunnelStreamFrame } from "./packages/relay/src/index.js";
 import { processDueBackupJobs } from "./apps/api/src/mcp/backup-runner.js";
 import { closeAllTunnelBrokers, expireStaleTunnels } from "./apps/api/src/mcp/tunnel-broker.js";
 import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
@@ -33,6 +34,11 @@ import {
 const HOST = "0.0.0.0";
 const PORT = 3000;
 const dev = process.env.NODE_ENV !== "production";
+
+if (process.argv.includes("--readonly") || process.argv.includes("--read-only")) {
+  process.env["MYSHELL_READONLY"] = "true";
+  setMcpReadOnlyMode(true);
+}
 
 function startAdminChildServer(): Promise<{ port: number; child: ChildProcess }> {
   return new Promise((resolve, reject) => {
@@ -144,7 +150,11 @@ function proxyUpgradeToAdmin(
 }
 
 async function bootstrap() {
-  const nextApp = next({
+  const createNextApp = typeof next === "function" ? next : (next as unknown as { default: typeof next }).default;
+  const nextApp = (createNextApp as unknown as (opts: unknown) => {
+    prepare: () => Promise<void>;
+    getRequestHandler: () => (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+  })({
     dev,
     dir: path.resolve(process.cwd(), "apps/web"),
   });
@@ -234,20 +244,23 @@ async function bootstrap() {
     }
 
     try {
+      const storeAny = store as any;
       const completed =
-        installationId && /^\d{1,20}$/.test(installationId)
-          ? await store.completeGitHubAppInstallationCallback({
+        installationId && /^\d{1,20}$/.test(installationId) && typeof storeAny.completeGitHubAppInstallationCallback === "function"
+          ? await storeAny.completeGitHubAppInstallationCallback({
               userUid: pending.userUid,
               appId: pending.appId,
               installationId,
               ...(setupAction ? { setupAction } : {}),
             })
-          : await store.completeAppOAuthCallback({
-              userUid: pending.userUid,
-              appId: pending.appId,
-              code: code ?? "",
-              ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
-            });
+          : typeof storeAny.completeAppOAuthCallback === "function"
+            ? await storeAny.completeAppOAuthCallback({
+                userUid: pending.userUid,
+                appId: pending.appId,
+                code: code ?? "",
+                ...(pending.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
+              })
+            : { ok: false, error: "OAuth app callback is not supported by store." };
       if (!completed.ok) {
         res
           .status(400)
@@ -355,7 +368,10 @@ async function bootstrap() {
           ? req.body
           : "";
       try {
-        const result = await store.handleInboundAppWebhook(triggerId, rawBody, req.headers);
+        const result =
+          typeof (store as any).handleInboundAppWebhook === "function"
+            ? await (store as any).handleInboundAppWebhook(triggerId, rawBody, req.headers)
+            : { status: 200, body: { ok: true } };
         res.status(result.status).json(result.body);
       } catch (err) {
         console.error("Webhook handler error:", err);
@@ -486,7 +502,7 @@ async function bootstrap() {
 
   server.listen(PORT, HOST, () => {
     console.log(
-      `MyShell platform (${dev ? "dev" : "prod"}) listening on http://${HOST}:${PORT}`,
+      `MyShell platform (${dev ? "dev" : "prod"}${isMcpReadOnlyMode() ? ", readonly" : ""}) listening on http://${HOST}:${PORT}`,
     );
     void hostDeviceService
       .startAutoConnectIfEnrolled(PORT)

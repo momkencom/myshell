@@ -7,6 +7,7 @@ import path from "node:path";
 import { db, users } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { createMcpHttpHandler, MCP_SUPPORTED_SCOPES } from "./mcp-http.handler.js";
+import { setMcpReadOnlyMode } from "@myshell/security";
 
 type TestDevice = NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>;
 
@@ -174,6 +175,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(body.result?.tools?.map((tool) => tool.name)).toEqual([
       "myshell.list_devices",
       "myshell.get_device",
+      "list_devices",
     ]);
   });
 
@@ -488,8 +490,8 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(108);
-    expect(names.size).toBe(108);
+    expect(tools.length).toBe(130);
+    expect(names.size).toBe(130);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
@@ -509,6 +511,29 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(names.has("util_hash_digest")).toBe(true);
     expect(names.has("ops_cron_explain")).toBe(true);
     expect(names.has("net_dns_lookup")).toBe(true);
+    // 22 Paired-computer tools
+    expect(names.has("run_command")).toBe(true);
+    expect(names.has("start_process")).toBe(true);
+    expect(names.has("interact_with_process")).toBe(true);
+    expect(names.has("read_process_output")).toBe(true);
+    expect(names.has("list_sessions")).toBe(true);
+    expect(names.has("force_terminate")).toBe(true);
+    expect(names.has("list_processes")).toBe(true);
+    expect(names.has("read_file")).toBe(true);
+    expect(names.has("read_multiple_files")).toBe(true);
+    expect(names.has("write_file")).toBe(true);
+    expect(names.has("edit_block")).toBe(true);
+    expect(names.has("move_file")).toBe(true);
+    expect(names.has("create_directory")).toBe(true);
+    expect(names.has("list_directory")).toBe(true);
+    expect(names.has("get_file_info")).toBe(true);
+    expect(names.has("download_file")).toBe(true);
+    expect(names.has("open_file")).toBe(true);
+    expect(names.has("search_files")).toBe(true);
+    expect(names.has("start_search")).toBe(true);
+    expect(names.has("get_more_search_results")).toBe(true);
+    expect(names.has("stop_search")).toBe(true);
+    expect(names.has("list_devices")).toBe(true);
 
     const hashJson = await callTool(1001, "util_hash_digest", { text: "myshell", algorithm: "sha256" });
     expect(hashJson.result?.isError).toBeUndefined();
@@ -1083,7 +1108,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       };
     };
     const tools = listJson.result?.tools ?? [];
-    expect(tools.length).toBe(108);
+    expect(tools.length).toBe(130);
     const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
     const execTool = tools.find((t) => t.name === "myshell.device_exec");
     const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");
@@ -1386,5 +1411,186 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       ((await allowedInstall.json()) as { result?: { content?: Array<{ text: string }> } }).result?.content?.[0]?.text ?? "{}",
     ) as { installed?: boolean };
     expect(allowedPayload.installed).toBe(true);
+  });
+
+  it("exposes paired-computer tools and switches off mutating tools when started in --readonly mode", async () => {
+    const controlledDevice: TestDevice = {
+      id: "dev-paired",
+      name: "Paired Workstation",
+      platform: "linux",
+      status: "online",
+      hostname: "workstation.local",
+      agentVersion: "1.0.0",
+      lastHeartbeatAt: "2026-12-24T00:00:00.000Z",
+      enrolledAt: "2026-12-01T00:00:00.000Z",
+      liveTunnelConnected: true,
+      trustLevel: 4,
+      policy: {
+        mode: "restricted",
+        shellEnabled: false,
+        requireApprovalFor: ["write", "destructive", "privileged"],
+        allowedPaths: ["/workspace"],
+        allowedCommands: ["uptime", "date"],
+        blockedCommands: ["rm -rf"],
+      },
+    } as unknown as TestDevice;
+
+    const dispatchMcpToolCall = vi.fn().mockImplementation(async (_uid: string, req: Record<string, unknown>) => {
+      if (req.toolName === "command.exec") {
+        return {
+          allowed: true,
+          reason: "permitted",
+          lifecycleState: "completed",
+          output: JSON.stringify({ exitCode: 0, stdout: "up 5 days\n" }),
+          redactedCount: 0,
+        };
+      }
+      return { allowed: true, reason: "permitted", output: JSON.stringify({ ok: true }) };
+    });
+
+    const store = {
+      verifyMcpToken: async (tok: string) => ({
+        token: { scopes: [...MCP_SUPPORTED_SCOPES] },
+        userUid: "user-a",
+      }),
+      listDevices: async () => [controlledDevice],
+      getDevice: async () => controlledDevice,
+      dispatchMcpToolCall,
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing server address");
+    const endpoint = `http://127.0.0.1:${addr.port}/mcp`;
+
+    const reqHeaders = {
+      Authorization: "Bearer valid-token",
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2025-11-25",
+    };
+
+    // 1. Call list_devices directly in standard mode
+    const listDevRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_devices", arguments: {} },
+      }),
+    });
+    const listDevJson = (await listDevRes.json()) as { result?: { content?: Array<{ text: string }> } };
+    const listDevPayload = JSON.parse(listDevJson.result?.content?.[0]?.text ?? "{}") as {
+      devices?: Array<{ id: string; name: string }>;
+      onlineCount?: number;
+    };
+    expect(listDevPayload.devices?.[0]?.id).toBe("dev-paired");
+    expect(listDevPayload.onlineCount).toBe(1);
+
+    // 2. Call run_command in standard mode
+    const runCmdRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "run_command", arguments: { command: "uptime" } },
+      }),
+    });
+    const runCmdJson = (await runCmdRes.json()) as { result?: { content?: Array<{ text: string }> } };
+    expect(runCmdJson.result?.content?.[0]?.text).toContain("up 5 days");
+
+    // 3. Switch to --readonly mode and verify tools/list and tools/call
+    setMcpReadOnlyMode(true);
+    try {
+      const roListRes = await fetch(endpoint, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+      });
+      const roListJson = (await roListRes.json()) as {
+        result?: { tools?: Array<{ name: string }> };
+      };
+      const roTools = roListJson.result?.tools ?? [];
+      const roToolNames = new Set(roTools.map((t) => t.name));
+
+      // 9 Mutating computer tools MUST be switched OFF in --readonly mode
+      const offTools = [
+        "run_command",
+        "start_process",
+        "interact_with_process",
+        "force_terminate",
+        "write_file",
+        "edit_block",
+        "move_file",
+        "create_directory",
+        "download_file",
+      ];
+      for (const off of offTools) {
+        expect(roToolNames.has(off)).toBe(false);
+      }
+
+      // 13 Read/Open computer tools MUST remain ON in --readonly mode
+      const onTools = [
+        "read_process_output",
+        "list_sessions",
+        "list_processes",
+        "read_file",
+        "read_multiple_files",
+        "list_directory",
+        "get_file_info",
+        "open_file",
+        "search_files",
+        "start_search",
+        "get_more_search_results",
+        "stop_search",
+        "list_devices",
+      ];
+      for (const on of onTools) {
+        expect(roToolNames.has(on)).toBe(true);
+      }
+
+      // Attempting to call an offInReadOnly tool returns error -32601
+      const blockedCall = await fetch(endpoint, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "run_command", arguments: { command: "uptime" } },
+        }),
+      });
+      const blockedJson = (await blockedCall.json()) as {
+        error?: { code: number; message: string };
+      };
+      expect(blockedJson.error?.code).toBe(-32601);
+      expect(blockedJson.error?.message).toContain("switched off in --readonly mode");
+
+      // Calling a read/open tool like list_devices in --readonly mode still succeeds
+      const allowedRoCall = await fetch(endpoint, {
+        method: "POST",
+        headers: reqHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: { name: "list_devices", arguments: {} },
+        }),
+      });
+      const allowedRoJson = (await allowedRoCall.json()) as {
+        result?: { content?: Array<{ text: string }> };
+      };
+      expect(allowedRoJson.result?.content?.[0]?.text).toContain("dev-paired");
+    } finally {
+      setMcpReadOnlyMode(null);
+    }
   });
 });

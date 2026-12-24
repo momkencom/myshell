@@ -89,6 +89,14 @@ const FULL_ACCESS_CLI_PRESET = [
 ];
 
 const MAIN_QUICK_TOOLS: Array<{ name: string; label: string; group: string }> = [
+  { name: "run_command", label: "run_command", group: "Computer" },
+  { name: "start_process", label: "start_process", group: "Computer" },
+  { name: "list_sessions", label: "list_sessions", group: "Computer" },
+  { name: "list_processes", label: "list_processes", group: "Computer" },
+  { name: "list_devices", label: "list_devices", group: "Computer" },
+  { name: "read_file", label: "read_file", group: "Computer" },
+  { name: "list_directory", label: "list_directory", group: "Computer" },
+  { name: "search_files", label: "search_files", group: "Computer" },
   { name: "command_exec", label: "command_exec", group: "CLI" },
   { name: "myshell.command_exec", label: "myshell.command_exec", group: "CLI" },
   { name: "command_exec_many", label: "command_exec_many", group: "CLI" },
@@ -193,6 +201,49 @@ function buildDefaultArgs(toolName: string, device: DeviceRecord | undefined, al
       return { json: '{"myshell":"mcp","oauth":2.1}', compact: false };
     case "myshell.generate_password":
       return { length: 24, includeSymbols: true };
+    case "run_command":
+      return { ...(deviceId ? { deviceId } : {}), command: "uptime" };
+    case "start_process":
+      return { ...(deviceId ? { deviceId } : {}), command: "node -i", timeoutMs: 1500 };
+    case "interact_with_process":
+      return { ...(deviceId ? { deviceId } : {}), sessionId: "", input: "1 + 1\n", timeoutMs: 1500 };
+    case "read_process_output":
+    case "force_terminate":
+      return { ...(deviceId ? { deviceId } : {}), sessionId: "" };
+    case "list_sessions":
+      return deviceId ? { deviceId } : {};
+    case "list_processes":
+      return { ...(deviceId ? { deviceId } : {}), limit: 25 };
+    case "list_devices":
+      return {};
+    case "read_file":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/README.md`, offset: 0, length: 200 };
+    case "read_multiple_files":
+      return { ...(deviceId ? { deviceId } : {}), paths: [`${rootPath.replace(/\/$/, "")}/README.md`] };
+    case "write_file":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/myshell-note.txt`, content: "Hello\n", mode: "rewrite" };
+    case "edit_block":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/myshell-note.txt`, oldText: "Hello", newText: "Updated" };
+    case "move_file":
+      return { ...(deviceId ? { deviceId } : {}), source: `${rootPath.replace(/\/$/, "")}/old.txt`, destination: `${rootPath.replace(/\/$/, "")}/new.txt` };
+    case "create_directory":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/myshell-temp` };
+    case "list_directory":
+      return { ...(deviceId ? { deviceId } : {}), path: rootPath, depth: 2, limit: 200 };
+    case "get_file_info":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/README.md` };
+    case "download_file":
+      return { ...(deviceId ? { deviceId } : {}), url: "https://example.com/file.txt", path: `${rootPath.replace(/\/$/, "")}/file.txt` };
+    case "open_file":
+      return { ...(deviceId ? { deviceId } : {}), path: `${rootPath.replace(/\/$/, "")}/README.md` };
+    case "search_files":
+      return { ...(deviceId ? { deviceId } : {}), path: rootPath, pattern: "status" };
+    case "start_search":
+      return { ...(deviceId ? { deviceId } : {}), path: rootPath, pattern: "status", searchType: "both", ignoreCase: true };
+    case "get_more_search_results":
+      return { ...(deviceId ? { deviceId } : {}), searchId: "", offset: 0, length: 50 };
+    case "stop_search":
+      return { ...(deviceId ? { deviceId } : {}), searchId: "" };
     case "skills_list":
     case "myshell.skills_list":
       return deviceId ? { deviceId } : {};
@@ -243,7 +294,7 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
   const [connecting, setConnecting] = React.useState(false);
   const [savingClientTrust, setSavingClientTrust] = React.useState(false);
   const [allKnownScopes, setAllKnownScopes] = React.useState<string[]>([]);
-  const [totalServerTools, setTotalServerTools] = React.useState<number>(108);
+  const [totalServerTools, setTotalServerTools] = React.useState<number>(130);
 
   const [showDiscovery, setShowDiscovery] = React.useState(false);
   const [discoveryMeta, setDiscoveryMeta] = React.useState<Record<string, unknown> | null>(null);
