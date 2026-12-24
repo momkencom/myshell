@@ -5,18 +5,20 @@
   "type": "module",
   "main": "./src/index.ts",
   "bin": {
-    "myshell": "./src/myshell.ts",
-    "myshell-agent": "./src/cli.ts"
+    "myshell": "./bin/myshell.mjs",
+    "myshell-agent": "./bin/myshell-agent.mjs"
   },
   "dependencies": {
     "@myshell/contracts": "*",
     "@myshell/platform-adapters": "*",
     "@myshell/security": "*",
+    "tsx": "^4.23.15",
     "ws": "^8.23.2"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "cli": "tsx src/myshell.ts"
+    "cli": "node --import tsx src/myshell.ts",
+    "agent:cli": "node --import tsx src/cli.ts"
   }
 }
