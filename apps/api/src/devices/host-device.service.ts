@@ -280,6 +280,7 @@ export class HostDeviceService implements OnModuleDestroy {
       const deviceId = collision
         ? `${baseId}-${crypto.randomBytes(3).toString("hex")}`
         : baseId;
+      const workspaceTrustLevel = await this.store.getWorkspaceTrustLevel(user.uid);
 
       device = {
         id: deviceId,
@@ -292,6 +293,7 @@ export class HostDeviceService implements OnModuleDestroy {
         lastHeartbeatAt: now,
         enrolledAt: now,
         activeSessionsCount: 0,
+        trustLevel: workspaceTrustLevel,
         policy: buildDefaultHostPolicy(machine.platform),
         ...(metrics ? { metrics } : {}),
       };

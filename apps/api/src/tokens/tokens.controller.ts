@@ -6,11 +6,12 @@ import {
   Inject,
   NotFoundException,
   Param,
+  Patch,
   Post,
   UseGuards,
 } from "@nestjs/common";
-import type { McpTokenPresetRecord } from "@myshell/contracts";
-import { filterAllowedMcpScopes, MCP_SUITE_SCOPES } from "@myshell/security";
+import type { McpTokenPresetRecord, TrustLevel } from "@myshell/contracts";
+import { filterAllowedMcpScopes, isValidTrustLevel, MCP_SUITE_SCOPES } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -147,6 +148,7 @@ export class TokensController {
       preset?: string;
       expiresInDays?: number | null;
       rateLimitPerMin?: number;
+      trustLevel?: TrustLevel | null;
     },
   ) {
     const rawName = typeof body?.name === "string" ? body.name.trim() : "";
@@ -183,12 +185,37 @@ export class TokensController {
     }
     const rateLimitPerMin = Math.floor(rawRate);
 
+    const rawTrust = body?.trustLevel;
+    if (rawTrust !== undefined && rawTrust !== null && !isValidTrustLevel(rawTrust)) {
+      throw new BadRequestException({ error: "invalid-trust-level" });
+    }
+
     return this.store.createMcpToken(uid, {
       name,
       scopes,
       rateLimitPerMin,
+      ...(rawTrust !== undefined ? { trustLevel: rawTrust } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
     });
+  }
+
+  @Patch(":id/trust")
+  async updateTokenTrust(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Body() body: { trustLevel?: TrustLevel | null },
+  ) {
+    const raw = body?.trustLevel;
+    if (raw !== null && raw !== undefined && !isValidTrustLevel(raw)) {
+      throw new BadRequestException({ error: "invalid-trust-level" });
+    }
+    const token = await this.store.updateMcpTokenTrustLevel(
+      uid,
+      id,
+      raw === undefined ? null : raw,
+    );
+    if (!token) throw new NotFoundException({ error: "token-not-found", id });
+    return { token };
   }
 
   @Post(":id/revoke")

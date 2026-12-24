@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import type { DeviceRecord } from "@myshell/contracts";
+import type { DeviceRecord, TrustLevel } from "@myshell/contracts";
 import {
   Activity,
   ChevronDown,
@@ -108,6 +108,10 @@ const MAIN_QUICK_TOOLS: Array<{ name: string; label: string; group: string }> = 
   { name: "myshell.tunnel_open", label: "tunnel_open", group: "Tunnel" },
   { name: "myshell.data_query", label: "data_query", group: "Data" },
   { name: "myshell.backup_list", label: "backup_list", group: "Backup" },
+  { name: "skills_list", label: "skills_list", group: "Skills" },
+  { name: "skills_load", label: "skills_load", group: "Skills" },
+  { name: "skills_install", label: "skills_install", group: "Skills" },
+  { name: "skills_uninstall", label: "skills_uninstall", group: "Skills" },
   { name: "util_hash_digest", label: "util_hash_digest", group: "Util" },
 ];
 
@@ -189,6 +193,24 @@ function buildDefaultArgs(toolName: string, device: DeviceRecord | undefined, al
       return { json: '{"myshell":"mcp","oauth":2.1}', compact: false };
     case "myshell.generate_password":
       return { length: 24, includeSymbols: true };
+    case "skills_list":
+    case "myshell.skills_list":
+      return deviceId ? { deviceId } : {};
+    case "skills_load":
+    case "myshell.skills_load":
+      return { name: "docker-ops", ...(deviceId ? { deviceId } : {}) };
+    case "skills_install":
+    case "myshell.skills_install":
+      return {
+        name: "docker-ops",
+        description: "Docker container diagnostics and cleanup checks",
+        content: "---\nname: docker-ops\ndescription: Docker container diagnostics and cleanup checks\n---\n\n1. Check running containers with `docker ps`.\n2. Inspect unhealthy services cleanly.\n",
+        overwrite: true,
+        ...(deviceId ? { deviceId } : {}),
+      };
+    case "skills_uninstall":
+    case "myshell.skills_uninstall":
+      return { name: "docker-ops", ...(deviceId ? { deviceId } : {}) };
     default:
       return deviceId ? { deviceId } : {};
   }
@@ -214,13 +236,14 @@ function parseSseOrJson(rawText: string): unknown {
 export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
   const { locale } = useLocale();
   const ar = locale === "ar";
-  const { session, clearSession } = useLocalMcpOAuth();
+  const { session, updateSessionTrustLevel, clearSession } = useLocalMcpOAuth();
 
   const [clientName, setClientName] = React.useState("MyShell Local MCP Client");
   const [preset, setPreset] = React.useState<"full" | "cli" | "read">("full");
   const [connecting, setConnecting] = React.useState(false);
+  const [savingClientTrust, setSavingClientTrust] = React.useState(false);
   const [allKnownScopes, setAllKnownScopes] = React.useState<string[]>([]);
-  const [totalServerTools, setTotalServerTools] = React.useState<number>(100);
+  const [totalServerTools, setTotalServerTools] = React.useState<number>(108);
 
   const [showDiscovery, setShowDiscovery] = React.useState(false);
   const [discoveryMeta, setDiscoveryMeta] = React.useState<Record<string, unknown> | null>(null);
@@ -425,6 +448,42 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
       toast.error(ar ? "تعذر الاتصال بخادم OAuth" : "Unable to reach OAuth server");
     } finally {
       setConnecting(false);
+    }
+  };
+
+  const handleUpdateClientTrust = async (rawValue: string) => {
+    if (!session?.accessToken) return;
+    const nextTrust: TrustLevel | null =
+      rawValue === "default" ? null : (Number(rawValue) as TrustLevel);
+    setSavingClientTrust(true);
+    try {
+      const res = await authFetch("/v1/oauth/local-client/trust", {
+        method: "PATCH",
+        body: JSON.stringify({
+          ...(session.tokenId ? { tokenId: session.tokenId } : {}),
+          accessToken: session.accessToken,
+          trustLevel: nextTrust,
+        }),
+      });
+      const data = (await res.json()) as { trustLevel?: TrustLevel | null; error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (ar ? "تعذر تحديث مستوى الثقة" : "Failed to update trust level"));
+        return;
+      }
+      updateSessionTrustLevel(data.trustLevel ?? nextTrust);
+      toast.success(
+        nextTrust === null
+          ? ar
+            ? "تم إعادة مستوى ثقة العميل إلى الافتراضي (الجهاز/مساحة العمل)."
+            : "Client trust reverted to device/workspace default."
+          : ar
+            ? `تم تحديث مستوى ثقة عميل MCP إلى L${nextTrust}.`
+            : `MCP client trust updated to L${nextTrust}.`,
+      );
+    } catch {
+      toast.error(ar ? "تعذر الاتصال بالخادم" : "Unable to reach server");
+    } finally {
+      setSavingClientTrust(false);
     }
   };
 
@@ -691,6 +750,23 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span>{ar ? "مستوى الثقة:" : "Trust:"}</span>
+                <select
+                  aria-label={ar ? "مستوى الثقة لعميل MCP" : "MCP client trust level"}
+                  disabled={savingClientTrust}
+                  value={session.trustLevel ? String(session.trustLevel) : "default"}
+                  onChange={(e) => void handleUpdateClientTrust(e.target.value)}
+                  className="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
+                >
+                  <option value="default">{ar ? "افتراضي الجهاز/المساحة" : "Device/Workspace default"}</option>
+                  <option value="1">L1 · Strict</option>
+                  <option value="2">L2 · Standard</option>
+                  <option value="3">L3 · Guided</option>
+                  <option value="4">L4 · Trusted</option>
+                  <option value="5">L5 · Autonomous</option>
+                </select>
+              </label>
               <Button
                 type="button"
                 size="sm"

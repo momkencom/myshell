@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
-import type { OperationRisk, ScheduleKind, SecretScope } from "@myshell/contracts";
+import type { OperationRisk, ScheduleKind, SecretScope, TrustLevel } from "@myshell/contracts";
 import {
   executeToolkitTool,
   STANDALONE_TOOLKIT_TOOL_DEFINITIONS,
@@ -80,6 +80,14 @@ const CORE_TOOL_META: Record<
   "command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
   "myshell.command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
   "myshell.cli_exec": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "skills_list": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.skills_list": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "skills_load": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.skills_load": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "skills_install": { effect: "change", risk: "write", idempotent: true, openWorld: true },
+  "myshell.skills_install": { effect: "change", risk: "write", idempotent: true, openWorld: true },
+  "skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
+  "myshell.skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
 };
 
 const IDEMPOTENT_CHANGE_TOOLS = new Set([
@@ -438,6 +446,156 @@ const TOOL_CATALOG: ToolEntry[] = [
           cwd: { type: "string", minLength: 1, maxLength: 512 },
         },
         required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "skills_list",
+      description:
+        "List installed Agent Skills in ~/.agents/skills on a connected MyShell device (names, descriptions, files, and metadata).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "myshell.skills_list",
+      description:
+        "List installed Agent Skills in ~/.agents/skills on a connected MyShell device (names, descriptions, files, and metadata).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "skills_load",
+      description:
+        "Load a specific Agent Skill's SKILL.md instructions (or a relative script/reference file) from ~/.agents/skills into LLM context.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          skillName: { type: "string", minLength: 1, maxLength: 80 },
+          file: { type: "string", minLength: 1, maxLength: 160 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "myshell.skills_load",
+      description:
+        "Load a specific Agent Skill's SKILL.md instructions (or a relative script/reference file) from ~/.agents/skills into LLM context.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          skillName: { type: "string", minLength: 1, maxLength: 80 },
+          file: { type: "string", minLength: 1, maxLength: 160 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "skills_install",
+      description:
+        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, or a validated HTTPS/github: source URL.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          description: { type: "string", maxLength: 280 },
+          content: { type: "string" },
+          files: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+          sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          overwrite: { type: "boolean" },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "myshell.skills_install",
+      description:
+        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, or a validated HTTPS/github: source URL.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          description: { type: "string", maxLength: 280 },
+          content: { type: "string" },
+          files: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+          sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          overwrite: { type: "boolean" },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "skills_uninstall",
+      description:
+        "Remove an installed Agent Skill directory from ~/.agents/skills on a connected MyShell device.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "myshell.skills_uninstall",
+      description:
+        "Remove an installed Agent Skill directory from ~/.agents/skills on a connected MyShell device.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        required: ["name"],
         additionalProperties: false,
       },
     },
@@ -1095,6 +1253,7 @@ async function executeTool(
   tokenName: string,
   name: string,
   args: Record<string, unknown>,
+  clientTrustLevel?: TrustLevel | null,
 ) {
   const baseUrl = resolvePublicBaseUrl(origin);
 
@@ -1380,6 +1539,7 @@ async function executeTool(
     tokenName,
     name,
     args,
+    ...(clientTrustLevel !== undefined ? { clientTrustLevel } : {}),
   });
   if (suiteResult) return suiteResult;
 
@@ -1581,7 +1741,16 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         }
         const origin = requestOrigin(req);
         const tokenName = (verified.token as { name?: string }).name ?? "mcp-client";
-        const result = await executeTool(store, verified.userUid, origin, tokenName, name, args);
+        const clientTrustLevel = (verified.token as { trustLevel?: TrustLevel | null }).trustLevel;
+        const result = await executeTool(
+          store,
+          verified.userUid,
+          origin,
+          tokenName,
+          name,
+          args,
+          clientTrustLevel,
+        );
         sendJson(res, 200, { jsonrpc: "2.0", id, result });
         return;
       }

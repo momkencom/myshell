@@ -14,6 +14,12 @@ import {
   executeOsUpdateScan,
 } from "./files-and-commands.js";
 import {
+  installAgentSkill,
+  listAgentSkills,
+  loadAgentSkill,
+  uninstallAgentSkill,
+} from "./skills.js";
+import {
   AgentTunnelManager,
   probeLoopbackTcpPort,
   type TunnelStreamOutboundFrame,
@@ -96,13 +102,20 @@ const SUPPORTED_FILE_TOOLS = new Set([
   "files.delete",
 ]);
 
+const SUPPORTED_SKILL_TOOLS = new Set([
+  "skills.list",
+  "skills.load",
+  "skills.install",
+  "skills.uninstall",
+]);
+
 const fallbackTunnelManager = new AgentTunnelManager();
 
 /**
  * The Agent runtime supports browser automation, read-only host metrics,
  * proxy tunnel endpoints, confined encrypted backups, loopback port forwarding,
  * allowlist-gated commands, confined file ops, OS update scans,
- * and policy-gated managed Device Plugins.
+ * ~/.agents/skills management, and policy-gated managed Device Plugins.
  */
 export async function executeLocalOsOperation(
   input: LocalAgentExecutionInput,
@@ -120,6 +133,7 @@ export async function executeLocalOsOperation(
   const isBackupTool = SUPPORTED_BACKUP_TOOLS.has(input.toolName);
   const isTunnelTool = SUPPORTED_TUNNEL_TOOLS.has(input.toolName);
   const isFileTool = SUPPORTED_FILE_TOOLS.has(input.toolName);
+  const isSkillTool = SUPPORTED_SKILL_TOOLS.has(input.toolName);
   const isCommandTool = input.toolName === "command.exec";
   const isUpdatesTool = input.toolName === "system.updates";
   if (
@@ -130,6 +144,7 @@ export async function executeLocalOsOperation(
     !isBackupTool &&
     !isTunnelTool &&
     !isFileTool &&
+    !isSkillTool &&
     !isCommandTool &&
     !isUpdatesTool
   ) {
@@ -185,6 +200,52 @@ export async function executeLocalOsOperation(
 
     if (isUpdatesTool) {
       return await executeOsUpdateScan();
+    }
+
+    if (isSkillTool) {
+      if (input.toolName === "skills.list") {
+        return await listAgentSkills();
+      }
+      if (input.toolName === "skills.load") {
+        const name = input.query?.trim() || input.path?.trim() || "";
+        const file = input.destination?.trim();
+        return await loadAgentSkill({
+          name,
+          ...(file ? { file } : {}),
+        });
+      }
+      if (input.toolName === "skills.uninstall") {
+        const name = input.query?.trim() || input.path?.trim() || "";
+        return await uninstallAgentSkill({ name });
+      }
+      // skills.install
+      let payload: {
+        name?: string;
+        description?: string;
+        content?: string;
+        files?: Record<string, string>;
+        sourceUrl?: string;
+        overwrite?: boolean;
+      } = {};
+      if (input.content) {
+        try {
+          payload = JSON.parse(input.content) as typeof payload;
+        } catch {
+          payload = { content: input.content };
+        }
+      }
+      const installName = payload.name?.trim() || input.query?.trim() || "";
+      const description = payload.description?.trim();
+      const skillContent = typeof payload.content === "string" ? payload.content : input.text;
+      const sourceUrl = payload.sourceUrl?.trim() || input.url?.trim();
+      return await installAgentSkill({
+        name: installName,
+        ...(description ? { description } : {}),
+        ...(skillContent !== undefined ? { content: skillContent } : {}),
+        ...(payload.files ? { files: payload.files } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        ...(payload.overwrite !== undefined ? { overwrite: payload.overwrite } : {}),
+      });
     }
 
     if (isPluginTool) {

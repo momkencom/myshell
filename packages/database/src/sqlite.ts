@@ -299,6 +299,14 @@ function mapTokenRow(row: typeof mcpTokens.$inferSelect): McpClientTokenRecord {
     scopes: row.scopes,
     createdAt: row.createdAt,
     rateLimitPerMin: row.rateLimitPerMin ?? 60,
+    trustLevel:
+      row.trustLevel === 1 ||
+      row.trustLevel === 2 ||
+      row.trustLevel === 3 ||
+      row.trustLevel === 4 ||
+      row.trustLevel === 5
+        ? (row.trustLevel as TrustLevel)
+        : null,
     status: row.status as "active" | "revoked",
   };
   if (row.lastUsedAt !== null) rec.lastUsedAt = row.lastUsedAt;
@@ -418,6 +426,7 @@ export class MyShellSqliteRepository {
         allowedPaths: device.policy.allowedPaths,
         blockedCommands: device.policy.blockedCommands,
         requireApprovalFor: device.policy.requireApprovalFor,
+        trustLevel: device.trustLevel ?? null,
       });
     } catch (error) {
       throwDbError("insertDevice failed", error);
@@ -859,6 +868,7 @@ export class MyShellSqliteRepository {
         revokedAt: token.revokedAt ?? null,
         expiresAt: token.expiresAt ?? null,
         rateLimitPerMin: token.rateLimitPerMin ?? 60,
+        trustLevel: token.trustLevel ?? null,
         status: token.status,
       });
     } catch (error) {
@@ -908,6 +918,46 @@ export class MyShellSqliteRepository {
       return rows[0] ? mapTokenRow(rows[0]) : undefined;
     } catch (error) {
       throwDbError("revokeMcpToken failed", error);
+    }
+  }
+
+  async updateMcpTokenTrustLevel(
+    userUid: string,
+    id: string,
+    trustLevel: TrustLevel | null,
+  ): Promise<McpClientTokenRecord | undefined> {
+    try {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ trustLevel })
+        .where(and(eq(mcpTokens.userUid, userUid), eq(mcpTokens.id, id)))
+        .returning();
+      return rows[0] ? mapTokenRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateMcpTokenTrustLevel failed", error);
+    }
+  }
+
+  async updateMcpTokenTrustLevelByHash(
+    userUid: string,
+    tokenHash: string,
+    trustLevel: TrustLevel | null,
+  ): Promise<McpClientTokenRecord | undefined> {
+    try {
+      const rows = await db
+        .update(mcpTokens)
+        .set({ trustLevel })
+        .where(
+          and(
+            eq(mcpTokens.userUid, userUid),
+            eq(mcpTokens.tokenHash, tokenHash),
+            eq(mcpTokens.status, "active"),
+          ),
+        )
+        .returning();
+      return rows[0] ? mapTokenRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateMcpTokenTrustLevelByHash failed", error);
     }
   }
 

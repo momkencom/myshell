@@ -117,4 +117,45 @@ describe("HostDeviceService", () => {
 
     service.stopLocalClient();
   });
+
+  it("defaults new host and pairing enrollments to the workspace default trust level", async () => {
+    const uid = `usr-trust-def-${crypto.randomUUID().slice(0, 8)}`;
+    createdUids.push(uid);
+    await db.insert(users).values({
+      uid,
+      email: `${uid}@local.myshell`,
+      role: "admin",
+      passwordHash: "test-hash",
+      createdAt: new Date().toISOString(),
+    });
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-host-trust-"));
+    tempDirs.push(tmp);
+    const credFile = path.join(tmp, ".host-agent.json");
+    const policyFile = path.join(tmp, ".host-agent-policy.json");
+
+    const store = new MyShellStore();
+    await store.setWorkspaceTrustLevel(uid, 4);
+
+    const service = new HostDeviceService(store);
+    const hostResult = await service.enrollHostDevice(
+      { uid, isAdmin: true },
+      { name: "Workspace Trust Host", connectTunnel: false, credFile, policyFile },
+    );
+    expect(hostResult.device.trustLevel).toBe(4);
+    const persistedHost = await store.getDevice(uid, hostResult.device.id);
+    expect(persistedHost?.trustLevel).toBe(4);
+
+    const pairing = await store.createPairingSession(uid, {
+      label: "Paired Node",
+      targetPlatform: "linux",
+    });
+    const enrolledAgent = await store.enrollAgent(
+      { code: pairing.code, name: "Paired Node", hostname: "paired.local", platform: "linux" },
+      uid,
+    );
+    expect(enrolledAgent.error).toBeUndefined();
+    expect(enrolledAgent.device?.trustLevel).toBe(4);
+    service.stopLocalClient();
+  });
 });

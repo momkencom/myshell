@@ -132,6 +132,159 @@ export class DevicesController {
   }
 
   @UseGuards(LocalSessionGuard)
+  @Get("devices/:id/skills")
+  async listDeviceSkills(@CurrentUid() uid: string, @Param("id") id: string) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.list",
+      toolGroup: "files",
+      risk: "read",
+      actor: uid,
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { skills: [], total: 0 };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Get("devices/:id/skills/:skillName")
+  async loadDeviceSkill(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Param("skillName") skillName: string,
+    @Query("file") file?: string,
+  ) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const cleanName = skillName.trim();
+    if (!cleanName || cleanName.length > 80) {
+      throw new BadRequestException({ error: "invalid-skill-name" });
+    }
+    const cleanFile = typeof file === "string" && file.trim() ? file.trim() : undefined;
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.load",
+      toolGroup: "files",
+      risk: "read",
+      actor: uid,
+      query: cleanName,
+      ...(cleanFile ? { destination: cleanFile } : {}),
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { name: cleanName, content: res.output ?? "" };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/skills/install")
+  async installDeviceSkill(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      name?: unknown;
+      description?: unknown;
+      content?: unknown;
+      files?: unknown;
+      sourceUrl?: unknown;
+      overwrite?: unknown;
+    },
+  ) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    const description = typeof body?.description === "string" ? body.description.trim() : undefined;
+    const content = typeof body?.content === "string" ? body.content : undefined;
+    const sourceUrl = typeof body?.sourceUrl === "string" ? body.sourceUrl.trim() : undefined;
+    const files =
+      body?.files && typeof body.files === "object" && !Array.isArray(body.files)
+        ? (body.files as Record<string, string>)
+        : undefined;
+    const overwrite = body?.overwrite === true;
+
+    if (!name || (!content && !files && !sourceUrl)) {
+      throw new BadRequestException({ error: "skill-name-and-source-or-content-required" });
+    }
+
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.install",
+      toolGroup: "files",
+      risk: "write",
+      actor: uid,
+      query: name,
+      ...(sourceUrl ? { url: sourceUrl } : {}),
+      content: JSON.stringify({
+        name,
+        ...(description ? { description } : {}),
+        ...(content !== undefined ? { content } : {}),
+        ...(files ? { files } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        overwrite,
+      }),
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { installed: true, name };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Delete("devices/:id/skills/:skillName")
+  async uninstallDeviceSkill(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Param("skillName") skillName: string,
+  ) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const cleanName = skillName.trim();
+    if (!cleanName || cleanName.length > 80) {
+      throw new BadRequestException({ error: "invalid-skill-name" });
+    }
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.uninstall",
+      toolGroup: "files",
+      risk: "destructive",
+      actor: uid,
+      query: cleanName,
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { uninstalled: true, name: cleanName };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
   @Delete("devices/:id")
   async deleteDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const res = await this.store.deleteDevice(uid, id);

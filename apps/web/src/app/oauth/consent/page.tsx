@@ -78,7 +78,7 @@ function ConsentContent() {
   );
 
   const [scopeCatalog, setScopeCatalog] = React.useState<ScopeCatalogEntry[]>([]);
-  const [totalCatalogTools, setTotalCatalogTools] = React.useState<number>(100);
+  const [totalCatalogTools, setTotalCatalogTools] = React.useState<number>(108);
   const [selectedScopes, setSelectedScopes] = React.useState<string[]>(initialRequestedScopes);
   const userTouchedScopesRef = React.useRef(false);
 

@@ -173,7 +173,27 @@ export interface McpClientTokenRecord {
   revokedAt?: string;
   expiresAt?: string;
   rateLimitPerMin?: number;
+  trustLevel?: TrustLevel | null;
   status: "active" | "revoked";
+}
+
+export interface AgentSkillSummary {
+  name: string;
+  description: string;
+  path: string;
+  hasScripts: boolean;
+  hasReferences: boolean;
+  files: string[];
+  sourceUrl?: string;
+  installedAt?: string;
+  sizeBytes: number;
+}
+
+export interface AgentSkillDetail extends AgentSkillSummary {
+  frontmatter: Record<string, string>;
+  content: string;
+  loadedFile?: string;
+  redactedCount?: number;
 }
 
 export interface McpTokenPresetRecord {

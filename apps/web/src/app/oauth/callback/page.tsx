@@ -67,11 +67,13 @@ function CallbackContent() {
         }
         if (!active) return;
         setSession({
+          ...(typeof json.tokenId === "string" ? { tokenId: json.tokenId } : {}),
           accessToken: json.accessToken,
           tokenType: json.tokenType ?? "Bearer",
           expiresIn: json.expiresIn ?? 3600,
           scope: json.scope ?? "",
           grantedScopes: Array.isArray(json.grantedScopes) ? json.grantedScopes : [],
+          ...(json.trustLevel !== undefined ? { trustLevel: json.trustLevel } : {}),
           clientId: json.clientId ?? "",
           clientName: json.clientName ?? "MyShell Local MCP Client",
           connectedAt: json.connectedAt ?? new Date().toISOString(),

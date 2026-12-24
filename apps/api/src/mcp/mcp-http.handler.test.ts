@@ -488,8 +488,8 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(100);
-    expect(names.size).toBe(100);
+    expect(tools.length).toBe(108);
+    expect(names.size).toBe(108);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
@@ -498,6 +498,14 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(names.has("command_exec_many")).toBe(true);
     expect(names.has("myshell.command_exec_many")).toBe(true);
     expect(names.has("myshell.cli_exec")).toBe(true);
+    expect(names.has("skills_list")).toBe(true);
+    expect(names.has("myshell.skills_list")).toBe(true);
+    expect(names.has("skills_load")).toBe(true);
+    expect(names.has("myshell.skills_load")).toBe(true);
+    expect(names.has("skills_install")).toBe(true);
+    expect(names.has("myshell.skills_install")).toBe(true);
+    expect(names.has("skills_uninstall")).toBe(true);
+    expect(names.has("myshell.skills_uninstall")).toBe(true);
     expect(names.has("util_hash_digest")).toBe(true);
     expect(names.has("ops_cron_explain")).toBe(true);
     expect(names.has("net_dns_lookup")).toBe(true);
@@ -1075,7 +1083,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       };
     };
     const tools = listJson.result?.tools ?? [];
-    expect(tools.length).toBe(100);
+    expect(tools.length).toBe(108);
     const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
     const execTool = tools.find((t) => t.name === "myshell.device_exec");
     const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");
@@ -1209,5 +1217,174 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     expect(badCwdJson.result?.isError).toBe(true);
     expect(badCwdJson.result?.content?.[0]?.text).toContain("path-outside-allowed-roots");
+  });
+
+  it("exposes skills tools and honors updated trustLevel on an already-authenticated MCP client", async () => {
+    let dynamicClientTrust: 1 | 2 | 3 | 4 | 5 = 2;
+    const controlledDevice: TestDevice = {
+      ...device,
+      id: "dev-skills-trust",
+      name: "Skills & Trust Node",
+      trustLevel: 2,
+      policy: {
+        mode: "restricted",
+        shellEnabled: true,
+        allowedPaths: ["/srv/app"],
+        blockedCommands: [],
+        requireApprovalFor: ["write", "destructive", "privileged"],
+      },
+    } as unknown as TestDevice;
+
+    const dispatchMcpToolCall = vi.fn(async (_uid: string, input: { toolName: string }) => {
+      if (input.toolName === "skills.list") {
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify({
+            skillsRoot: "/home/agent/.agents/skills",
+            skills: [{ name: "docker-ops", description: "Docker check", files: ["SKILL.md"] }],
+            total: 1,
+          }),
+          redactedCount: 0,
+        };
+      }
+      if (input.toolName === "skills.load") {
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify({
+            name: "docker-ops",
+            loadedFile: "SKILL.md",
+            content: "# Docker Ops\nRun docker ps",
+            files: ["SKILL.md"],
+            redactedCount: 0,
+          }),
+          redactedCount: 0,
+        };
+      }
+      if (input.toolName === "skills.install") {
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify({ installed: true, skill: { name: "docker-ops" } }),
+          redactedCount: 0,
+        };
+      }
+      return {
+        allowed: true,
+        reason: "permitted",
+        output: JSON.stringify({ exitCode: 0, stdout: "ok", stderr: "" }),
+        redactedCount: 0,
+      };
+    });
+
+    const store = {
+      verifyMcpToken: async (token: string) =>
+        token === "valid-token"
+          ? {
+              token: {
+                id: "tok-live-trust",
+                name: "Live MCP Client",
+                scopes: [...MCP_SUPPORTED_SCOPES],
+                trustLevel: dynamicClientTrust,
+              },
+              userUid: "user-a",
+            }
+          : undefined,
+      listDevices: async () => [controlledDevice],
+      getDevice: async (_uid: string, id: string) => (id === controlledDevice.id ? controlledDevice : undefined),
+      getWorkspaceTrustLevel: async () => 2,
+      createManualApprovalRequest: async (_uid: string, req: { toolName: string; risk: string }) => ({
+        id: "apr-trust-1",
+        status: "pending",
+        deviceId: controlledDevice.id,
+        deviceName: controlledDevice.name,
+        toolName: req.toolName,
+        risk: req.risk,
+      }),
+      dispatchMcpToolCall,
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing server address");
+    const endpoint = `http://127.0.0.1:${addr.port}/mcp`;
+
+    const reqHeaders = {
+      Authorization: "Bearer valid-token",
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2025-11-25",
+    };
+
+    const listSkills = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "skills_list", arguments: {} },
+      }),
+    });
+    const listPayload = JSON.parse(
+      ((await listSkills.json()) as { result?: { content?: Array<{ text: string }> } }).result?.content?.[0]?.text ?? "{}",
+    ) as { total: number; skills: Array<{ name: string }> };
+    expect(listPayload.total).toBe(1);
+    expect(listPayload.skills[0]?.name).toBe("docker-ops");
+
+    const loadSkill = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "skills_load", arguments: { name: "docker-ops" } },
+      }),
+    });
+    const loadPayload = JSON.parse(
+      ((await loadSkill.json()) as { result?: { content?: Array<{ text: string }> } }).result?.content?.[0]?.text ?? "{}",
+    ) as { content: string };
+    expect(loadPayload.content).toContain("Docker Ops");
+
+    // At trustLevel=2, installing a skill requires human approval
+    const blockedInstall = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "skills_install", arguments: { name: "docker-ops", content: "# Docker" } },
+      }),
+    });
+    const blockedJson = (await blockedInstall.json()) as {
+      result?: { structuredContent?: { requiresApproval?: boolean; approvalId?: string } };
+    };
+    expect(blockedJson.result?.structuredContent?.requiresApproval).toBe(true);
+    expect(blockedJson.result?.structuredContent?.approvalId).toBe("apr-trust-1");
+
+    // Edit authenticated MCP client's trustLevel to 4 without re-authenticating
+    dynamicClientTrust = 4;
+
+    const allowedInstall = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "skills_install", arguments: { name: "docker-ops", content: "# Docker" } },
+      }),
+    });
+    const allowedPayload = JSON.parse(
+      ((await allowedInstall.json()) as { result?: { content?: Array<{ text: string }> } }).result?.content?.[0]?.text ?? "{}",
+    ) as { installed?: boolean };
+    expect(allowedPayload.installed).toBe(true);
   });
 });

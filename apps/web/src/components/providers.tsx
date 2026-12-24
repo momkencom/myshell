@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import type { TrustLevel } from "@myshell/contracts";
 import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -30,11 +31,13 @@ interface AuthContextValue {
 }
 
 export interface LocalMcpOAuthSession {
+  tokenId?: string | undefined;
   accessToken: string;
   tokenType: string;
   expiresIn: number;
   scope: string;
   grantedScopes: string[];
+  trustLevel?: TrustLevel | null | undefined;
   clientId: string;
   clientName: string;
   connectedAt: string;
@@ -43,6 +46,7 @@ export interface LocalMcpOAuthSession {
 interface LocalMcpOAuthContextValue {
   session: LocalMcpOAuthSession | null;
   setSession: (next: LocalMcpOAuthSession | null) => void;
+  updateSessionTrustLevel: (trustLevel: TrustLevel | null) => void;
   clearSession: () => void;
 }
 
@@ -136,6 +140,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const setLocale = React.useCallback((next: Locale) => setLocaleState(next), []);
   const toggleLocale = React.useCallback(() => setLocaleState((prev) => (prev === "ar" ? "en" : "ar")), []);
+  const updateSessionTrustLevel = React.useCallback((trustLevel: TrustLevel | null) => {
+    setOauthSession((prev) => (prev ? { ...prev, trustLevel } : prev));
+  }, []);
   const clearSession = React.useCallback(() => setOauthSession(null), []);
 
   const localeValue = React.useMemo(
@@ -153,8 +160,8 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     [user, authLoading, signingIn, signIn, register, signOutUser, refreshUser],
   );
   const oauthValue = React.useMemo(
-    () => ({ session: oauthSession, setSession: setOauthSession, clearSession }),
-    [oauthSession, clearSession],
+    () => ({ session: oauthSession, setSession: setOauthSession, updateSessionTrustLevel, clearSession }),
+    [oauthSession, updateSessionTrustLevel, clearSession],
   );
 
   return (

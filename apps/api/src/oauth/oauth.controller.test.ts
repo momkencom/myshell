@@ -61,10 +61,10 @@ describe("MCP OAuth resource metadata and scopes", () => {
     }));
   });
 
-  it("publishes full 25-scope and 100-tool metadata via getSupportedScopes", () => {
+  it("publishes full 25-scope and 108-tool metadata via getSupportedScopes", () => {
     const { controller } = controllerWithStore();
     const meta = controller.getSupportedScopes();
-    expect(meta.totalTools).toBe(100);
+    expect(meta.totalTools).toBe(108);
     expect(meta.scopes.length).toBe(MCP_SUPPORTED_SCOPES.length);
   });
 
@@ -143,6 +143,43 @@ describe("MCP OAuth resource metadata and scopes", () => {
       controller.exchangeLocalClientOAuth("user-a", {
         code: "pkce-code-1",
         state: startRes.state,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it("allows editing trustLevel even after an MCP client is already authenticated", async () => {
+    const updateMcpTokenTrustLevel = vi.fn().mockResolvedValue({
+      id: "tok-oauth-1",
+      name: "MyShell Local MCP Client",
+      trustLevel: 4,
+    });
+    const updateMcpTokenTrustLevelByRawToken = vi.fn().mockResolvedValue({
+      id: "tok-oauth-1",
+      name: "MyShell Local MCP Client",
+      trustLevel: null,
+    });
+    const store = {
+      updateMcpTokenTrustLevel,
+      updateMcpTokenTrustLevelByRawToken,
+    } as unknown as MyShellStore;
+    const controller = new OAuthController(store);
+
+    const updatedById = await controller.updateLocalClientTrust("user-a", {
+      tokenId: "tok-oauth-1",
+      trustLevel: 4,
+    });
+    expect(updatedById).toMatchObject({ ok: true, id: "tok-oauth-1", trustLevel: 4 });
+
+    const resetByToken = await controller.updateLocalClientTrust("user-a", {
+      accessToken: "msh_oauth_tok_123",
+      trustLevel: null,
+    });
+    expect(resetByToken).toMatchObject({ ok: true, id: "tok-oauth-1", trustLevel: null });
+
+    await expect(
+      controller.updateLocalClientTrust("user-a", {
+        tokenId: "tok-oauth-1",
+        trustLevel: 9 as unknown as import("@myshell/contracts").TrustLevel,
       }),
     ).rejects.toThrow(BadRequestException);
   });

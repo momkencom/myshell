@@ -1,6 +1,6 @@
 const SECRET_PATTERNS: RegExp[] = [
   /(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi,
-  /\b(sk-[A-Za-z0-9]{12,}|AIza[0-9A-Za-z\-_]{20,}|ghp_[A-Za-z0-9]{20,}|msh_tok_[A-Za-z0-9_\-]{12,})\b/g,
+  /\b(sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z\-_]{20,}|ghp_[A-Za-z0-9]{20,}|msh_tok_[A-Za-z0-9_\-]{12,})\b/g,
   /((?:PASSWORD|SECRET|TOKEN|API_KEY|DATABASE_URL|REDIS_URL)\s*[=:]\s*)([^\s'"]+)/gi,
 ];
 

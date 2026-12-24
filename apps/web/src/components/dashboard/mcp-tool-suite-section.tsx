@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import type { DeviceRecord, McpClientTokenRecord } from "@myshell/contracts";
+import type { DeviceRecord, McpClientTokenRecord, TrustLevel } from "@myshell/contracts";
 import {
   Activity,
   Archive,
@@ -321,6 +321,8 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
   const [tokenName, setTokenName] = React.useState("");
   const [tokenExpiryDays, setTokenExpiryDays] = React.useState<string>("90");
   const [tokenRateLimit, setTokenRateLimit] = React.useState<string>("60");
+  const [tokenTrustLevel, setTokenTrustLevel] = React.useState<string>("default");
+  const [updatingTokenTrustId, setUpdatingTokenTrustId] = React.useState<string | null>(null);
   const [selectedScopes, setSelectedScopes] = React.useState<string[]>(READ_ONLY_PRESET);
   const scopesTouchedRef = React.useRef(false);
   const [revealedToken, setRevealedToken] = React.useState<{ name: string; rawToken: string } | null>(null);
@@ -680,6 +682,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
           scopes: selectedScopes,
           expiresInDays: parsedExpiry,
           rateLimitPerMin: parsedRate,
+          ...(tokenTrustLevel !== "default" ? { trustLevel: Number(tokenTrustLevel) as TrustLevel } : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -693,10 +696,41 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
       }
       setRevealedToken({ name: data.token.name, rawToken: data.rawToken });
       setTokenName("");
+      setTokenTrustLevel("default");
       toast.success(ar ? "تم إصدار رمز MCP بنجاح" : "MCP client token created");
       await loadAll();
     } finally {
       setIssuingToken(false);
+    }
+  };
+
+  const handleUpdateTokenTrustLevel = async (id: string, rawValue: string) => {
+    const nextTrust: TrustLevel | null =
+      rawValue === "default" ? null : (Number(rawValue) as TrustLevel);
+    setUpdatingTokenTrustId(id);
+    try {
+      const res = await authFetch(`/v1/tokens/${encodeURIComponent(id)}/trust`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trustLevel: nextTrust }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (ar ? "تعذر تحديث مستوى الثقة" : "Failed to update trust level"));
+        return;
+      }
+      toast.success(
+        nextTrust === null
+          ? ar
+            ? "تمت استعادة مستوى الثقة الافتراضي للعميل"
+            : "Client trust reverted to default"
+          : ar
+            ? `تم تحديث مستوى ثقة العميل إلى L${nextTrust}`
+            : `Client trust updated to L${nextTrust}`,
+      );
+      await loadAll();
+    } finally {
+      setUpdatingTokenTrustId(null);
     }
   };
 
@@ -1433,7 +1467,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                           }}
                           className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
                         >
-                          {ar ? "الحزمة الكاملة (100)" : "Full 100-tool suite"}
+                          {ar ? "الحزمة الكاملة (108)" : "Full 108-tool suite"}
                         </button>
                       </>
                     )}
@@ -1457,7 +1491,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium">{ar ? "تاريخ الانتهاء" : "Expiry"}</label>
                   <select
@@ -1482,6 +1516,21 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                     onChange={(e) => setTokenRateLimit(e.target.value)}
                     className="h-9 w-full rounded-md border bg-background px-2.5 text-xs font-mono tabular-nums"
                   />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{ar ? "مستوى الثقة" : "Client Trust Level"}</label>
+                  <select
+                    value={tokenTrustLevel}
+                    onChange={(e) => setTokenTrustLevel(e.target.value)}
+                    className="h-9 w-full rounded-md border bg-background px-2.5 text-xs"
+                  >
+                    <option value="default">{ar ? "افتراضي الجهاز/المساحة" : "Default (Device/Workspace)"}</option>
+                    <option value="1">L1 · Strict</option>
+                    <option value="2">L2 · Standard</option>
+                    <option value="3">L3 · Guided</option>
+                    <option value="4">L4 · Trusted</option>
+                    <option value="5">L5 · Autonomous</option>
+                  </select>
                 </div>
               </div>
 
@@ -1532,18 +1581,35 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                       <div className="font-medium">{tok.name}</div>
                       <div className="mt-0.5 text-muted-foreground font-mono">
                         <bdi dir="ltr">{tok.prefix}…</bdi> · {tok.status} · <span className="tabular-nums">{tok.scopes.length}</span> {ar ? "صلاحيات" : "scopes"} · <span className="tabular-nums">{tok.rateLimitPerMin ?? 60}</span>/min
+                        {tok.trustLevel ? ` · L${tok.trustLevel}` : ""}
                         {tok.expiresAt ? ` · ${ar ? "ينتهي" : "exp"} ${new Date(tok.expiresAt).toLocaleDateString()}` : ""}
                       </div>
                     </div>
                     {tok.status === "active" && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleRevokeToken(tok.id)}
-                      >
-                        {ar ? "إلغاء" : "Revoke"}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label={ar ? `مستوى الثقة للرمز ${tok.name}` : `Trust level for ${tok.name}`}
+                          disabled={updatingTokenTrustId === tok.id}
+                          value={tok.trustLevel ? String(tok.trustLevel) : "default"}
+                          onChange={(e) => void handleUpdateTokenTrustLevel(tok.id, e.target.value)}
+                          className="h-8 rounded-md border bg-background px-2 text-xs"
+                        >
+                          <option value="default">{ar ? "ثقة: افتراضي" : "Trust: Default"}</option>
+                          <option value="1">L1 · Strict</option>
+                          <option value="2">L2 · Standard</option>
+                          <option value="3">L3 · Guided</option>
+                          <option value="4">L4 · Trusted</option>
+                          <option value="5">L5 · Autonomous</option>
+                        </select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void handleRevokeToken(tok.id)}
+                        >
+                          {ar ? "إلغاء" : "Revoke"}
+                        </Button>
+                      </div>
                     )}
                   </li>
                 ))}

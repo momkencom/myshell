@@ -49,6 +49,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { authFetch, useLocale } from "@/components/providers";
 import { DeviceManagementActions } from "./device-management-actions";
+import { DeviceSkillsCard } from "./device-skills-card";
 import {
   buildDeviceSubPageHref,
   type DeviceSubPage,
@@ -1194,6 +1195,8 @@ export function DeviceDetailSection({
           </div>
 
 
+
+          <DeviceSkillsCard device={device} />
 
           {/* Recent Activity Preview */}
           <Card className="gap-3 py-4 shadow-none">

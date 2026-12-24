@@ -6,6 +6,8 @@ import {
   Get,
   HttpCode,
   Inject,
+  NotFoundException,
+  Patch,
   Post,
   Query,
   Req,
@@ -13,7 +15,8 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { filterAllowedMcpScopes } from "@myshell/security";
+import type { TrustLevel } from "@myshell/contracts";
+import { filterAllowedMcpScopes, isValidTrustLevel } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import {
   getMcpScopeCatalogMetadata,
@@ -302,6 +305,11 @@ export class OAuthController {
       throw new BadRequestException(result);
     }
 
+    const extended = result as typeof result & {
+      token_id?: string;
+      trust_level?: TrustLevel | null;
+    };
+
     return {
       accessToken: result.access_token,
       tokenType: result.token_type,
@@ -311,7 +319,43 @@ export class OAuthController {
       clientId: pending.clientId,
       clientName: pending.clientName,
       connectedAt: new Date().toISOString(),
+      ...(extended.token_id ? { tokenId: extended.token_id } : {}),
+      ...(extended.trust_level !== undefined ? { trustLevel: extended.trust_level } : {}),
     };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Patch("v1/oauth/local-client/trust")
+  async updateLocalClientTrust(
+    @CurrentUid() uid: string,
+    @Body()
+    body: {
+      tokenId?: string;
+      accessToken?: string;
+      trustLevel?: TrustLevel | null;
+    },
+  ) {
+    const raw = body?.trustLevel;
+    if (raw !== null && raw !== undefined && !isValidTrustLevel(raw)) {
+      throw new BadRequestException({ error: "invalid-trust-level" });
+    }
+    const level = raw === undefined ? null : raw;
+    let updated;
+    if (typeof body?.tokenId === "string" && body.tokenId.trim()) {
+      updated = await this.store.updateMcpTokenTrustLevel(uid, body.tokenId.trim(), level);
+    } else if (typeof body?.accessToken === "string" && body.accessToken.trim()) {
+      updated = await this.store.updateMcpTokenTrustLevelByRawToken(
+        uid,
+        body.accessToken.trim(),
+        level,
+      );
+    } else {
+      throw new BadRequestException({ error: "token-identifier-required" });
+    }
+    if (!updated) {
+      throw new NotFoundException({ error: "token-not-found" });
+    }
+    return { ok: true, id: updated.id, token: updated, trustLevel: updated.trustLevel ?? null };
   }
 
   @UseGuards(LocalSessionGuard)

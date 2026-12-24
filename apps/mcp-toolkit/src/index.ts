@@ -2,16 +2,12 @@ import { CLI_TOOL_DEFINITIONS, executeCliTool } from "./tools/cli.js";
 import { DATA_TOOL_DEFINITIONS, executeDataTool } from "./tools/data.js";
 import { executeNetworkTool, NETWORK_TOOL_DEFINITIONS } from "./tools/network.js";
 import { executeOperationsTool, OPERATIONS_TOOL_DEFINITIONS } from "./tools/operations.js";
-import {
-  executeSecurityTool,
-  SECURITY_TOOL_DEFINITIONS,
-  type ToolkitToolDefinition,
-  type ToolkitToolResult,
-} from "./tools/security.js";
+import { executeSecurityTool, SECURITY_TOOL_DEFINITIONS, type ToolkitToolDefinition, type ToolkitToolResult } from "./tools/security.js";
+import { executeSkillsTool, SKILLS_TOOL_DEFINITIONS } from "./tools/skills.js";
 import { executeTimeTool, TIME_TOOL_DEFINITIONS } from "./tools/time.js";
 
 export type { ToolkitToolDefinition, ToolkitToolResult };
-export { CLI_TOOL_DEFINITIONS };
+export { CLI_TOOL_DEFINITIONS, SKILLS_TOOL_DEFINITIONS };
 
 export const TOOLKIT_SERVER_NAME = "myshell-mcp-toolkit" as const;
 export const TOOLKIT_SERVER_VERSION = "0.2.0" as const;
@@ -23,16 +19,19 @@ export const TOOLKIT_TOOL_DEFINITIONS: readonly ToolkitToolDefinition[] = [
   ...NETWORK_TOOL_DEFINITIONS,
   ...OPERATIONS_TOOL_DEFINITIONS,
   ...CLI_TOOL_DEFINITIONS,
+  ...SKILLS_TOOL_DEFINITIONS,
 ];
 
 const CLI_TOOL_NAME_SET = new Set<string>(CLI_TOOL_DEFINITIONS.map((tool) => tool.name));
+const SKILLS_TOOL_NAME_SET = new Set<string>(SKILLS_TOOL_DEFINITIONS.map((tool) => tool.name));
 
 export const STANDALONE_TOOLKIT_TOOL_DEFINITIONS: readonly ToolkitToolDefinition[] =
   TOOLKIT_TOOL_DEFINITIONS.filter(
     (tool) =>
       !tool.name.startsWith("backup_") &&
       !tool.name.startsWith("tunnel_") &&
-      !CLI_TOOL_NAME_SET.has(tool.name),
+      !CLI_TOOL_NAME_SET.has(tool.name) &&
+      !SKILLS_TOOL_NAME_SET.has(tool.name),
   );
 
 export const TOOLKIT_TOOL_NAMES = new Set<string>(
@@ -56,10 +55,21 @@ export const TOOLKIT_REQUIRED_SCOPES: Record<string, string[]> = Object.fromEntr
     if (tool.name === "device_metrics") {
       return [tool.name, ["metrics:read"]];
     }
-    if (tool.name === "files_list" || tool.name === "files_read") {
+    if (
+      tool.name === "files_list" ||
+      tool.name === "files_read" ||
+      tool.name === "skills_list" ||
+      tool.name === "skills_load"
+    ) {
       return [tool.name, ["files:read"]];
     }
-    if (tool.name === "files_write" || tool.name === "files_edit" || tool.name === "files_delete") {
+    if (
+      tool.name === "files_write" ||
+      tool.name === "files_edit" ||
+      tool.name === "files_delete" ||
+      tool.name === "skills_install" ||
+      tool.name === "skills_uninstall"
+    ) {
       return [tool.name, ["files:write"]];
     }
     if (tool.name.startsWith("session_")) {
@@ -99,13 +109,18 @@ export const TOOLKIT_GATEWAY_META: Record<string, { toolGroup: string; risk: "re
       if (tool.name === "device_metrics" || tool.name === "updates_list" || tool.name === "logs_search") {
         return [tool.name, { toolGroup: "monitoring", risk: "read" }];
       }
-      if (tool.name === "files_list" || tool.name === "files_read") {
+      if (
+        tool.name === "files_list" ||
+        tool.name === "files_read" ||
+        tool.name === "skills_list" ||
+        tool.name === "skills_load"
+      ) {
         return [tool.name, { toolGroup: "files", risk: "read" }];
       }
-      if (tool.name === "files_write" || tool.name === "files_edit") {
+      if (tool.name === "files_write" || tool.name === "files_edit" || tool.name === "skills_install") {
         return [tool.name, { toolGroup: "files", risk: "write" }];
       }
-      if (tool.name === "files_delete") {
+      if (tool.name === "files_delete" || tool.name === "skills_uninstall") {
         return [tool.name, { toolGroup: "files", risk: "destructive" }];
       }
       if (tool.name.startsWith("session_")) {
@@ -150,6 +165,9 @@ export async function executeToolkitTool(
 
   const cli = await executeCliTool(name, args);
   if (cli !== null) return cli;
+
+  const skill = await executeSkillsTool(name, args);
+  if (skill !== null) return skill;
 
   return null;
 }

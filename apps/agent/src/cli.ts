@@ -9,6 +9,12 @@ import { executeLocalOsOperation } from "./runtime.js";
 import { isValidExecuteEnvelope } from "./client.js";
 import { collectHostMetrics } from "./metrics.js";
 import {
+  installAgentSkill,
+  listAgentSkills,
+  loadAgentSkill,
+  uninstallAgentSkill,
+} from "./skills.js";
+import {
   controlAgentService,
   getAgentServiceStatus,
   installAgentService,
@@ -304,11 +310,16 @@ Options:
   --status               Show enrollment credentials, local policy, and config directory
   --replace-token        Securely prompt for a rotated token and save it locally
   --reset                Remove saved credentials from the agent config directory
+  skills list            List installed Agent Skills in ~/.agents/skills
+  skills load <NAME>     Print SKILL.md (or --file <rel>) for an installed skill
+  skills install <NAME>  Install a skill into ~/.agents/skills (--source <URL> or --file <PATH>)
+  skills uninstall <NAME> Remove an installed skill from ~/.agents/skills
   -v, --version          Print agent version
   -h, --help             Show this help message
 
 Environment Variables:
   MYSHELL_CONFIG_DIR     Agent configuration directory (defaults to ~/.myshell)
+  MYSHELL_SKILLS_DIR     Agent skills directory (defaults to ~/.agents/skills)
   MYSHELL_SERVER         Control plane URL
   MYSHELL_CODE           One-time pairing code
   MYSHELL_NAME           Friendly device label
@@ -332,6 +343,64 @@ async function main(): Promise<void> {
   if (hasFlag("-h", "--help")) {
     printHelp();
     return;
+  }
+
+  if (process.argv[2] === "skills") {
+    const sub = process.argv[3] ?? "list";
+    const targetName = process.argv[4] && !process.argv[4].startsWith("-") ? process.argv[4] : "";
+    if (sub === "list") {
+      const res = await listAgentSkills();
+      if (!res.allowed) {
+        console.error(`[myshell-agent] Failed to list skills: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(res.output ?? "{}");
+      return;
+    }
+    if (sub === "load") {
+      const fileArg = getArg("-f", "--file");
+      const res = await loadAgentSkill({ name: targetName, ...(fileArg ? { file: fileArg } : {}) });
+      if (!res.allowed) {
+        console.error(`[myshell-agent] Failed to load skill: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(res.output ?? "{}");
+      return;
+    }
+    if (sub === "install") {
+      const sourceUrl = getArg("-s", "--source") ?? getArg("--url", "--url");
+      const localFile = getArg("-f", "--file");
+      const description = getArg("-d", "--description");
+      const overwrite = hasFlag("--overwrite", "--overwrite");
+      let content: string | undefined;
+      if (localFile) {
+        content = await fs.readFile(path.resolve(localFile), "utf8");
+      }
+      const res = await installAgentSkill({
+        name: targetName,
+        ...(description ? { description } : {}),
+        ...(content !== undefined ? { content } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        overwrite,
+      });
+      if (!res.allowed) {
+        console.error(`[myshell-agent] Failed to install skill: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(res.output ?? "{}");
+      return;
+    }
+    if (sub === "uninstall" || sub === "remove") {
+      const res = await uninstallAgentSkill({ name: targetName });
+      if (!res.allowed) {
+        console.error(`[myshell-agent] Failed to uninstall skill: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(res.output ?? "{}");
+      return;
+    }
+    console.error(`[myshell-agent] Unknown skills subcommand: ${sub}`);
+    process.exit(1);
   }
 
   if (hasFlag("--reset", "--reset")) {

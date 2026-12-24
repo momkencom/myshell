@@ -531,6 +531,7 @@ export class MyShellStore {
         : platform === "darwin"
           ? ["/Users/shared/myshell-ro"]
           : ["/srv/myshell-ro", "/var/log"];
+    const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
       id: `dev-${platform}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`,
@@ -543,6 +544,7 @@ export class MyShellStore {
       lastHeartbeatAt: now,
       enrolledAt: now,
       activeSessionsCount: 0,
+      trustLevel: workspaceTrustLevel,
       policy: {
         mode: "read-only",
         shellEnabled: false,
@@ -1503,7 +1505,13 @@ export class MyShellStore {
 
   async createMcpToken(
     userUid: string,
-    input: { name: string; scopes: string[]; expiresAt?: string; rateLimitPerMin?: number },
+    input: {
+      name: string;
+      scopes: string[];
+      expiresAt?: string;
+      rateLimitPerMin?: number;
+      trustLevel?: TrustLevel | null;
+    },
   ): Promise<{ token: McpClientTokenRecord; rawToken: string }> {
     const randomPart = crypto.randomBytes(18).toString("base64url");
     const prefix = `msh_tok_${randomPart.slice(0, 6)}`;
@@ -1519,6 +1527,7 @@ export class MyShellStore {
       scopes: input.scopes.length > 0 ? input.scopes : ["devices:read", "files:read"],
       createdAt: new Date().toISOString(),
       rateLimitPerMin,
+      trustLevel: input.trustLevel ?? null,
       ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
       status: "active",
     };
@@ -1536,6 +1545,55 @@ export class MyShellStore {
 
   async revokeMcpToken(userUid: string, id: string): Promise<McpClientTokenRecord | undefined> {
     return this.repo.revokeMcpToken(userUid, id);
+  }
+
+  async updateMcpTokenTrustLevel(
+    userUid: string,
+    id: string,
+    trustLevel: TrustLevel | null,
+  ): Promise<McpClientTokenRecord | undefined> {
+    const updated = await this.repo.updateMcpTokenTrustLevel(userUid, id, trustLevel);
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: updated.id,
+        deviceName: updated.name,
+        toolGroup: "security",
+        action: "mcp_client.update_trust_level",
+        risk: "write",
+        decision: "permitted",
+        reason: trustLevel === null ? "client-trust-inherit-default" : `client-trust-set-l${trustLevel}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated;
+  }
+
+  async updateMcpTokenTrustLevelByRawToken(
+    userUid: string,
+    rawToken: string,
+    trustLevel: TrustLevel | null,
+  ): Promise<McpClientTokenRecord | undefined> {
+    if (!rawToken || !rawToken.startsWith("msh_tok_")) return undefined;
+    const updated = await this.repo.updateMcpTokenTrustLevelByHash(
+      userUid,
+      hashMcpToken(rawToken),
+      trustLevel,
+    );
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: updated.id,
+        deviceName: updated.name,
+        toolGroup: "security",
+        action: "mcp_client.update_trust_level",
+        risk: "write",
+        decision: "permitted",
+        reason: trustLevel === null ? "client-trust-inherit-default" : `client-trust-set-l${trustLevel}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated;
   }
 
   async registerOAuthClient(input: {
@@ -1598,6 +1656,8 @@ export class MyShellStore {
         token_type: "Bearer";
         expires_in: number;
         scope: string;
+        token_id?: string;
+        trust_level?: TrustLevel | null;
       }
     | { error: string }
   > {
@@ -1617,7 +1677,7 @@ export class MyShellStore {
     }
 
     const client = await this.repo.getOAuthClient(saved.clientId);
-    const { rawToken } = await this.createMcpToken(saved.userUid, {
+    const { token, rawToken } = await this.createMcpToken(saved.userUid, {
       name: `${client?.clientName ?? "MCP OAuth Client"} (OAuth)`,
       scopes: saved.scopes,
     });
@@ -1627,6 +1687,8 @@ export class MyShellStore {
       token_type: "Bearer",
       expires_in: 2_592_000,
       scope: saved.scopes.join(" "),
+      token_id: token.id,
+      trust_level: token.trustLevel ?? null,
     };
   }
 

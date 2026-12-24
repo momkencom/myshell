@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -179,11 +180,17 @@ async function appendRedactedHistory(params: {
   }
 }
 
+const activeClientTrustStorage = new AsyncLocalStorage<TrustLevel | null | undefined>();
+
 async function getEffectiveTrustLevel(
   store: McpSuiteStore,
   uid: string,
   device?: Awaited<ReturnType<MyShellStore["getDevice"]>>,
 ): Promise<TrustLevel> {
+  const clientTrust = activeClientTrustStorage.getStore();
+  if (typeof clientTrust === "number" && clientTrust >= 1 && clientTrust <= 5) {
+    return clientTrust as TrustLevel;
+  }
   const deviceTrust = device?.trustLevel;
   if (typeof deviceTrust === "number" && deviceTrust >= 1 && deviceTrust <= 5) {
     return deviceTrust as TrustLevel;
@@ -491,9 +498,47 @@ const NATIVE_SUITE_SPECS: Record<
   "command_exec_many": { risk: "destructive", effect: "change" },
   "myshell.command_exec_many": { risk: "destructive", effect: "change" },
   "myshell.cli_exec": { risk: "write", effect: "change" },
+  "skills_list": { risk: "read", effect: "read" },
+  "myshell.skills_list": { risk: "read", effect: "read" },
+  "skills_load": { risk: "read", effect: "read" },
+  "myshell.skills_load": { risk: "read", effect: "read" },
+  "skills_install": { risk: "write", effect: "change" },
+  "myshell.skills_install": { risk: "write", effect: "change" },
+  "skills_uninstall": { risk: "destructive", effect: "change" },
+  "myshell.skills_uninstall": { risk: "destructive", effect: "change" },
 };
 
+async function resolveTargetSkillDevice(
+  store: McpSuiteStore,
+  uid: string,
+  explicitDeviceId?: string,
+) {
+  if (explicitDeviceId) {
+    return store.getDevice(uid, explicitDeviceId);
+  }
+  const all = await store.listDevices(uid);
+  return (
+    all.find((d) => d.status === "online" && d.liveTunnelConnected) ??
+    all.find((d) => d.status === "online") ??
+    all[0]
+  );
+}
+
 export async function executeMcpSuiteTool(params: {
+  store: McpSuiteStore;
+  uid: string;
+  baseUrl: string;
+  tokenName: string;
+  name: string;
+  args: Record<string, unknown>;
+  clientTrustLevel?: TrustLevel | null;
+}): Promise<McpToolResult | null> {
+  return activeClientTrustStorage.run(params.clientTrustLevel, () =>
+    executeMcpSuiteToolInner(params),
+  );
+}
+
+async function executeMcpSuiteToolInner(params: {
   store: McpSuiteStore;
   uid: string;
   baseUrl: string;
@@ -504,6 +549,212 @@ export async function executeMcpSuiteTool(params: {
   const { store, uid, baseUrl, tokenName, name, args } = params;
   const spec = SPEC_MAP.get(name) ?? NATIVE_SUITE_SPECS[name];
   if (!spec) return null;
+
+  // ── Agent Skills (~/.agents/skills) ──────────────────────────────────────
+  if (name === "skills_list" || name === "myshell.skills_list") {
+    const deviceId = strArg(args, "deviceId");
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_list." },
+        true,
+      );
+    }
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.list",
+      toolGroup: "files",
+      risk: "read",
+      actor: tokenName,
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { raw: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+      redactedCount: res.redactedCount,
+    });
+  }
+
+  if (name === "skills_load" || name === "myshell.skills_load") {
+    const skillName = strArg(args, "name") || strArg(args, "skillName");
+    const file = strArg(args, "file");
+    const deviceId = strArg(args, "deviceId");
+    if (!skillName) return textResult("name is required.", true);
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_load." },
+        true,
+      );
+    }
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.load",
+      toolGroup: "files",
+      risk: "read",
+      actor: tokenName,
+      query: skillName,
+      ...(file ? { destination: file } : {}),
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, name: skillName, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { content: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+      redactedCount: res.redactedCount,
+    });
+  }
+
+  if (name === "skills_install" || name === "myshell.skills_install") {
+    const skillName = strArg(args, "name");
+    const deviceId = strArg(args, "deviceId");
+    const sourceUrl = strArg(args, "sourceUrl");
+    const description = strArg(args, "description");
+    const content = typeof args.content === "string" ? args.content : undefined;
+    const files =
+      args.files && typeof args.files === "object" && !Array.isArray(args.files)
+        ? (args.files as Record<string, string>)
+        : undefined;
+    const overwrite = args.overwrite === true;
+
+    if (!skillName || (!sourceUrl && !content && !files)) {
+      return textResult("name and either content, files, or sourceUrl are required.", true);
+    }
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_install." },
+        true,
+      );
+    }
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "files",
+      risk: "write",
+      targetPath: `~/.agents/skills/${skillName}`,
+      reason: `MCP ${name} requested installing skill '${skillName}'`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.install",
+      toolGroup: "files",
+      risk: "write",
+      actor: tokenName,
+      query: skillName,
+      ...(sourceUrl ? { url: sourceUrl } : {}),
+      content: JSON.stringify({
+        name: skillName,
+        ...(description ? { description } : {}),
+        ...(content !== undefined ? { content } : {}),
+        ...(files ? { files } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        overwrite,
+      }),
+      approvalGranted: true,
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, name: skillName, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { output: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+    });
+  }
+
+  if (name === "skills_uninstall" || name === "myshell.skills_uninstall") {
+    const skillName = strArg(args, "name");
+    const deviceId = strArg(args, "deviceId");
+    if (!skillName) return textResult("name is required.", true);
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_uninstall." },
+        true,
+      );
+    }
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "files",
+      risk: "destructive",
+      targetPath: `~/.agents/skills/${skillName}`,
+      reason: `MCP ${name} requested removing skill '${skillName}'`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.uninstall",
+      toolGroup: "files",
+      risk: "destructive",
+      actor: tokenName,
+      query: skillName,
+      approvalGranted: true,
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, name: skillName, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { output: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+    });
+  }
 
   // ── Password Generator (NEVER persisted or logged) ───────────────────────
   if (name === "myshell.generate_password") {

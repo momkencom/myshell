@@ -142,6 +142,7 @@ export const mcpTokens = sqliteTable("mcp_tokens", {
   revokedAt: text("revoked_at"),
   expiresAt: text("expires_at"),
   rateLimitPerMin: integer("rate_limit_per_min").notNull().default(60),
+  trustLevel: integer("trust_level"),
   status: text("status").notNull(),
 });
 

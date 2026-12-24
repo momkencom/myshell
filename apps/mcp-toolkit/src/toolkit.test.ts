@@ -7,9 +7,9 @@ import {
 } from "./index.js";
 
 describe("@myshell/mcp-toolkit", () => {
-  it("exposes 36 well-formed tool definitions with strict schemas and keeps standalone list to 14 local utilities", () => {
+  it("exposes 40 well-formed tool definitions with strict schemas and keeps standalone list to 14 local utilities", () => {
     const tools = listToolkitTools();
-    expect(tools).toHaveLength(36);
+    expect(tools).toHaveLength(40);
     expect(STANDALONE_TOOLKIT_TOOL_DEFINITIONS).toHaveLength(14);
     for (const tool of tools) {
       expect(isToolkitTool(tool.name)).toBe(true);
@@ -20,6 +20,7 @@ describe("@myshell/mcp-toolkit", () => {
     expect(standaloneNames.has("command_exec")).toBe(false);
     expect(standaloneNames.has("files_read")).toBe(false);
     expect(standaloneNames.has("backup_database_create")).toBe(false);
+    expect(standaloneNames.has("skills_list")).toBe(false);
   });
 
   it("computes SHA-256 and HMAC digests cleanly", async () => {
@@ -391,7 +392,54 @@ describe("@myshell/mcp-toolkit", () => {
       });
       expect(jobStart?.ok).toBe(true);
       expect(JSON.parse(jobStart!.text).echoedTool).toBe("myshell.job_start");
-      expect(fetchMock).toHaveBeenCalledTimes(6);
+
+      const skillLoadRemote = await executeToolkitTool("skills_load", {
+        deviceId: "dev_host",
+        name: "docker-ops",
+      });
+      expect(skillLoadRemote?.ok).toBe(true);
+      expect(JSON.parse(skillLoadRemote!.text).echoedTool).toBe("myshell.skills_load");
+      expect(fetchMock).toHaveBeenCalledTimes(7);
+    });
+
+    it("supports confined local ~/.agents/skills operations when no control-plane token is set", async () => {
+      const fs = await import("node:fs");
+      const os = await import("node:os");
+      const path = await import("node:path");
+      const prevSkillsDir = process.env["MYSHELL_SKILLS_DIR"];
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-tk-skills-"));
+      process.env["MYSHELL_SKILLS_DIR"] = tmpDir;
+      delete process.env["MYSHELL_API_TOKEN"];
+      delete process.env["MYSHELL_MCP_TOKEN"];
+
+      try {
+        const badTraversal = await executeToolkitTool("skills_load", {
+          name: "../outside",
+        });
+        expect(badTraversal?.ok).toBe(false);
+
+        const installed = await executeToolkitTool("skills_install", {
+          name: "k8s-debug",
+          description: "Kubernetes pod check",
+          content: "Inspect failing pods with `kubectl get pods`.",
+        });
+        expect(installed?.ok).toBe(true);
+
+        const listed = await executeToolkitTool("skills_list", {});
+        expect(listed?.ok).toBe(true);
+        expect(JSON.parse(listed!.text).total).toBe(1);
+
+        const loaded = await executeToolkitTool("skills_load", { name: "k8s-debug" });
+        expect(loaded?.ok).toBe(true);
+        expect(JSON.parse(loaded!.text).content).toContain("kubectl get pods");
+
+        const removed = await executeToolkitTool("skills_uninstall", { name: "k8s-debug" });
+        expect(removed?.ok).toBe(true);
+      } finally {
+        if (prevSkillsDir === undefined) delete process.env["MYSHELL_SKILLS_DIR"];
+        else process.env["MYSHELL_SKILLS_DIR"] = prevSkillsDir;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });
