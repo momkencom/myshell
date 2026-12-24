@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   BadRequestException,
   Body,
@@ -12,12 +13,42 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
+import { filterAllowedMcpScopes } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import {
+  getMcpScopeCatalogMetadata,
+  MCP_SUPPORTED_SCOPES,
+} from "../mcp/mcp-http.handler.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
-import { MCP_SUPPORTED_SCOPES } from "../mcp/mcp-http.handler.js";
-
 const ALL_SCOPES = [...MCP_SUPPORTED_SCOPES];
+const LOCAL_PKCE_TTL_MS = 10 * 60_000;
+const MAX_LOCAL_PKCE_ENTRIES = 200;
+
+interface PendingLocalPkce {
+  uid: string;
+  clientId: string;
+  clientName: string;
+  redirectUri: string;
+  codeVerifier: string;
+  requestedScopes: string[];
+  expiresAtMs: number;
+}
+
+const pendingLocalPkce = new Map<string, PendingLocalPkce>();
+
+function pruneExpiredLocalPkce(nowMs = Date.now()): void {
+  for (const [key, entry] of pendingLocalPkce.entries()) {
+    if (entry.expiresAtMs <= nowMs) {
+      pendingLocalPkce.delete(key);
+    }
+  }
+  while (pendingLocalPkce.size >= MAX_LOCAL_PKCE_ENTRIES) {
+    const oldest = pendingLocalPkce.keys().next().value;
+    if (oldest === undefined) break;
+    pendingLocalPkce.delete(oldest);
+  }
+}
 
 function resolveOrigin(req: Request): string {
   const protoHeader = req.headers["x-forwarded-proto"];
@@ -56,6 +87,7 @@ export class OAuthController {
       authorization_servers: [origin],
       scopes_supported: ALL_SCOPES,
       bearer_methods_supported: ["header"],
+      resource_documentation: `${origin}/documentation/mcp`,
     };
   }
 
@@ -77,7 +109,14 @@ export class OAuthController {
       grant_types_supported: ["authorization_code"],
       token_endpoint_auth_methods_supported: ["none"],
       code_challenge_methods_supported: ["S256"],
+      service_documentation: `${origin}/documentation/mcp`,
+      ui_locales_supported: ["en", "ar"],
     };
+  }
+
+  @Get("v1/oauth/scopes")
+  getSupportedScopes() {
+    return getMcpScopeCatalogMetadata();
   }
 
   @Post("oauth/register")
@@ -127,17 +166,28 @@ export class OAuthController {
       res.status(400).json({ error: "invalid_request" });
       return;
     }
+    if (!isAllowedRedirectUri(redirectUri)) {
+      res.status(400).json({ error: "invalid_request", error_description: "Invalid redirect_uri" });
+      return;
+    }
     if (codeChallengeMethod && codeChallengeMethod !== "S256") {
       res.status(400).json({ error: "invalid_request", error_description: "S256 PKCE required" });
       return;
     }
 
+    const requestedTokens = scope ? scope.split(/[\s,]+/).filter(Boolean) : [];
+    const recognizedScopes = filterAllowedMcpScopes(requestedTokens);
+    const effectiveScopes = recognizedScopes.length > 0 ? recognizedScopes : ALL_SCOPES;
+
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
       code_challenge: codeChallenge,
-      scope: scope || ALL_SCOPES.join(" "),
+      scope: effectiveScopes.join(" "),
     });
+    if (scope && scope.trim()) {
+      params.set("requested_scope", scope.trim().slice(0, 512));
+    }
     if (state) params.set("state", state);
     res.redirect(302, `/oauth/consent?${params.toString()}`);
   }
@@ -148,6 +198,120 @@ export class OAuthController {
     const client = await this.store.getOAuthClient(clientId);
     if (!client) throw new BadRequestException({ error: "invalid-client" });
     return { clientName: client.clientName, redirectUris: client.redirectUris };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("v1/oauth/local-client/start")
+  async startLocalClientOAuth(
+    @CurrentUid() uid: string,
+    @Req() req: Request,
+    @Body()
+    body: {
+      clientName?: string;
+      scopes?: unknown;
+    },
+  ) {
+    const origin = resolveOrigin(req);
+    const redirectUri = `${origin}/oauth/callback`;
+    if (!isAllowedRedirectUri(redirectUri)) {
+      throw new BadRequestException({ error: "invalid-origin-redirect" });
+    }
+    const rawName = typeof body?.clientName === "string" ? body.clientName.trim() : "";
+    const clientName = (rawName || "MyShell Local MCP Client").slice(0, 80);
+
+    const requestedScopes =
+      body?.scopes === undefined ? [...ALL_SCOPES] : filterAllowedMcpScopes(body.scopes);
+    const scopes = requestedScopes.length > 0 ? requestedScopes : [...ALL_SCOPES];
+
+    const registered = await this.store.registerOAuthClient({
+      clientName,
+      redirectUris: [redirectUri],
+    });
+
+    const state = crypto.randomBytes(24).toString("base64url");
+    const codeVerifier = crypto.randomBytes(32).toString("base64url");
+    const codeChallenge = crypto
+      .createHash("sha256")
+      .update(codeVerifier)
+      .digest("base64url");
+
+    pruneExpiredLocalPkce();
+    pendingLocalPkce.set(state, {
+      uid,
+      clientId: registered.client_id,
+      clientName: registered.client_name,
+      redirectUri,
+      codeVerifier,
+      requestedScopes: scopes,
+      expiresAtMs: Date.now() + LOCAL_PKCE_TTL_MS,
+    });
+
+    const authParams = new URLSearchParams({
+      client_id: registered.client_id,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: scopes.join(" "),
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    });
+
+    return {
+      authorizeUrl: `/oauth/authorize?${authParams.toString()}`,
+      clientId: registered.client_id,
+      clientName: registered.client_name,
+      redirectUri,
+      state,
+      requestedScopes: scopes,
+    };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("v1/oauth/local-client/exchange")
+  async exchangeLocalClientOAuth(
+    @CurrentUid() uid: string,
+    @Body()
+    body: {
+      code?: string;
+      state?: string;
+    },
+  ) {
+    const code = typeof body?.code === "string" ? body.code.trim() : "";
+    const state = typeof body?.state === "string" ? body.state.trim() : "";
+    if (!code || !state) {
+      throw new BadRequestException({ error: "code-and-state-required" });
+    }
+
+    const pending = pendingLocalPkce.get(state);
+    if (!pending) {
+      throw new BadRequestException({ error: "invalid-or-expired-oauth-state" });
+    }
+    pendingLocalPkce.delete(state);
+
+    if (pending.uid !== uid || pending.expiresAtMs <= Date.now()) {
+      throw new BadRequestException({ error: "invalid-or-expired-oauth-state" });
+    }
+
+    const result = await this.store.exchangeOAuthCode({
+      code,
+      clientId: pending.clientId,
+      redirectUri: pending.redirectUri,
+      codeVerifier: pending.codeVerifier,
+    });
+    if ("error" in result) {
+      throw new BadRequestException(result);
+    }
+
+    return {
+      accessToken: result.access_token,
+      tokenType: result.token_type,
+      expiresIn: result.expires_in,
+      scope: result.scope,
+      grantedScopes: result.scope.split(/\s+/).filter(Boolean),
+      clientId: pending.clientId,
+      clientName: pending.clientName,
+      connectedAt: new Date().toISOString(),
+    };
   }
 
   @UseGuards(LocalSessionGuard)

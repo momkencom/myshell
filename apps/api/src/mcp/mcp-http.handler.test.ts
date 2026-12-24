@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import fs from "node:fs";
 import http from "node:http";
@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { db, users } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
-import { createMcpHttpHandler } from "./mcp-http.handler.js";
+import { createMcpHttpHandler, MCP_SUPPORTED_SCOPES } from "./mcp-http.handler.js";
 
 type TestDevice = NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>;
 
@@ -982,5 +982,162 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("retry-after")).toBeTruthy();
     expect(blocked.headers.get("x-ratelimit-remaining")).toBe("0");
+  });
+
+  it("exposes MCP annotations on tools/list, parses command stdout/stderr, and dispatches remote tunnel files without local fs checks", async () => {
+    const app = express();
+    const remoteDevice = {
+      ...device,
+      id: "dev-remote-exec",
+      name: "Remote Tunnel Box",
+      liveTunnelConnected: true,
+      trustLevel: 5 as const,
+      policy: {
+        ...device.policy,
+        mode: "allowlisted" as const,
+        shellEnabled: true,
+        allowedPaths: ["/remote/only/workspace"],
+        requireApprovalFor: [],
+      },
+    };
+    const dispatchMcpToolCall = vi.fn(async (_uid: string, input: { toolName: string; command?: string; path?: string }) => {
+      if (input.toolName === "command.exec") {
+        return {
+          allowed: true,
+          reason: "permitted",
+          redactedCount: 0,
+          lifecycleState: "completed" as const,
+          output: JSON.stringify({ exitCode: 0, stdout: "up 4 days\n", stderr: "" }),
+        };
+      }
+      return {
+        allowed: true,
+        reason: "permitted",
+        redactedCount: 0,
+        lifecycleState: "completed" as const,
+        output: JSON.stringify({
+          path: input.path,
+          entries: [{ name: "remote-config.yml", type: "file" }],
+        }),
+      };
+    });
+    const remoteStore = {
+      verifyMcpToken: async (token: string) =>
+        token === "remote-all"
+          ? {
+              token: {
+                id: "tok-remote",
+                prefix: "msh_tok_rem",
+                scopes: [...MCP_SUPPORTED_SCOPES],
+              },
+              userUid: "user-a",
+            }
+          : undefined,
+      listDevices: async () => [remoteDevice],
+      getDevice: async (_uid: string, id: string) => (id === remoteDevice.id ? remoteDevice : undefined),
+      dispatchMcpToolCall,
+    } as unknown as MyShellStore;
+
+    app.use("/mcp", createMcpHttpHandler(remoteStore));
+    const server = http.createServer(app);
+    const endpoint = await new Promise<string>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") throw new Error("Missing address");
+        resolve(`http://127.0.0.1:${addr.port}/mcp`);
+      });
+    });
+    activeServer = server;
+
+    const reqHeaders = {
+      Authorization: "Bearer remote-all",
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2025-11-25",
+    };
+
+    const listRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const listJson = (await listRes.json()) as {
+      result?: {
+        tools?: Array<{
+          name: string;
+          annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+        }>;
+      };
+    };
+    const tools = listJson.result?.tools ?? [];
+    expect(tools.length).toBe(95);
+    const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
+    const execTool = tools.find((t) => t.name === "myshell.device_exec");
+    const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");
+    expect(listDevicesTool?.annotations?.readOnlyHint).toBe(true);
+    expect(execTool?.annotations?.readOnlyHint).toBe(false);
+    expect(execTool?.annotations?.destructiveHint).toBe(false);
+    expect(execManyTool?.annotations?.readOnlyHint).toBe(false);
+    expect(execManyTool?.annotations?.destructiveHint).toBe(true);
+
+    const execRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "myshell.device_exec",
+          arguments: { deviceId: remoteDevice.id, command: "uptime" },
+        },
+      }),
+    });
+    const execJson = (await execRes.json()) as { result?: { content?: Array<{ text: string }> } };
+    const execPayload = JSON.parse(execJson.result?.content?.[0]?.text ?? "{}") as {
+      exitCode?: number;
+      stdout?: string;
+    };
+    expect(execPayload.exitCode).toBe(0);
+    expect(execPayload.stdout).toBe("up 4 days\n");
+
+    const fileRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "myshell.files_list",
+          arguments: { deviceId: remoteDevice.id, path: "/remote/only/workspace" },
+        },
+      }),
+    });
+    const fileJson = (await fileRes.json()) as {
+      result?: { isError?: boolean; content?: Array<{ text: string }> };
+    };
+    expect(fileJson.result?.isError).toBeFalsy();
+    expect(fileJson.result?.content?.[0]?.text).toContain("remote-config.yml");
+    expect(fileJson.result?.content?.[0]?.text).toContain('"viaAgent":true');
+
+    const escapeRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "myshell.files_list",
+          arguments: { deviceId: remoteDevice.id, path: "/etc/passwd" },
+        },
+      }),
+    });
+    const escapeJson = (await escapeRes.json()) as {
+      result?: { isError?: boolean; content?: Array<{ text: string }> };
+    };
+    expect(escapeJson.result?.isError).toBe(true);
+    expect(escapeJson.result?.content?.[0]?.text).toContain("path-outside-allowed-roots");
   });
 });

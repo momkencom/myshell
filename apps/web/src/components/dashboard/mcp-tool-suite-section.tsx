@@ -19,6 +19,7 @@ import {
   Layers,
   Monitor,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -31,6 +32,7 @@ import {
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import { LocalOAuthMcpClient } from "./local-oauth-mcp-client";
 
 interface CatalogTool {
   myshellName: string;
@@ -234,6 +236,7 @@ interface HistoryRow {
 
 type SuiteTab =
   | "catalog"
+  | "oauth-client"
   | "tokens"
   | "databases"
   | "monitoring"
@@ -275,6 +278,26 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
   const ar = locale === "ar";
   const [tab, setTab] = React.useState<SuiteTab>("catalog");
   const [loading, setLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    try {
+      const requested = new URLSearchParams(window.location.search).get("tab");
+      if (
+        requested === "oauth-client" ||
+        requested === "catalog" ||
+        requested === "tokens" ||
+        requested === "databases" ||
+        requested === "monitoring" ||
+        requested === "costs" ||
+        requested === "backups" ||
+        requested === "sessions"
+      ) {
+        setTab(requested);
+      }
+    } catch {
+      // Ignore invalid URL query string
+    }
+  }, []);
 
   const [catalog, setCatalog] = React.useState<CatalogResponse | null>(null);
   const [search, setSearch] = React.useState("");
@@ -1140,6 +1163,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
 
   const tabItems: Array<{ id: SuiteTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: "catalog", label: ar ? `الأدوات (${catalog?.totalParityTools ?? 71})` : `Tools (${catalog?.totalParityTools ?? 71})`, icon: ShieldAlert },
+    { id: "oauth-client", label: ar ? "عميل OAuth2 المحلي" : "Local OAuth2 Client", icon: Plug },
     { id: "tokens", label: ar ? "رموز العميل و /mcp" : "Client Tokens & /mcp", icon: KeyRound },
     { id: "databases", label: ar ? "قواعد البيانات والسجل" : "Databases & History", icon: Database },
     { id: "monitoring", label: ar ? "المراقبة والفحوصات" : "Monitoring & Checks", icon: Activity },
@@ -1201,6 +1225,8 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
           })}
         </div>
       </div>
+
+      {tab === "oauth-client" && <LocalOAuthMcpClient devices={devices} />}
 
       {tab === "catalog" && (
         <div className="rounded-xl border bg-card p-4 space-y-3">

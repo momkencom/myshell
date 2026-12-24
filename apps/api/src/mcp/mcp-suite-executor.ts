@@ -50,6 +50,7 @@ import {
   openLocalTunnelBroker,
   probeTunnelTarget,
 } from "./tunnel-broker.js";
+import { runOsUpdateScanForDevice } from "./monitoring-runner.js";
 
 const SPEC_MAP = new Map<string, TermalinParityToolSpec>(
   TERMALIN_MCP_PARITY_CATALOG.map((spec) => [spec.myshellName, spec]),
@@ -316,9 +317,76 @@ function getAllowedRoots(device: NonNullable<Awaited<ReturnType<MyShellStore["ge
   return roots;
 }
 
+function getRawAllowedRoots(
+  device: NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>,
+): string[] {
+  const raw = device.policy?.allowedPaths ?? [];
+  const roots: string[] = [];
+  for (const entry of raw) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    roots.push(path.resolve(trimmed));
+  }
+  return roots;
+}
+
+function resolveLexicalConfinedPath(
+  rawPath: string,
+  allowedRoots: string[],
+): { ok: true; fullPath: string; root: string } | { ok: false; reason: string } {
+  if (!rawPath || rawPath.includes("\0") || rawPath.length > 512) {
+    return { ok: false, reason: "invalid-path" };
+  }
+  if (allowedRoots.length === 0) {
+    return { ok: false, reason: "no-allowed-paths-configured" };
+  }
+  const resolved = path.resolve(rawPath);
+  const matchingRoot = allowedRoots.find((root) => isInsideRoot(resolved, root));
+  if (!matchingRoot) return { ok: false, reason: "path-outside-allowed-roots" };
+  return { ok: true, fullPath: resolved, root: matchingRoot };
+}
+
 function isInsideRoot(candidate: string, root: string): boolean {
   const rel = path.relative(root, candidate);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function parseCommandExecOutput(rawOutput: string | undefined): {
+  output: string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+} {
+  if (!rawOutput) return { output: "" };
+  const redactedRaw = redactSensitiveOutput(rawOutput).text;
+  try {
+    const parsed = JSON.parse(rawOutput) as {
+      exitCode?: unknown;
+      stdout?: unknown;
+      stderr?: unknown;
+    };
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      (typeof parsed.exitCode === "number" ||
+        typeof parsed.stdout === "string" ||
+        typeof parsed.stderr === "string")
+    ) {
+      return {
+        output: redactedRaw,
+        ...(typeof parsed.exitCode === "number" ? { exitCode: parsed.exitCode } : {}),
+        ...(typeof parsed.stdout === "string"
+          ? { stdout: redactSensitiveOutput(parsed.stdout).text }
+          : {}),
+        ...(typeof parsed.stderr === "string"
+          ? { stderr: redactSensitiveOutput(parsed.stderr).text }
+          : {}),
+      };
+    }
+  } catch {
+    // Plain-text output
+  }
+  return { output: redactedRaw };
 }
 
 function resolveConfinedPath(
@@ -480,12 +548,15 @@ export async function executeMcpSuiteTool(params: {
       approvalGranted: true,
       source: "mcp",
     });
+    const parsedOutput = parseCommandExecOutput(res.output);
     return textResult({
       deviceId: device.id,
+      deviceName: device.name,
+      command,
       allowed: res.allowed,
       reason: res.reason,
       lifecycleState: res.lifecycleState,
-      output: res.output ? redactSensitiveOutput(res.output).text : "",
+      ...parsedOutput,
       redactedCount: res.redactedCount,
       jobId: res.jobId ?? null,
     }, !res.allowed);
@@ -541,11 +612,13 @@ export async function executeMcpSuiteTool(params: {
         approvalGranted: true,
         source: "mcp",
       });
+      const parsedOutput = parseCommandExecOutput(res.output);
       results.push({
         deviceId: device.id,
+        deviceName: device.name,
         allowed: res.allowed,
         reason: res.reason,
-        output: res.output ? redactSensitiveOutput(res.output).text : "",
+        ...parsedOutput,
       });
     }
     const succeededCount = results.filter((r) => r.allowed === true).length;
@@ -707,7 +780,32 @@ export async function executeMcpSuiteTool(params: {
   }
 
   if (name === "myshell.updates_list" || name === "myshell.account_updates_list") {
-    const devices = await store.listDevices(uid);
+    const requestedDeviceId = strArg(args, "deviceId");
+    const refresh = args.refresh === true;
+    const allDevices = await store.listDevices(uid);
+    const devices = requestedDeviceId
+      ? allDevices.filter((d) => d.id === requestedDeviceId)
+      : allDevices;
+    if (requestedDeviceId && devices.length === 0) {
+      return textResult("Device not found.", true);
+    }
+
+    if (refresh && store.dispatchMcpToolCall) {
+      const scanTargets = devices
+        .filter((d) => d.status === "online" && (d as { liveTunnelConnected?: boolean }).liveTunnelConnected === true)
+        .slice(0, MAX_MULTI_DEVICES);
+      await Promise.all(
+        scanTargets.map((dev) =>
+          runOsUpdateScanForDevice(
+            store as Pick<MyShellStore, "getDevice" | "dispatchMcpToolCall">,
+            uid,
+            dev.id,
+            tokenName,
+          ),
+        ),
+      );
+    }
+
     const scans = await db
       .select()
       .from(deviceUpdateScans)
@@ -747,7 +845,7 @@ export async function executeMcpSuiteTool(params: {
         error: scan?.error ?? null,
       };
     });
-    return textResult({ devices: updates, total: updates.length });
+    return textResult({ devices: updates, total: updates.length, refreshed: refresh });
   }
 
   // ── Logs, File Search & 30-Day MCP History ───────────────────────────────
@@ -831,6 +929,112 @@ export async function executeMcpSuiteTool(params: {
     const device = await store.getDevice(uid, deviceId);
     if (!device) return textResult("Device not found.", true);
 
+    const rawAllowedRoots = getRawAllowedRoots(device);
+    const dest = strArg(args, "destination") || strArg(args, "newPath") || strArg(args, "to");
+
+    // Prefer real remote agent execution over the WebSocket relay when a live tunnel is connected.
+    // Check lexical containment + trust policy BEFORE dispatching so remote paths not on the API host work cleanly.
+    if (
+      store.dispatchMcpToolCall &&
+      (device as { liveTunnelConnected?: boolean }).liveTunnelConnected === true
+    ) {
+      const lexicalCheck = resolveLexicalConfinedPath(targetPath, rawAllowedRoots);
+      if (!lexicalCheck.ok) {
+        return textResult(
+          { error: lexicalCheck.reason, allowedRootsCount: rawAllowedRoots.length },
+          true,
+        );
+      }
+      if (dest) {
+        const destLexicalCheck = resolveLexicalConfinedPath(dest, rawAllowedRoots);
+        if (!destLexicalCheck.ok) {
+          return textResult(
+            { error: destLexicalCheck.reason, allowedRootsCount: rawAllowedRoots.length },
+            true,
+          );
+        }
+      }
+
+      if (spec.effect === "change") {
+        const gate = await checkTrustOrRequestApproval({
+          store,
+          uid,
+          baseUrl,
+          tokenName,
+          deviceId: device.id,
+          deviceName: device.name,
+          device,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          targetPath: lexicalCheck.fullPath,
+          reason: `MCP ${name} requested file modification`,
+        });
+        if (gate) return gate;
+      }
+
+      const agentToolMap: Record<string, string> = {
+        "myshell.files_list": "files.list",
+        "myshell.files_get": "files.read",
+        "myshell.files_read": "files.read",
+        "myshell.file_search": "files.search",
+        "myshell.files_put": "files.write",
+        "myshell.files_write": "files.write",
+        "myshell.files_edit": "files.edit",
+        "myshell.files_mkdir": "files.mkdir",
+        "myshell.files_rename": "files.rename",
+        "myshell.files_delete": "files.delete",
+      };
+      const agentTool = agentToolMap[name];
+      if (agentTool) {
+        const content = strArg(args, "content");
+        const oldText = strArg(args, "oldText") || strArg(args, "search");
+        const newText = strArg(args, "newText") || strArg(args, "replace");
+        const query = strArg(args, "query") || strArg(args, "pattern");
+        const dispatchRes = await store.dispatchMcpToolCall(uid, {
+          deviceId: device.id,
+          toolName: agentTool,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          path: targetPath,
+          ...(dest ? { destination: dest } : {}),
+          ...(args.content !== undefined ? { content } : {}),
+          ...(oldText ? { oldText } : {}),
+          ...(args.newText !== undefined || args.replace !== undefined ? { newText } : {}),
+          ...(query ? { query } : {}),
+          approvalGranted: spec.effect === "change",
+          source: "mcp",
+        });
+        if (spec.effect === "change" || !dispatchRes.allowed) {
+          await appendRedactedHistory({
+            uid,
+            deviceId: device.id,
+            deviceName: device.name,
+            toolName: name,
+            toolGroup: "files",
+            risk: spec.risk,
+            actor: tokenName,
+            decision: dispatchRes.allowed ? "allowed" : "denied",
+            reason: dispatchRes.reason,
+            path: lexicalCheck.fullPath,
+          });
+        }
+        if (!dispatchRes.allowed) {
+          return textResult(
+            { deviceId: device.id, allowed: false, reason: dispatchRes.reason, viaAgent: true },
+            true,
+          );
+        }
+        try {
+          const parsed = JSON.parse(dispatchRes.output ?? "{}") as Record<string, unknown>;
+          return textResult({ ...parsed, viaAgent: true });
+        } catch {
+          return textResult({ output: dispatchRes.output ?? "", viaAgent: true });
+        }
+      }
+    }
+
     const allowedRoots = getAllowedRoots(device);
     const allowMissing =
       name === "myshell.files_put" || name === "myshell.files_write" || name === "myshell.files_mkdir";
@@ -855,57 +1059,6 @@ export async function executeMcpSuiteTool(params: {
         reason: `MCP ${name} requested file modification`,
       });
       if (gate) return gate;
-    }
-
-    // Prefer real remote agent execution over the WebSocket relay when a live tunnel is connected.
-    if (store.dispatchMcpToolCall && (device as { liveTunnelConnected?: boolean }).liveTunnelConnected === true) {
-      const agentToolMap: Record<string, string> = {
-        "myshell.files_list": "files.list",
-        "myshell.files_get": "files.read",
-        "myshell.files_read": "files.read",
-        "myshell.file_search": "files.search",
-        "myshell.files_put": "files.write",
-        "myshell.files_write": "files.write",
-        "myshell.files_edit": "files.edit",
-        "myshell.files_mkdir": "files.mkdir",
-        "myshell.files_rename": "files.rename",
-        "myshell.files_delete": "files.delete",
-      };
-      const agentTool = agentToolMap[name];
-      if (agentTool) {
-        const dest = strArg(args, "destination") || strArg(args, "newPath") || strArg(args, "to");
-        const content = strArg(args, "content");
-        const oldText = strArg(args, "oldText") || strArg(args, "search");
-        const newText = strArg(args, "newText") || strArg(args, "replace");
-        const query = strArg(args, "query") || strArg(args, "pattern");
-        const dispatchRes = await store.dispatchMcpToolCall(uid, {
-          deviceId: device.id,
-          toolName: agentTool,
-          toolGroup: "files",
-          risk: spec.risk,
-          actor: tokenName,
-          path: targetPath,
-          ...(dest ? { destination: dest } : {}),
-          ...(args.content !== undefined ? { content } : {}),
-          ...(oldText ? { oldText } : {}),
-          ...(args.newText !== undefined || args.replace !== undefined ? { newText } : {}),
-          ...(query ? { query } : {}),
-          approvalGranted: spec.effect === "change",
-          source: "mcp",
-        });
-        if (!dispatchRes.allowed) {
-          return textResult(
-            { deviceId: device.id, allowed: false, reason: dispatchRes.reason, viaAgent: true },
-            true,
-          );
-        }
-        try {
-          const parsed = JSON.parse(dispatchRes.output ?? "{}") as Record<string, unknown>;
-          return textResult({ ...parsed, viaAgent: true });
-        } catch {
-          return textResult({ output: dispatchRes.output ?? "", viaAgent: true });
-        }
-      }
     }
 
     try {
@@ -1278,8 +1431,9 @@ export async function executeMcpSuiteTool(params: {
       approvalGranted: true,
       source: "mcp",
     });
+    const parsedExec = parseCommandExecOutput(execRes.output);
     const output = execRes.output
-      ? redactSensitiveOutput(execRes.output).text
+      ? parsedExec.output
       : execRes.allowed
         ? ""
         : `[error: ${execRes.reason}]`;
@@ -1294,6 +1448,7 @@ export async function executeMcpSuiteTool(params: {
         sessionId: session.id,
         allowed: execRes.allowed,
         reason: execRes.reason,
+        ...parsedExec,
         output,
         status: session.status,
       },

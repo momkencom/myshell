@@ -865,11 +865,12 @@ export class MyShellStore {
       if (input.sessionId !== undefined) livePayload.sessionId = input.sessionId;
       if (input.fullPage !== undefined) livePayload.fullPage = input.fullPage;
       if (input.approvalGranted !== undefined) livePayload.approvalGranted = input.approvalGranted;
-      if (input.approvalGranted && input.approvalRequestId) {
+      if (input.approvalGranted) {
         const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
         if (tokenHash) {
           livePayload.approvalToken = signApprovalToken(tokenHash, {
-            approvalId: input.approvalRequestId,
+            approvalId:
+              input.approvalRequestId ?? `policy-${crypto.randomBytes(6).toString("hex")}`,
             deviceId: device.id,
             toolName: input.toolName,
           });
@@ -1186,6 +1187,7 @@ export class MyShellStore {
         const job = await this.repo.getJob(userUid, result.jobId);
         if (job) return { job };
       }
+      return { error: result.reason || "job-execution-failed" };
     }
 
     // For diagnostic snapshots, generate an authoritative telemetry and health report

@@ -38,12 +38,87 @@ type McpStore = Pick<MyShellStore, "verifyMcpToken" | "listDevices" | "getDevice
   >;
 type JsonRpcRequest = { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: unknown };
 
+export interface McpToolAnnotations {
+  title: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 interface ToolEntry {
   scope: (typeof MCP_SUPPORTED_SCOPES)[number];
   definition: {
     name: string;
     description: string;
     inputSchema: Record<string, unknown>;
+    annotations?: McpToolAnnotations;
+  };
+}
+
+const CORE_TOOL_META: Record<
+  string,
+  { effect: "read" | "change"; risk: OperationRisk; idempotent?: boolean; openWorld?: boolean }
+> = {
+  "myshell.list_devices": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.get_device": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.get_device_metrics": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.get_account_limits": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.list_jobs": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.get_job": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.list_mcp_connections": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.list_vault_refs": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.request_secret": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.request_approval": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.list_schedules": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.propose_schedule": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.backup_verify": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.backup_job_run": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.tunnel_status": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+};
+
+const IDEMPOTENT_CHANGE_TOOLS = new Set([
+  "myshell.job_stop",
+  "myshell.files_mkdir",
+  "myshell.files_delete",
+  "myshell.session_close",
+  "myshell.session_stop",
+  "myshell.tunnel_close",
+  "myshell.web_link_update",
+  "myshell.web_link_delete",
+]);
+
+function formatToolTitle(name: string): string {
+  const cleaned = name.replace(/^myshell\./, "").replace(/^(util|data|time|net|ops)_/, "$1 ");
+  return cleaned
+    .split(/[._\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function buildToolAnnotations(
+  name: string,
+  meta: { effect: "read" | "change"; risk: OperationRisk; category?: string; openWorld?: boolean; idempotent?: boolean },
+): McpToolAnnotations {
+  const readOnlyHint = meta.effect === "read";
+  const destructiveHint = !readOnlyHint && meta.risk === "destructive";
+  const idempotentHint =
+    meta.idempotent ?? (readOnlyHint || IDEMPOTENT_CHANGE_TOOLS.has(name));
+  const openWorldHint =
+    meta.openWorld ??
+    (name.startsWith("net_") ||
+      meta.category === "web_links" ||
+      meta.category === "desktop" ||
+      name === "myshell.checks_list" ||
+      name === "myshell.account_checks_list");
+
+  return {
+    title: formatToolTitle(name),
+    readOnlyHint,
+    destructiveHint,
+    idempotentHint,
+    openWorldHint,
   };
 }
 
@@ -340,6 +415,12 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
       status: { type: "string", maxLength: 64 },
     });
   }
+  if (name === "myshell.updates_list" || name === "myshell.account_updates_list") {
+    return obj({
+      deviceId: { type: "string", minLength: 1, maxLength: 128 },
+      refresh: { type: "boolean" },
+    });
+  }
   if (
     name === "myshell.checks_list" ||
     name === "myshell.account_checks_list" ||
@@ -348,8 +429,6 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
     name === "myshell.terminal_hosts" ||
     name === "myshell.costs_summary" ||
     name === "myshell.account_costs_summary" ||
-    name === "myshell.updates_list" ||
-    name === "myshell.account_updates_list" ||
     name === "myshell.data_list" ||
     name === "myshell.session_list" ||
     name === "myshell.terminal_sessions" ||
@@ -688,6 +767,11 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
   return obj({});
 }
 
+for (const entry of TOOL_CATALOG) {
+  const coreMeta = CORE_TOOL_META[entry.definition.name] ?? { effect: "read", risk: "read" as const };
+  entry.definition.annotations = buildToolAnnotations(entry.definition.name, coreMeta);
+}
+
 for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
   if (CORE_TOOL_NAMES.has(spec.myshellName)) continue;
   TOOL_CATALOG.push({
@@ -696,6 +780,11 @@ for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       name: spec.myshellName,
       description: `${spec.description} (Termalin parity: ${spec.termalinName}, phase ${spec.phase}, risk: ${spec.risk})`,
       inputSchema: buildSuiteToolSchema(spec),
+      annotations: buildToolAnnotations(spec.myshellName, {
+        effect: spec.effect,
+        risk: spec.risk,
+        category: spec.category,
+      }),
     },
   });
 }
@@ -710,11 +799,54 @@ for (const tool of STANDALONE_TOOLKIT_TOOL_DEFINITIONS) {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
+      annotations: buildToolAnnotations(tool.name, {
+        effect: "read",
+        risk: "read",
+        openWorld: tool.name.startsWith("net_"),
+      }),
     },
   });
 }
 
 const TOOL_MAP = new Map<string, ToolEntry>(TOOL_CATALOG.map((entry) => [entry.definition.name, entry]));
+
+export function getMcpScopeCatalogMetadata(): {
+  totalTools: number;
+  scopes: Array<{
+    scope: (typeof MCP_SUPPORTED_SCOPES)[number];
+    toolCount: number;
+    readOnlyCount: number;
+    tools: string[];
+  }>;
+} {
+  const grouped = new Map<
+    (typeof MCP_SUPPORTED_SCOPES)[number],
+    { tools: string[]; readOnlyCount: number }
+  >();
+  for (const scope of MCP_SUPPORTED_SCOPES) {
+    grouped.set(scope, { tools: [], readOnlyCount: 0 });
+  }
+  for (const entry of TOOL_CATALOG) {
+    const bucket = grouped.get(entry.scope);
+    if (!bucket) continue;
+    bucket.tools.push(entry.definition.name);
+    if (entry.definition.annotations?.readOnlyHint) {
+      bucket.readOnlyCount += 1;
+    }
+  }
+  return {
+    totalTools: TOOL_CATALOG.length,
+    scopes: MCP_SUPPORTED_SCOPES.map((scope) => {
+      const bucket = grouped.get(scope) ?? { tools: [], readOnlyCount: 0 };
+      return {
+        scope,
+        toolCount: bucket.tools.length,
+        readOnlyCount: bucket.readOnlyCount,
+        tools: bucket.tools,
+      };
+    }),
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
