@@ -128,6 +128,8 @@ export interface AdminDeviceRecord {
   policyMode: "read-only" | "restricted" | "full";
   shellEnabled: boolean;
   liveTunnelConnected: boolean;
+  tunnelLatencyMs?: number;
+  tunnelLatencyHistory?: number[];
   metrics: AdminDeviceMetrics | null;
 }
 

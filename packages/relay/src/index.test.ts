@@ -121,7 +121,7 @@ describe("RelayCoordinator pingAgent", () => {
     expect(res.error).toBe("agent-websocket-not-connected");
   });
 
-  it("measures round-trip latency on matching pong payload", async () => {
+  it("measures round-trip latency on matching pong payload and records history", async () => {
     const relay = new RelayCoordinator();
     relay.registerAgentSocket("device-ping", "user-a", pingableSocket("pong"));
     const res = await relay.pingAgent("device-ping", 500);
@@ -130,6 +130,12 @@ describe("RelayCoordinator pingAgent", () => {
     expect(typeof res.latencyMs).toBe("number");
     expect(res.latencyMs).toBeGreaterThanOrEqual(0);
     expect(res.connectedAt).toBeTruthy();
+
+    const res2 = await relay.pingAgent("device-ping", 500);
+    expect(res2.ok).toBe(true);
+    expect(res2.latencyHistory?.length).toBe(2);
+    expect(relay.getAgentLatency("device-ping").samples.length).toBe(2);
+    expect(relay.getAgentLatency("device-ping").lastLatencyMs).toBe(res2.latencyMs);
   });
 
   it("times out when pong is not received within window", async () => {

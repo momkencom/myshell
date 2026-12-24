@@ -26,6 +26,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/components/providers";
 import { authFetch } from "@/components/providers";
+import { LatencySparkline, latencyTone, PulsingLiveDot } from "./latency-sparkline";
 import { SemanticStatus } from "./status-label";
 import { DeviceManagementActions } from "./device-management-actions";
 
@@ -272,6 +273,13 @@ export function DeviceInspectorSheet({
                     : "offline"
               }
               liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+              showSparkline
+              {...(device.tunnelLatencyMs !== undefined
+                ? { latencyMs: device.tunnelLatencyMs }
+                : {})}
+              {...(device.tunnelLatencyHistory !== undefined
+                ? { latencyHistory: device.tunnelLatencyHistory }
+                : {})}
               label={
                 device.status === "online" && device.liveTunnelConnected
                   ? t.statusLabels.liveTunnel
@@ -308,7 +316,42 @@ export function DeviceInspectorSheet({
 
         <section aria-label="Device overview" className="mb-6 space-y-3">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Radio className="size-3.5" />{dir === "rtl" ? "الاتصال المباشر" : "Live tunnel"}</div><div className="text-sm font-semibold">{device.liveTunnelConnected ? (dir === "rtl" ? "متصل" : "Connected") : (dir === "rtl" ? "غير متصل" : "Disconnected")}</div></div>
+            <div className="rounded-xl border bg-card p-3">
+              <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+                <Radio className="size-3.5" />
+                {dir === "rtl" ? "الاتصال المباشر" : "Live tunnel"}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <div className="inline-flex items-center gap-1.5 text-sm font-semibold">
+                  {device.liveTunnelConnected && (
+                    <PulsingLiveDot tone={latencyTone(device.tunnelLatencyMs)} />
+                  )}
+                  <span>
+                    {device.liveTunnelConnected
+                      ? dir === "rtl"
+                        ? "متصل"
+                        : "Connected"
+                      : dir === "rtl"
+                        ? "غير متصل"
+                        : "Disconnected"}
+                  </span>
+                </div>
+                {device.liveTunnelConnected && (
+                  <LatencySparkline
+                    live
+                    {...(device.tunnelLatencyHistory !== undefined
+                      ? { samples: device.tunnelLatencyHistory }
+                      : {})}
+                    {...(device.tunnelLatencyMs !== undefined
+                      ? { latestMs: device.tunnelLatencyMs }
+                      : {})}
+                    width={84}
+                    height={18}
+                    showValue
+                  />
+                )}
+              </div>
+            </div>
             <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Users className="size-3.5" />{dir === "rtl" ? "الجلسات النشطة" : "Active sessions"}</div><div className="text-sm font-semibold tabular-nums">{device.activeSessionsCount}</div></div>
             <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><Clock3 className="size-3.5" />{dir === "rtl" ? "آخر نبضة" : "Last heartbeat"}</div><div className="text-sm font-semibold">{new Date(device.lastHeartbeatAt).toLocaleString(dir === "rtl" ? "ar" : "en", { dateStyle: "medium", timeStyle: "short" })}</div></div>
             <div className="rounded-xl border bg-card p-3"><div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="size-3.5" />{dir === "rtl" ? "تاريخ التسجيل" : "Enrolled"}</div><div className="text-sm font-semibold">{new Date(device.enrolledAt).toLocaleDateString(dir === "rtl" ? "ar" : "en", { dateStyle: "medium" })}</div></div>

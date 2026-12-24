@@ -166,7 +166,7 @@ export const TERMALIN_MCP_PARITY_CATALOG: TermalinParityToolSpec[] = [
   { myshellName: "myshell.desktop_type", termalinName: "desktop_type", phase: "D", category: "desktop", surface: "hosted", effect: "change", risk: "write", scope: "desktop:control", description: "Type text into the focused window of a desktop session (approval-gated)." },
   { myshellName: "myshell.desktop_key", termalinName: "desktop_key", phase: "D", category: "desktop", surface: "hosted", effect: "change", risk: "write", scope: "desktop:control", description: "Press a validated key or shortcut in a desktop session (approval-gated)." },
   { myshellName: "myshell.desktop_scroll", termalinName: "desktop_scroll", phase: "D", category: "desktop", surface: "hosted", effect: "change", risk: "write", scope: "desktop:control", description: "Scroll the mouse wheel at coordinates inside a desktop session." },
-  { myshellName: "myshell.desktop_wait", termalinName: "desktop_wait", phase: "D", category: "desktop", surface: "hosted", effect: "read", risk: "read", scope: "desktop:control", description: "Wait up to 10s for visual change in a desktop session." },
+  { myshellName: "myshell.desktop_wait", termalinName: "desktop_wait", phase: "D", category: "desktop", surface: "hosted", effect: "read", risk: "read", scope: "desktop:control", description: "Wait up to 5s for visual change in a desktop session." },
 ];
 
 const FORBIDDEN_SQL_KEYWORDS =

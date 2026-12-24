@@ -33,4 +33,20 @@ describe("evaluateDevicePolicy", () => {
   it("rejects traversal outside an allowlisted directory", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work/../etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
   it("requires approval for sensitive actions", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "write", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "approval-required" }));
   it("permits approved scoped writes", () => expect(evaluateDevicePolicy({ ...base, mode: "restricted" }, { risk: "write", path: "/srv/work/a.txt", approvalGranted: true })).toEqual({ allowed: true, reason: "permitted" }));
+  it("intersects allowedCommands when both local and cloud policies define allowlists", () => {
+    const local = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["uptime", "git status", "ls"] };
+    const cloud = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["git", "whoami"] };
+    expect(mergeDevicePolicies(local, cloud).allowedCommands).toEqual(["git status"]);
+  });
+  it("permits allowlisted commands and rejects commands outside the allowlist", () => {
+    const policy = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["uptime", "ls -la"], requireApprovalFor: [] };
+    expect(evaluateDevicePolicy(policy, { risk: "read", command: "uptime" })).toEqual({ allowed: true, reason: "permitted" });
+    expect(evaluateDevicePolicy(policy, { risk: "read", command: "ls -la /tmp" })).toEqual({ allowed: true, reason: "permitted" });
+    expect(evaluateDevicePolicy(policy, { risk: "read", command: "cat /etc/shadow" })).toEqual({ allowed: false, reason: "command-not-allowlisted" });
+  });
+  it("blocks shell metacharacters even on allowlisted prefixes", () => {
+    const policy = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["echo"], requireApprovalFor: [] };
+    expect(evaluateDevicePolicy(policy, { risk: "read", command: "echo hi; rm -rf /" })).toEqual({ allowed: false, reason: "blocked-command" });
+    expect(evaluateDevicePolicy(policy, { risk: "read", command: "echo $(whoami)" })).toEqual({ allowed: false, reason: "blocked-command" });
+  });
 });

@@ -41,9 +41,9 @@ describe("agent envelope validation", () => {
     envelope.payload.toolName = "shell.execute";
     expect(isValidExecuteEnvelope(envelope, "device-test")).toBe(false);
 
-    const legacyFileTool = validEnvelope();
-    legacyFileTool.payload.toolName = "files.read";
-    expect(isValidExecuteEnvelope(legacyFileTool, "device-test")).toBe(false);
+    const confinedFileTool = validEnvelope();
+    confinedFileTool.payload.toolName = "files.read";
+    expect(isValidExecuteEnvelope(confinedFileTool, "device-test")).toBe(true);
 
     const legacyTerminalTool = validEnvelope();
     legacyTerminalTool.payload.toolName = "terminal.exec";

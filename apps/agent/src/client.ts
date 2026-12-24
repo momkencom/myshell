@@ -11,7 +11,12 @@ export interface AgentWireCommand {
   toolGroup: string;
   risk: OperationRisk;
   policy: DevicePolicyConfig;
+  command?: string;
   path?: string;
+  destination?: string;
+  oldText?: string;
+  newText?: string;
+  query?: string;
   url?: string;
   selector?: string;
   text?: string;
@@ -46,6 +51,16 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "tunnel.open",
   "tunnel.close",
   "tunnel.probe",
+  "command.exec",
+  "files.list",
+  "files.read",
+  "files.search",
+  "files.write",
+  "files.edit",
+  "files.mkdir",
+  "files.rename",
+  "files.delete",
+  "system.updates",
   "plugin.install",
   "plugin.start",
   "plugin.stop",
@@ -85,7 +100,7 @@ export function isValidExecuteEnvelope(
   if (!Number.isFinite(expiry) || expiry <= now || expiry > now + 5 * 60_000) return false;
 
   const payload = envelope.payload as Partial<AgentWireCommand>;
-  const contentCap = payload.toolName === "backup.create" ? 4_194_304 : 262_144;
+  const contentCap = payload.toolName === "backup.create" ? 4_194_304 : payload.toolName === "files.write" ? 524_288 : 262_144;
   if (
     typeof payload.toolName !== "string" ||
     !ALLOWED_AGENT_TOOLS.has(payload.toolName) ||
@@ -93,7 +108,12 @@ export function isValidExecuteEnvelope(
     !["read", "write", "destructive", "privileged"].includes(payload.risk as string) ||
     typeof payload.policy !== "object" ||
     payload.policy === null ||
+    !boundedString(payload.command, 2_048) ||
     !boundedString(payload.path, 512) ||
+    !boundedString(payload.destination, 512) ||
+    !boundedString(payload.oldText, 262_144) ||
+    !boundedString(payload.newText, 262_144) ||
+    !boundedString(payload.query, 256) ||
     !boundedString(payload.url, 2_048) ||
     !boundedString(payload.selector, 2_048) ||
     !boundedString(payload.text, 16_384) ||

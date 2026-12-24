@@ -33,14 +33,33 @@ function ConsentContent() {
   const redirectUri = params.get("redirect_uri") ?? "";
   const codeChallenge = params.get("code_challenge") ?? "";
   const state = params.get("state") ?? "";
-  const rawScope = params.get("scope") ?? "devices:read files:read jobs:read security:read";
-  const scopes = rawScope.split(/\s+/).filter(Boolean);
+  const rawScope = params.get("scope");
+  const requestedScopes = React.useMemo(
+    () => (rawScope ? rawScope.split(/\s+/).filter(Boolean) : []),
+    [rawScope],
+  );
+  const [supportedScopes, setSupportedScopes] = React.useState<string[]>([]);
+  const scopes = requestedScopes.length > 0 ? requestedScopes : supportedScopes;
 
   const [clientName, setClientName] = React.useState<string>("MCP Client");
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [loginEmail, setLoginEmail] = React.useState("");
   const [loginPassword, setLoginPassword] = React.useState("");
+
+  React.useEffect(() => {
+    if (requestedScopes.length > 0) return;
+    fetch("/.well-known/oauth-protected-resource/mcp")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { scopes_supported?: string[] } | null) => {
+        if (Array.isArray(data?.scopes_supported)) {
+          setSupportedScopes(data.scopes_supported);
+        }
+      })
+      .catch(() => {
+        // Server will fall back to all supported MCP scopes on approve
+      });
+  }, [requestedScopes.length]);
 
   React.useEffect(() => {
     if (!clientId) return;

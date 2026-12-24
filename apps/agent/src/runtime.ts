@@ -9,6 +9,11 @@ import { executePlaywrightOperation } from "./browser.js";
 import { collectHostMetrics } from "./metrics.js";
 import { executeDevicePluginOperation } from "./plugins.js";
 import {
+  executeAllowlistedCommand,
+  executeConfinedFileOperation,
+  executeOsUpdateScan,
+} from "./files-and-commands.js";
+import {
   AgentTunnelManager,
   probeLoopbackTcpPort,
   type TunnelStreamOutboundFrame,
@@ -18,7 +23,12 @@ export interface LocalAgentExecutionInput {
   toolName: string;
   toolGroup: string;
   risk: OperationRisk;
+  command?: string;
   path?: string;
+  destination?: string;
+  oldText?: string;
+  newText?: string;
+  query?: string;
   url?: string;
   selector?: string;
   text?: string;
@@ -75,11 +85,23 @@ const SUPPORTED_TUNNEL_TOOLS = new Set([
   "tunnel.probe",
 ]);
 
+const SUPPORTED_FILE_TOOLS = new Set([
+  "files.list",
+  "files.read",
+  "files.search",
+  "files.write",
+  "files.edit",
+  "files.mkdir",
+  "files.rename",
+  "files.delete",
+]);
+
 const fallbackTunnelManager = new AgentTunnelManager();
 
 /**
  * The Agent runtime supports browser automation, read-only host metrics,
  * proxy tunnel endpoints, confined encrypted backups, loopback port forwarding,
+ * allowlist-gated commands, confined file ops, OS update scans,
  * and policy-gated managed Device Plugins.
  */
 export async function executeLocalOsOperation(
@@ -97,13 +119,19 @@ export async function executeLocalOsOperation(
   const isProxyTool = SUPPORTED_PROXY_TOOLS.has(input.toolName);
   const isBackupTool = SUPPORTED_BACKUP_TOOLS.has(input.toolName);
   const isTunnelTool = SUPPORTED_TUNNEL_TOOLS.has(input.toolName);
+  const isFileTool = SUPPORTED_FILE_TOOLS.has(input.toolName);
+  const isCommandTool = input.toolName === "command.exec";
+  const isUpdatesTool = input.toolName === "system.updates";
   if (
     input.toolName !== "metrics.snapshot" &&
     !supportedBrowserTools.has(input.toolName) &&
     !isPluginTool &&
     !isProxyTool &&
     !isBackupTool &&
-    !isTunnelTool
+    !isTunnelTool &&
+    !isFileTool &&
+    !isCommandTool &&
+    !isUpdatesTool
   ) {
     return {
       allowed: false,
@@ -127,6 +155,38 @@ export async function executeLocalOsOperation(
   }
 
   try {
+    if (isCommandTool) {
+      if (!input.command?.trim()) {
+        return { allowed: false, reason: "command-required", redactedCount: 0, truncated: false };
+      }
+      return await executeAllowlistedCommand({
+        command: input.command,
+        risk: input.risk,
+        policy: input.policy,
+        ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+        ...(input.path !== undefined ? { cwd: input.path } : {}),
+      });
+    }
+
+    if (isFileTool) {
+      return await executeConfinedFileOperation({
+        toolName: input.toolName,
+        risk: input.risk,
+        policy: input.policy,
+        ...(input.path !== undefined ? { path: input.path } : {}),
+        ...(input.destination !== undefined ? { destination: input.destination } : {}),
+        ...(input.content !== undefined ? { content: input.content } : {}),
+        ...(input.oldText !== undefined ? { oldText: input.oldText } : {}),
+        ...(input.newText !== undefined ? { newText: input.newText } : {}),
+        ...(input.query !== undefined ? { query: input.query } : {}),
+        ...(input.approvalGranted !== undefined ? { approvalGranted: input.approvalGranted } : {}),
+      });
+    }
+
+    if (isUpdatesTool) {
+      return await executeOsUpdateScan();
+    }
+
     if (isPluginTool) {
       if (!input.pluginPayload) {
         return {

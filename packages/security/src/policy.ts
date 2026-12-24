@@ -4,6 +4,7 @@ export interface DevicePolicy {
   shellEnabled: boolean;
   allowedPaths: string[];
   blockedCommands: string[];
+  allowedCommands?: string[];
   requireApprovalFor: OperationRisk[];
 }
 export interface PolicyRequest {
@@ -14,9 +15,20 @@ export interface PolicyRequest {
 }
 export type PolicyDecision =
   | { allowed: true; reason: "permitted" }
-  | { allowed: false; reason: "read-only" | "shell-disabled" | "blocked-command" | "path-outside-allowlist" | "approval-required" | "unknown-risk" };
+  | {
+      allowed: false;
+      reason:
+        | "read-only"
+        | "shell-disabled"
+        | "blocked-command"
+        | "command-not-allowlisted"
+        | "path-outside-allowlist"
+        | "approval-required"
+        | "unknown-risk";
+    };
 
 const KNOWN_RISKS = new Set<OperationRisk>(["read", "write", "destructive", "privileged"]);
+const SHELL_METACHAR_PATTERN = /[;&|`$<>()\n\r\0]/;
 
 const MODE_RESTRICTIVENESS: Record<DevicePolicy["mode"], number> = {
   "read-only": 0,
@@ -49,10 +61,20 @@ function pathContains(parent: string, child: string): boolean {
   return c === p || c.startsWith(p + "/");
 }
 
+function normalizeCommandEntry(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function commandMatchesRule(normalizedCommand: string, rawRule: string): boolean {
+  const rule = normalizeCommandEntry(rawRule);
+  if (!rule) return false;
+  return normalizedCommand === rule || normalizedCommand.startsWith(rule + " ");
+}
+
 /**
  * Combines cloud policy with the device-local ceiling. The more restrictive
- * mode wins, shell must be enabled by both policies, paths are intersected,
- * and deny/approval lists are unioned.
+ * mode wins, shell must be enabled by both policies, paths and command
+ * allowlists are intersected, and deny/approval lists are unioned.
  */
 export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): DevicePolicy {
   const mode =
@@ -69,11 +91,32 @@ export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): D
     ),
   )];
 
+  let allowedCommands: string[] | undefined;
+  if (local.allowedCommands !== undefined && cloud.allowedCommands !== undefined) {
+    allowedCommands = [...new Set(
+      local.allowedCommands.flatMap((localCmd) =>
+        cloud.allowedCommands!.flatMap((cloudCmd) => {
+          const l = normalizeCommandEntry(localCmd);
+          const c = normalizeCommandEntry(cloudCmd);
+          if (!l || !c) return [];
+          if (l === c || c.startsWith(l + " ")) return [c];
+          if (l.startsWith(c + " ")) return [l];
+          return [];
+        }),
+      ),
+    )];
+  } else if (local.allowedCommands !== undefined) {
+    allowedCommands = [...new Set(local.allowedCommands.map(normalizeCommandEntry).filter(Boolean))];
+  } else if (cloud.allowedCommands !== undefined) {
+    allowedCommands = [...new Set(cloud.allowedCommands.map(normalizeCommandEntry).filter(Boolean))];
+  }
+
   return {
     mode,
     shellEnabled: local.shellEnabled && cloud.shellEnabled && mode !== "read-only",
     allowedPaths,
     blockedCommands: [...new Set([...local.blockedCommands, ...cloud.blockedCommands].map((v) => v.toLowerCase()))],
+    ...(allowedCommands !== undefined ? { allowedCommands } : {}),
     requireApprovalFor: [...new Set([...local.requireApprovalFor, ...cloud.requireApprovalFor])],
   };
 }
@@ -90,8 +133,18 @@ export function evaluateDevicePolicy(policy: DevicePolicy, request: PolicyReques
   if (policy.mode === "read-only" && request.risk !== "read") return { allowed: false, reason: "read-only" };
   if (request.command !== undefined) {
     if (!policy.shellEnabled) return { allowed: false, reason: "shell-disabled" };
-    const normalized = request.command.trim().toLowerCase();
-    if (policy.blockedCommands.some((blocked) => normalized === blocked.toLowerCase() || normalized.startsWith(blocked.toLowerCase() + " "))) return { allowed: false, reason: "blocked-command" };
+    const trimmed = request.command.trim();
+    if (!trimmed || SHELL_METACHAR_PATTERN.test(trimmed)) {
+      return { allowed: false, reason: "blocked-command" };
+    }
+    const normalized = trimmed.toLowerCase().replace(/\s+/g, " ");
+    if (policy.blockedCommands.some((blocked) => commandMatchesRule(normalized, blocked))) {
+      return { allowed: false, reason: "blocked-command" };
+    }
+    if (policy.allowedCommands !== undefined) {
+      const permitted = policy.allowedCommands.some((allowed) => commandMatchesRule(normalized, allowed));
+      if (!permitted) return { allowed: false, reason: "command-not-allowlisted" };
+    }
   }
   if (request.path !== undefined && !policy.allowedPaths.some((allowed) => isWithinAllowedPath(request.path!, allowed))) return { allowed: false, reason: "path-outside-allowlist" };
   if (policy.requireApprovalFor.includes(request.risk) && request.approvalGranted !== true) return { allowed: false, reason: "approval-required" };

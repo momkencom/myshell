@@ -55,6 +55,7 @@ import {
   DeviceSubPageNav,
   getDeviceSubPageMeta,
 } from "./device-subpage-nav";
+import { LatencySparkline } from "./latency-sparkline";
 import { SemanticStatus } from "./status-label";
 import { TrustSlider } from "./trust-slider";
 
@@ -141,6 +142,7 @@ export function DeviceDetailSection({
     checkedAt: string;
     error?: string;
   } | null>(null);
+  const [latencySamples, setLatencySamples] = React.useState<number[]>([]);
   const [collectingMetrics, setCollectingMetrics] = React.useState(false);
   const [confirmingRevoke, setConfirmingRevoke] = React.useState(false);
   const [revoking, setRevoking] = React.useState(false);
@@ -150,12 +152,20 @@ export function DeviceDetailSection({
   const [rotatedAgentToken, setRotatedAgentToken] = React.useState<string | null>(null);
   const [copiedAgentToken, setCopiedAgentToken] = React.useState(false);
 
+  const serverLatencySig = (device?.tunnelLatencyHistory ?? []).join(",");
+
   React.useEffect(() => {
     setRotatedAgentToken(null);
     setCopiedAgentToken(false);
     setConfirmingAgentRepair(false);
     setPingResult(null);
+    setLatencySamples(device?.tunnelLatencyHistory ?? []);
   }, [device?.id]);
+
+  React.useEffect(() => {
+    if (!serverLatencySig) return;
+    setLatencySamples(device?.tunnelLatencyHistory ?? []);
+  }, [serverLatencySig]);
 
   const lastDeviceIdRef = React.useRef<string | null>(null);
   const lastPolicySigRef = React.useRef<string>("");
@@ -386,6 +396,7 @@ export function DeviceDetailSection({
         status?: "healthy" | "degraded" | "offline" | "revoked" | "error";
         liveTunnelConnected?: boolean;
         latencyMs?: number;
+        latencyHistory?: number[];
         checkedAt?: string;
         error?: string;
       };
@@ -398,6 +409,12 @@ export function DeviceDetailSection({
         checkedAt,
         ...(payload.error ? { error: payload.error } : {}),
       });
+      if (Array.isArray(payload.latencyHistory) && payload.latencyHistory.length > 0) {
+        setLatencySamples(payload.latencyHistory);
+      } else if (payload.ok && payload.latencyMs !== undefined) {
+        const nextLatency = payload.latencyMs;
+        setLatencySamples((prev) => [...prev.slice(-15), nextLatency]);
+      }
 
       if (res.ok && payload.ok) {
         const ms = payload.latencyMs !== undefined ? `${payload.latencyMs} ms` : "—";
@@ -812,6 +829,15 @@ export function DeviceDetailSection({
                       : "offline"
                 }
                 liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+                showSparkline
+                {...((pingResult?.latencyMs ?? device.tunnelLatencyMs) !== undefined
+                  ? { latencyMs: pingResult?.latencyMs ?? device.tunnelLatencyMs }
+                  : {})}
+                {...(latencySamples.length > 0
+                  ? { latencyHistory: latencySamples }
+                  : device.tunnelLatencyHistory !== undefined
+                    ? { latencyHistory: device.tunnelLatencyHistory }
+                    : {})}
                 label={
                   device.status === "online" && device.liveTunnelConnected
                     ? t.statusLabels.liveTunnel
@@ -908,10 +934,14 @@ export function DeviceDetailSection({
               <CardHeader className="px-4 pb-0">
                 <span className="text-xs text-muted-foreground">{ar ? "النفق الحي" : "Live tunnel"}</span>
               </CardHeader>
-              <CardContent className="px-4">
+              <CardContent className="px-4 space-y-2">
                 <SemanticStatus
                   tone={device.liveTunnelConnected ? "success" : "neutral"}
                   icon={device.liveTunnelConnected ? "check" : "offline"}
+                  liveDot={Boolean(device.liveTunnelConnected)}
+                  {...((pingResult?.latencyMs ?? device.tunnelLatencyMs) !== undefined
+                    ? { latencyMs: pingResult?.latencyMs ?? device.tunnelLatencyMs }
+                    : {})}
                   label={
                     device.liveTunnelConnected
                       ? ar
@@ -922,6 +952,18 @@ export function DeviceDetailSection({
                         : "Disconnected"
                   }
                 />
+                {device.liveTunnelConnected && (
+                  <LatencySparkline
+                    live
+                    samples={latencySamples.length > 0 ? latencySamples : (device.tunnelLatencyHistory ?? [])}
+                    {...((pingResult?.latencyMs ?? device.tunnelLatencyMs) !== undefined
+                      ? { latestMs: pingResult?.latencyMs ?? device.tunnelLatencyMs }
+                      : {})}
+                    width={96}
+                    height={22}
+                    showValue
+                  />
+                )}
               </CardContent>
             </Card>
 

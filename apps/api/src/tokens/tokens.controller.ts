@@ -9,7 +9,8 @@ import {
   Post,
   UseGuards,
 } from "@nestjs/common";
-import { filterAllowedMcpScopes } from "@myshell/security";
+import type { McpTokenPresetRecord } from "@myshell/contracts";
+import { filterAllowedMcpScopes, MCP_SUITE_SCOPES } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -22,6 +23,77 @@ const DEFAULT_READ_ONLY_SCOPES = [
   "history:read",
 ];
 
+export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
+  {
+    id: "read-only",
+    label: "Read-Only Monitoring",
+    labelAr: "مراقبة وقراءة فقط",
+    description: "Inspect devices, metrics, jobs, alerts, uptime checks, and audit history with no write access.",
+    descriptionAr: "فحص الأجهزة والمقاييس والمهام والتنبيهات وفحوصات التوفر دون صلاحيات تعديل.",
+    scopes: filterAllowedMcpScopes(DEFAULT_READ_ONLY_SCOPES),
+    defaultExpiryDays: 90,
+    defaultRateLimitPerMin: 60,
+  },
+  {
+    id: "database-inspector",
+    label: "Database Inspector",
+    labelAr: "فاحص قواعد البيانات",
+    description: "List read-only SQLite, Postgres, and MySQL connections, inspect schemas, and run SELECT queries.",
+    descriptionAr: "عرض اتصالات قواعد البيانات وفحص المخططات وتنفيذ استعلامات SELECT للقراءة فقط.",
+    scopes: filterAllowedMcpScopes(["devices:read", "db:read", "history:read"]),
+    defaultExpiryDays: 30,
+    defaultRateLimitPerMin: 30,
+  },
+  {
+    id: "ops-and-files",
+    label: "Ops & Confined Files",
+    labelAr: "العمليات والملفات المقيدة",
+    description: "Read/edit confined files, run allowlisted commands, inspect logs, and request owner approvals.",
+    descriptionAr: "قراءة وتعديل الملفات المقيدة وتنفيذ الأوامر المسموحة وفحص السجلات وطلب الموافقات.",
+    scopes: filterAllowedMcpScopes([
+      "devices:read",
+      "metrics:read",
+      "files:read",
+      "files:write",
+      "commands:exec",
+      "jobs:read",
+      "jobs:control",
+      "monitoring:read",
+      "history:read",
+      "approvals:request",
+    ]),
+    defaultExpiryDays: 30,
+    defaultRateLimitPerMin: 60,
+  },
+  {
+    id: "backups-tunnels",
+    label: "Backups & Tunnels",
+    labelAr: "النسخ الاحتياطي والأنفاق",
+    description: "Verify and run automated encrypted backups and manage ephemeral loopback port forwards.",
+    descriptionAr: "التحقق من النسخ الاحتياطية وتشغيلها وإدارة أنفاق إعادة التوجيه المؤقتة.",
+    scopes: filterAllowedMcpScopes([
+      "devices:read",
+      "backups:read",
+      "backups:control",
+      "tunnels:control",
+      "history:read",
+      "approvals:request",
+    ]),
+    defaultExpiryDays: 30,
+    defaultRateLimitPerMin: 30,
+  },
+  {
+    id: "full-suite",
+    label: "Full Suite",
+    labelAr: "الحزمة الكاملة",
+    description: "All available MyShell MCP scopes with approval gates enforced by device trust policy.",
+    descriptionAr: "جميع صلاحيات MCP المتاحة مع تطبيق بوابات الموافقة وفق سياسة الجهاز.",
+    scopes: [...MCP_SUITE_SCOPES],
+    defaultExpiryDays: 7,
+    defaultRateLimitPerMin: 120,
+  },
+];
+
 @UseGuards(LocalSessionGuard)
 @Controller("v1/tokens")
 export class TokensController {
@@ -32,23 +104,63 @@ export class TokensController {
     return { tokens: await this.store.listMcpTokens(uid) };
   }
 
+  @Get("presets")
+  getPresets() {
+    return { presets: MCP_TOKEN_PRESETS };
+  }
+
   @Post()
   async createToken(
     @CurrentUid() uid: string,
-    @Body() body: { name?: string; scopes?: unknown },
+    @Body()
+    body: {
+      name?: string;
+      scopes?: unknown;
+      preset?: string;
+      expiresInDays?: number | null;
+      rateLimitPerMin?: number;
+    },
   ) {
     const rawName = typeof body?.name === "string" ? body.name.trim() : "";
     const name = rawName ? rawName.slice(0, 80) : "MCP Client";
+    const preset = typeof body?.preset === "string"
+      ? MCP_TOKEN_PRESETS.find((item) => item.id === body.preset)
+      : undefined;
+
     let scopes: string[];
     if (body?.scopes !== undefined) {
       scopes = filterAllowedMcpScopes(body.scopes);
       if (scopes.length === 0) {
         throw new BadRequestException({ error: "at-least-one-valid-scope-required" });
       }
+    } else if (preset) {
+      scopes = [...preset.scopes];
     } else {
       scopes = [...DEFAULT_READ_ONLY_SCOPES];
     }
-    return this.store.createMcpToken(uid, { name, scopes });
+
+    let expiresAt: string | undefined;
+    const requestedDays = body?.expiresInDays === undefined ? preset?.defaultExpiryDays ?? null : body.expiresInDays;
+    if (requestedDays !== null && requestedDays !== undefined) {
+      const days = Number(requestedDays);
+      if (!Number.isFinite(days) || days < 1 || days > 365) {
+        throw new BadRequestException({ error: "expires-in-days-out-of-range" });
+      }
+      expiresAt = new Date(Date.now() + Math.floor(days) * 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    const rawRate = body?.rateLimitPerMin === undefined ? preset?.defaultRateLimitPerMin ?? 60 : Number(body.rateLimitPerMin);
+    if (!Number.isFinite(rawRate) || rawRate < 5 || rawRate > 600) {
+      throw new BadRequestException({ error: "rate-limit-out-of-range" });
+    }
+    const rateLimitPerMin = Math.floor(rawRate);
+
+    return this.store.createMcpToken(uid, {
+      name,
+      scopes,
+      rateLimitPerMin,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    });
   }
 
   @Post(":id/revoke")

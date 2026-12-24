@@ -12,6 +12,7 @@ import {
   StatusDot,
   SurfaceCard,
 } from "@/components/admin-ui";
+import { AdminLatencySparkline, PulsingTunnelDot } from "@/components/latency-sparkline";
 import {
   adminFetch,
   type AdminDeviceRecord,
@@ -243,9 +244,30 @@ export default function AdminDevicesPage() {
                             label={device.status}
                           />
                           {device.liveTunnelConnected ? (
-                            <span className="text-[11px] text-primary">
-                              {ar ? "نفق WS حي" : "Live WS tunnel"}
-                            </span>
+                            <div className="flex flex-col gap-1">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                <PulsingTunnelDot
+                                  tone={
+                                    device.tunnelLatencyMs === undefined
+                                      ? "good"
+                                      : device.tunnelLatencyMs < 120
+                                        ? "good"
+                                        : device.tunnelLatencyMs < 300
+                                          ? "warn"
+                                          : "slow"
+                                  }
+                                />
+                                <span>{ar ? "نفق WS حي" : "Live WS tunnel"}</span>
+                              </span>
+                              <AdminLatencySparkline
+                                {...(device.tunnelLatencyHistory !== undefined
+                                  ? { samples: device.tunnelLatencyHistory }
+                                  : {})}
+                                {...(device.tunnelLatencyMs !== undefined
+                                  ? { latestMs: device.tunnelLatencyMs }
+                                  : {})}
+                              />
+                            </div>
                           ) : null}
                         </div>
                       </td>

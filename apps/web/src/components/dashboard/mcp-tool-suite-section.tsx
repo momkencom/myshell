@@ -249,13 +249,12 @@ const READ_ONLY_PRESET = [
   "vault:metadata",
   "schedules:read",
   "monitoring:read",
-  "logs:read",
   "history:read",
-  "data:read",
+  "db:read",
   "files:read",
   "costs:read",
   "links:read",
-  "updates:read",
+  "backups:read",
 ];
 
 const STANDARD_PRESET = [
@@ -263,7 +262,6 @@ const STANDARD_PRESET = [
   "approvals:request",
   "secrets:request",
   "schedules:propose",
-  "monitoring:write",
   "links:write",
 ];
 
@@ -284,8 +282,23 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
   const [copiedValue, setCopiedValue] = React.useState<string | null>(null);
 
   const [tokens, setTokens] = React.useState<McpClientTokenRecord[]>([]);
+  const [tokenPresets, setTokenPresets] = React.useState<
+    Array<{
+      id: string;
+      label: string;
+      labelAr: string;
+      description: string;
+      descriptionAr: string;
+      scopes: string[];
+      defaultExpiryDays: number | null;
+      defaultRateLimitPerMin: number;
+    }>
+  >([]);
   const [tokenName, setTokenName] = React.useState("");
+  const [tokenExpiryDays, setTokenExpiryDays] = React.useState<string>("90");
+  const [tokenRateLimit, setTokenRateLimit] = React.useState<string>("60");
   const [selectedScopes, setSelectedScopes] = React.useState<string[]>(READ_ONLY_PRESET);
+  const scopesTouchedRef = React.useRef(false);
   const [revealedToken, setRevealedToken] = React.useState<{ name: string; rawToken: string } | null>(null);
   const [issuingToken, setIssuingToken] = React.useState(false);
 
@@ -323,6 +336,36 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
 
   const [alerts, setAlerts] = React.useState<AlertRow[]>([]);
   const [checks, setChecks] = React.useState<CheckRow[]>([]);
+  const [alertRules, setAlertRules] = React.useState<
+    Array<{
+      id: string;
+      name: string;
+      deviceId: string | null;
+      metric: "cpu" | "memory" | "disk" | "uptime_down";
+      threshold: number;
+      severity: "info" | "warning" | "critical";
+      enabled: boolean;
+      lastTriggeredAt: string | null;
+    }>
+  >([]);
+  const [updateScans, setUpdateScans] = React.useState<
+    Array<{
+      id: string;
+      deviceId: string;
+      manager: string;
+      pendingCount: number;
+      securityCount: number;
+      status: string;
+      scannedAt: string;
+      error: string | null;
+    }>
+  >([]);
+  const [scanningDeviceId, setScanningDeviceId] = React.useState<string | null>(null);
+  const [ruleName, setRuleName] = React.useState("");
+  const [ruleMetric, setRuleMetric] = React.useState<"cpu" | "memory" | "disk">("cpu");
+  const [ruleThreshold, setRuleThreshold] = React.useState("85");
+  const [ruleSeverity, setRuleSeverity] = React.useState<"info" | "warning" | "critical">("warning");
+  const [ruleDeviceId, setRuleDeviceId] = React.useState("");
   const [historyCount, setHistoryCount] = React.useState(0);
   const [costs, setCosts] = React.useState<CostRow[]>([]);
   const [totalsByCurrency, setTotalsByCurrency] = React.useState<Record<string, number>>({});
@@ -391,9 +434,12 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
       const [
         catRes,
         tokRes,
+        presetRes,
         dbRes,
         histRes,
         monRes,
+        ruleRes,
+        updRes,
         costRes,
         linkRes,
         bkpRes,
@@ -403,9 +449,12 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
       ] = await Promise.all([
         authFetch("/v1/mcp-suite/catalog", { cache: "no-store" }),
         authFetch("/v1/tokens", { cache: "no-store" }),
+        authFetch("/v1/tokens/presets", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/databases", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/history", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/monitoring", { cache: "no-store" }),
+        authFetch("/v1/mcp-suite/alert-rules", { cache: "no-store" }),
+        authFetch("/v1/mcp-suite/updates", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/costs", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/web-links", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/backups", { cache: "no-store" }),
@@ -413,10 +462,20 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
         authFetch("/v1/mcp-suite/tunnels", { cache: "no-store" }),
         authFetch("/v1/mcp-suite/desktop", { cache: "no-store" }),
       ]);
-      if (catRes.ok) setCatalog((await catRes.json()) as CatalogResponse);
+      if (catRes.ok) {
+        const catData = (await catRes.json()) as CatalogResponse;
+        setCatalog(catData);
+        if (!scopesTouchedRef.current && Array.isArray(catData.scopes) && catData.scopes.length > 0) {
+          setSelectedScopes([...catData.scopes]);
+        }
+      }
       if (tokRes.ok) {
         const d = (await tokRes.json()) as { tokens?: McpClientTokenRecord[] };
         setTokens(d.tokens ?? []);
+      }
+      if (presetRes.ok) {
+        const d = (await presetRes.json()) as { presets?: typeof tokenPresets };
+        setTokenPresets(d.presets ?? []);
       }
       if (dbRes.ok) {
         const d = (await dbRes.json()) as { connections?: DatabaseConnectionRow[] };
@@ -431,6 +490,14 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
         setAlerts(d.alerts ?? []);
         setChecks(d.checks ?? []);
         setHistoryCount(d.history?.length ?? 0);
+      }
+      if (ruleRes.ok) {
+        const d = (await ruleRes.json()) as { rules?: typeof alertRules };
+        setAlertRules(d.rules ?? []);
+      }
+      if (updRes.ok) {
+        const d = (await updRes.json()) as { scans?: typeof updateScans };
+        setUpdateScans(d.scans ?? []);
       }
       if (costRes.ok) {
         const d = (await costRes.json()) as { costs?: CostRow[]; totalsByCurrency?: Record<string, number> };
@@ -565,6 +632,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
   };
 
   const toggleScope = (scope: string) => {
+    scopesTouchedRef.current = true;
     setSelectedScopes((prev) =>
       prev.includes(scope) ? prev.filter((item) => item !== scope) : [...prev, scope],
     );
@@ -578,12 +646,16 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
     }
     setIssuingToken(true);
     try {
+      const parsedExpiry = tokenExpiryDays === "never" ? null : Number(tokenExpiryDays);
+      const parsedRate = Math.max(5, Math.min(600, Number(tokenRateLimit) || 60));
       const res = await authFetch("/v1/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: tokenName.trim() || "MCP Client",
           scopes: selectedScopes,
+          expiresInDays: parsedExpiry,
+          rateLimitPerMin: parsedRate,
         }),
       });
       const data = (await res.json()) as {
@@ -1287,27 +1359,57 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                     {ar ? "الصلاحيات الممنوحة" : "Granted scopes"} (<span className="font-mono tabular-nums">{selectedScopes.length}/{allCatalogScopes.length || 24}</span>)
                   </span>
                   <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedScopes(READ_ONLY_PRESET.filter((s) => allCatalogScopes.length === 0 || allCatalogScopes.includes(s)))}
-                      className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
-                    >
-                      {ar ? "قراءة فقط" : "Read-only"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedScopes(STANDARD_PRESET.filter((s) => allCatalogScopes.length === 0 || allCatalogScopes.includes(s)))}
-                      className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
-                    >
-                      {ar ? "قياسي + موافقات" : "Standard"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedScopes(allCatalogScopes.length ? [...allCatalogScopes] : STANDARD_PRESET)}
-                      className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
-                    >
-                      {ar ? "الحزمة الكاملة (71)" : "Full 71-tool suite"}
-                    </button>
+                    {tokenPresets.length > 0 ? (
+                      tokenPresets.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            scopesTouchedRef.current = true;
+                            setSelectedScopes(preset.scopes);
+                            setTokenExpiryDays(preset.defaultExpiryDays === null ? "never" : String(preset.defaultExpiryDays));
+                            setTokenRateLimit(String(preset.defaultRateLimitPerMin));
+                          }}
+                          title={ar ? preset.descriptionAr : preset.description}
+                          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+                        >
+                          {ar ? preset.labelAr : preset.label}
+                        </button>
+                      ))
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            scopesTouchedRef.current = true;
+                            setSelectedScopes(READ_ONLY_PRESET.filter((s) => allCatalogScopes.length === 0 || allCatalogScopes.includes(s)));
+                          }}
+                          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+                        >
+                          {ar ? "قراءة فقط" : "Read-only"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            scopesTouchedRef.current = true;
+                            setSelectedScopes(STANDARD_PRESET.filter((s) => allCatalogScopes.length === 0 || allCatalogScopes.includes(s)));
+                          }}
+                          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+                        >
+                          {ar ? "قياسي + موافقات" : "Standard"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            scopesTouchedRef.current = true;
+                            setSelectedScopes(allCatalogScopes.length ? [...allCatalogScopes] : STANDARD_PRESET);
+                          }}
+                          className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+                        >
+                          {ar ? "الحزمة الكاملة (81)" : "Full 81-tool suite"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto rounded-md border bg-background p-2.5 sm:grid-cols-3">
@@ -1325,6 +1427,34 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                       </label>
                     );
                   })}
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{ar ? "تاريخ الانتهاء" : "Expiry"}</label>
+                  <select
+                    value={tokenExpiryDays}
+                    onChange={(e) => setTokenExpiryDays(e.target.value)}
+                    className="h-9 w-full rounded-md border bg-background px-2.5 text-xs"
+                  >
+                    <option value="7">{ar ? "7 أيام" : "7 days"}</option>
+                    <option value="30">{ar ? "30 يوماً" : "30 days"}</option>
+                    <option value="90">{ar ? "90 يوماً" : "90 days"}</option>
+                    <option value="365">{ar ? "سنة واحدة" : "1 year"}</option>
+                    <option value="never">{ar ? "بدون انتهاء" : "Never"}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">{ar ? "الحد الأقصى (طلب/دقيقة)" : "Rate limit (req/min)"}</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={600}
+                    value={tokenRateLimit}
+                    onChange={(e) => setTokenRateLimit(e.target.value)}
+                    className="h-9 w-full rounded-md border bg-background px-2.5 text-xs font-mono tabular-nums"
+                  />
                 </div>
               </div>
 
@@ -1374,7 +1504,8 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                     <div className="min-w-0">
                       <div className="font-medium">{tok.name}</div>
                       <div className="mt-0.5 text-muted-foreground font-mono">
-                        <bdi dir="ltr">{tok.prefix}…</bdi> · {tok.status} · <span className="tabular-nums">{tok.scopes.length}</span> {ar ? "صلاحيات" : "scopes"}
+                        <bdi dir="ltr">{tok.prefix}…</bdi> · {tok.status} · <span className="tabular-nums">{tok.scopes.length}</span> {ar ? "صلاحيات" : "scopes"} · <span className="tabular-nums">{tok.rateLimitPerMin ?? 60}</span>/min
+                        {tok.expiresAt ? ` · ${ar ? "ينتهي" : "exp"} ${new Date(tok.expiresAt).toLocaleDateString()}` : ""}
                       </div>
                     </div>
                     {tok.status === "active" && (
@@ -1951,6 +2082,147 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
               ))}
               {checks.length === 0 && (
                 <li className="py-4 text-xs text-muted-foreground">{ar ? "لا توجد فحوصات بعد." : "No uptime checks yet."}</li>
+              )}
+            </ul>
+          </div>
+
+          <div className="rounded-xl border bg-card p-4 space-y-3">
+            <h3 className="text-sm font-semibold">{ar ? "قواعد التنبيه التلقائية" : "Alert Rules"}</h3>
+            <form
+              className="grid gap-2 sm:grid-cols-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void postJson(
+                  "/v1/mcp-suite/alert-rules",
+                  {
+                    name: ruleName,
+                    metric: ruleMetric,
+                    threshold: Number(ruleThreshold) || 85,
+                    severity: ruleSeverity,
+                    deviceId: ruleDeviceId || null,
+                  },
+                  ar ? "تم حفظ قاعدة التنبيه" : "Alert rule created",
+                ).then((ok) => {
+                  if (ok) setRuleName("");
+                });
+              }}
+            >
+              <input
+                required
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+                placeholder={ar ? "اسم القاعدة (مثال: ضغط المعالج)" : "Rule name (e.g. High CPU)"}
+                className="h-9 rounded-md border bg-background px-2.5 text-xs"
+              />
+              <select
+                value={ruleDeviceId}
+                onChange={(e) => setRuleDeviceId(e.target.value)}
+                className="h-9 rounded-md border bg-background px-2.5 text-xs"
+              >
+                <option value="">{ar ? "جميع الأجهزة" : "All devices"}</option>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+              <div className="flex gap-2">
+                <select
+                  value={ruleMetric}
+                  onChange={(e) => setRuleMetric(e.target.value as "cpu" | "memory" | "disk")}
+                  className="h-9 flex-1 rounded-md border bg-background px-2 text-xs"
+                >
+                  <option value="cpu">CPU %</option>
+                  <option value="memory">RAM %</option>
+                  <option value="disk">Disk %</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={ruleThreshold}
+                  onChange={(e) => setRuleThreshold(e.target.value)}
+                  className="h-9 w-20 rounded-md border bg-background px-2 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div className="flex gap-2">
+                <select
+                  value={ruleSeverity}
+                  onChange={(e) => setRuleSeverity(e.target.value as "info" | "warning" | "critical")}
+                  className="h-9 flex-1 rounded-md border bg-background px-2 text-xs"
+                >
+                  <option value="warning">{ar ? "تحذير" : "warning"}</option>
+                  <option value="critical">{ar ? "حرج" : "critical"}</option>
+                  <option value="info">{ar ? "معلومة" : "info"}</option>
+                </select>
+                <Button type="submit" size="sm" className="shrink-0"><Plus className="size-3.5" />{ar ? "إضافة" : "Add"}</Button>
+              </div>
+            </form>
+            <ul className="divide-y">
+              {alertRules.map((rule) => (
+                <li key={rule.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium">{rule.name}</div>
+                    <div className="mt-0.5 text-muted-foreground font-mono">
+                      {rule.metric.toUpperCase()} ≥ <span className="tabular-nums">{rule.threshold}%</span> · {rule.severity}
+                      {rule.deviceId ? ` · ${devices.find((d) => d.id === rule.deviceId)?.name ?? rule.deviceId}` : ` · ${ar ? "كل الأجهزة" : "all devices"}`}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => void deleteItem(`/v1/mcp-suite/alert-rules/${encodeURIComponent(rule.id)}`, ar ? "تم حذف القاعدة" : "Rule deleted")}
+                    aria-label="Delete rule"
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </li>
+              ))}
+              {alertRules.length === 0 && (
+                <li className="py-4 text-xs text-muted-foreground">{ar ? "لا توجد قواعد تنبيه بعد." : "No alert rules yet."}</li>
+              )}
+            </ul>
+          </div>
+
+          <div className="rounded-xl border bg-card p-4 space-y-3">
+            <h3 className="text-sm font-semibold">{ar ? "فحص تحديثات النظام (OS Updates)" : "OS Update Scans"}</h3>
+            <ul className="divide-y">
+              {devices.map((device) => {
+                const scan = updateScans.find((s) => s.deviceId === device.id);
+                const busy = scanningDeviceId === device.id;
+                return (
+                  <li key={device.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-medium">{device.name}</div>
+                      <div className="mt-0.5 text-muted-foreground font-mono">
+                        {scan
+                          ? `${scan.manager} · ${scan.pendingCount} ${ar ? "تحديث" : "pending"} · ${scan.securityCount} ${ar ? "أمني" : "security"} · ${new Date(scan.scannedAt).toLocaleString()}`
+                          : device.status === "online"
+                            ? ar ? "لم يتم الفحص بعد" : "Not scanned yet"
+                            : ar ? "الجهاز غير متصل" : "Device offline"}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={device.status !== "online" || busy}
+                      onClick={() => {
+                        setScanningDeviceId(device.id);
+                        void postJson(
+                          `/v1/mcp-suite/updates/${encodeURIComponent(device.id)}/scan`,
+                          {},
+                          ar ? `تم فحص تحديثات ${device.name}` : `Scanned updates for ${device.name}`,
+                        ).finally(() => setScanningDeviceId(null));
+                      }}
+                    >
+                      <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
+                      {ar ? "فحص" : "Scan"}
+                    </Button>
+                  </li>
+                );
+              })}
+              {devices.length === 0 && (
+                <li className="py-4 text-xs text-muted-foreground">{ar ? "لا توجد أجهزة مسجلة." : "No registered devices."}</li>
               )}
             </ul>
           </div>

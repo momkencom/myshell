@@ -10,6 +10,7 @@ import { DevicesController } from "./devices/devices.controller.js";
 import { DeviceManagementController } from "./devices/device-management.controller.js";
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
 import { HostDeviceService } from "./devices/host-device.service.js";
+import { MonitoringSchedulerService } from "./mcp/monitoring-runner.js";
 import { PoliciesController } from "./policies/policies.controller.js";
 import { PairingController } from "./pairing/pairing.controller.js";
 import { AuditController } from "./audit/audit.controller.js";
@@ -47,7 +48,7 @@ import { McpSuiteController } from "./mcp/mcp-suite.controller.js";
     SchedulesController,
     McpSuiteController,
   ],
-  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService],
+  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService, MonitoringSchedulerService],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService],
 })
 export class AppModule {}

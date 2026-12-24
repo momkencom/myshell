@@ -297,6 +297,13 @@ export function OverviewSection({
                             : "offline"
                       }
                       liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+                      showSparkline
+                      {...(device.tunnelLatencyMs !== undefined
+                        ? { latencyMs: device.tunnelLatencyMs }
+                        : {})}
+                      {...(device.tunnelLatencyHistory !== undefined
+                        ? { latencyHistory: device.tunnelLatencyHistory }
+                        : {})}
                       label={
                         device.status === "online" && device.liveTunnelConnected
                           ? t.statusLabels.liveTunnel

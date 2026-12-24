@@ -508,7 +508,10 @@ export default function HomePage() {
           </span>
           <div className="flex items-center gap-5">
             <Link href="/documentation/mcp" className="hover:text-foreground transition-colors">
-              MCP
+              {ar ? "وثائق MCP" : "MCP Docs"}
+            </Link>
+            <Link href="/documentation/mcp/tools" className="hover:text-foreground transition-colors">
+              {ar ? "أدوات MCP" : "MCP Tools"}
             </Link>
             <Link href="/console" className="hover:text-foreground transition-colors">
               {ar ? "لوحة التحكم" : "Console"}

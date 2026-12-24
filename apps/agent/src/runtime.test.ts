@@ -12,9 +12,6 @@ const readOnlyPolicy = {
 describe("Agent runtime capability boundary", () => {
   it("rejects legacy host administration tools", async () => {
     for (const toolName of [
-      "files.list",
-      "files.read",
-      "files.search",
       "files.write_patch",
       "processes.list",
       "process.start",
@@ -38,6 +35,15 @@ describe("Agent runtime capability boundary", () => {
       expect(result.allowed, toolName).toBe(false);
       expect(result.reason, toolName).toBe("unsupported-agent-tool");
     }
+
+    const unconfiguredFiles = await executeLocalOsOperation({
+      toolName: "files.list",
+      toolGroup: "files",
+      risk: "read",
+      policy: readOnlyPolicy,
+    });
+    expect(unconfiguredFiles.allowed).toBe(false);
+    expect(unconfiguredFiles.reason).toBe("path-outside-allowlist");
   });
 
   it("supports proxy.probe and blocks metadata destinations", async () => {

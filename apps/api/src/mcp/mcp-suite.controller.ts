@@ -15,6 +15,7 @@ import {
 import { and, desc, eq, gte } from "drizzle-orm";
 import {
   activeTunnels,
+  alertRules,
   auditEvents,
   backupArchives,
   backupJobs,
@@ -42,6 +43,12 @@ import {
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { isPrivateOrLoopbackHost, validateServiceEndpointUrl } from "../proxy-security.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import {
+  listLatestUpdateScans,
+  mapAlertRuleRow,
+  runOsUpdateScanForDevice,
+  runSingleUptimeCheck,
+} from "./monitoring-runner.js";
 import {
   deleteBackupArchiveById,
   executeBackupArchiveNow,
@@ -205,51 +212,12 @@ export class McpSuiteController {
 
   @Post("checks/:id/run")
   async runCheck(@CurrentUid() uid: string, @Param("id") id: string) {
-    const rows = await db
-      .select()
-      .from(uptimeChecks)
-      .where(and(eq(uptimeChecks.userUid, uid), eq(uptimeChecks.id, id)))
-      .limit(1);
-    const check = rows[0];
-    if (!check) throw new NotFoundException({ error: "check-not-found" });
-
-    const validated = validateServiceEndpointUrl(check.targetUrl, "direct-http");
-    if (!validated.ok || isPrivateOrLoopbackHost(validated.url.hostname)) {
-      throw new BadRequestException({ error: "unsafe-check-target" });
+    const res = await runSingleUptimeCheck(uid, id);
+    if (res.error) {
+      if (res.statusCode === 404) throw new NotFoundException({ error: res.error });
+      throw new BadRequestException({ error: res.error });
     }
-
-    const start = Date.now();
-    let status: "up" | "down" = "down";
-    let statusCode: number | null = null;
-    let lastError: string | null = null;
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(validated.url.toString(), {
-        method: "HEAD",
-        redirect: "manual",
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timeout));
-      statusCode = res.status;
-      status = res.status >= 200 && res.status < 400 ? "up" : "down";
-    } catch (error) {
-      lastError = error instanceof Error ? error.message.slice(0, 200) : "request-failed";
-    }
-    const now = new Date().toISOString();
-    const latency = Date.now() - start;
-    const updated = await db
-      .update(uptimeChecks)
-      .set({
-        lastStatus: status,
-        lastStatusCode: statusCode,
-        lastLatencyMs: latency,
-        lastCheckedAt: now,
-        lastError,
-        updatedAt: now,
-      })
-      .where(and(eq(uptimeChecks.userUid, uid), eq(uptimeChecks.id, id)))
-      .returning();
-    return { check: updated[0] };
+    return { check: res.check };
   }
 
   @Delete("checks/:id")
@@ -260,6 +228,82 @@ export class McpSuiteController {
       .returning();
     if (!rows[0]) throw new NotFoundException({ error: "check-not-found" });
     return { deleted: true, id };
+  }
+
+  @Get("alert-rules")
+  async listAlertRules(@CurrentUid() uid: string) {
+    const rows = await db
+      .select()
+      .from(alertRules)
+      .where(eq(alertRules.userUid, uid))
+      .orderBy(desc(alertRules.createdAt));
+    return { rules: rows.map(mapAlertRuleRow) };
+  }
+
+  @Post("alert-rules")
+  async createAlertRule(
+    @CurrentUid() uid: string,
+    @Body()
+    body: {
+      name?: string;
+      deviceId?: string | null;
+      metric?: string;
+      threshold?: number;
+      severity?: string;
+      enabled?: boolean;
+    },
+  ) {
+    const name = body?.name?.trim();
+    if (!name) throw new BadRequestException({ error: "rule-name-required" });
+    const metric = body?.metric;
+    if (metric !== "cpu" && metric !== "memory" && metric !== "disk" && metric !== "uptime_down") {
+      throw new BadRequestException({ error: "invalid-alert-metric" });
+    }
+    const severity = body?.severity === "info" || body?.severity === "critical" ? body.severity : "warning";
+    const threshold = Math.max(1, Math.min(100, Number(body?.threshold) || 85));
+    const deviceId = typeof body?.deviceId === "string" && body.deviceId.trim() ? body.deviceId.trim() : null;
+    const now = new Date().toISOString();
+    const record = {
+      id: `rul-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      name: name.slice(0, 120),
+      deviceId,
+      metric,
+      threshold,
+      severity,
+      enabled: body?.enabled !== false,
+      lastTriggeredAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(alertRules).values(record);
+    return { rule: mapAlertRuleRow(record) };
+  }
+
+  @Delete("alert-rules/:id")
+  async deleteAlertRule(@CurrentUid() uid: string, @Param("id") id: string) {
+    const rows = await db
+      .delete(alertRules)
+      .where(and(eq(alertRules.userUid, uid), eq(alertRules.id, id)))
+      .returning();
+    if (!rows[0]) throw new NotFoundException({ error: "rule-not-found" });
+    return { deleted: true, id };
+  }
+
+  @Get("updates")
+  async listUpdateScans(@CurrentUid() uid: string) {
+    const scans = await listLatestUpdateScans(uid);
+    return { scans };
+  }
+
+  @Post("updates/:deviceId/scan")
+  async scanDeviceUpdates(@CurrentUid() uid: string, @Param("deviceId") deviceId: string) {
+    const result = await runOsUpdateScanForDevice(this.store, uid, deviceId);
+    if (result.error) {
+      if (result.statusCode === 404) throw new NotFoundException({ error: result.error });
+      throw new BadRequestException({ error: result.error });
+    }
+    return { scan: result.scan };
   }
 
   @Get("costs")

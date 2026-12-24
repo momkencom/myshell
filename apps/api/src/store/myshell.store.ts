@@ -45,6 +45,7 @@ import {
   evaluateScheduleTick,
   inferToolRisk,
   isApprovalGrantActive,
+  MCP_SUITE_SCOPES,
   normalizeVaultPath,
   parseSecretRef,
   redactSensitiveOutput,
@@ -154,10 +155,20 @@ export class MyShellStore {
   public readonly relay = new RelayCoordinator();
 
   private withLiveFlag(device: DeviceRecord): DeviceRecord {
+    const live = this.relay.hasLiveAgent(device.id);
+    const latency = live ? this.relay.getAgentLatency(device.id) : { samples: [] };
     return {
       ...device,
-      liveTunnelConnected: this.relay.hasLiveAgent(device.id),
+      liveTunnelConnected: live,
+      ...(latency.lastLatencyMs !== undefined ? { tunnelLatencyMs: latency.lastLatencyMs } : {}),
+      ...(latency.samples.length > 0 ? { tunnelLatencyHistory: latency.samples } : {}),
     };
+  }
+
+  async pingConnectedAgents(): Promise<number> {
+    const ids = this.relay.listConnectedDeviceIds();
+    await Promise.allSettled(ids.map((id) => this.relay.pingAgent(id, 3_000)));
+    return ids.length;
   }
 
   async ensureUserWorkspace(
@@ -314,6 +325,7 @@ export class MyShellStore {
     status: "healthy" | "degraded" | "offline" | "revoked" | "error";
     liveTunnelConnected: boolean;
     latencyMs?: number;
+    latencyHistory?: number[];
     checkedAt: string;
     heartbeatAgeMs: number | null;
     connectedAt?: string;
@@ -364,15 +376,17 @@ export class MyShellStore {
     }
 
     const updated = await this.repo.recordHeartbeat(userUid, deviceId, checkedAt);
+    const baseDevice = updated ?? device;
     return {
       ok: true,
       status: "healthy",
       liveTunnelConnected: true,
       ...(ping.latencyMs !== undefined ? { latencyMs: ping.latencyMs } : {}),
+      ...(ping.latencyHistory !== undefined ? { latencyHistory: ping.latencyHistory } : {}),
       checkedAt,
       heartbeatAgeMs: 0,
       ...(ping.connectedAt ? { connectedAt: ping.connectedAt } : {}),
-      device: updated ? { ...updated, liveTunnelConnected: true } : { ...device, liveTunnelConnected: true },
+      device: this.withLiveFlag(baseDevice),
     };
   }
 
@@ -726,6 +740,7 @@ export class MyShellStore {
       actor: string;
       command?: string;
       path?: string;
+      destination?: string;
       content?: string;
       oldText?: string;
       newText?: string;
@@ -812,6 +827,7 @@ export class MyShellStore {
         risk: OperationRisk;
         command?: string;
         path?: string;
+        destination?: string;
         content?: string;
         oldText?: string;
         newText?: string;
@@ -836,6 +852,7 @@ export class MyShellStore {
       };
       if (input.command !== undefined) livePayload.command = input.command;
       if (input.path !== undefined) livePayload.path = input.path;
+      if (input.destination !== undefined) livePayload.destination = input.destination;
       if (input.content !== undefined) livePayload.content = input.content;
       if (input.oldText !== undefined) livePayload.oldText = input.oldText;
       if (input.newText !== undefined) livePayload.newText = input.newText;
@@ -1484,17 +1501,23 @@ export class MyShellStore {
 
   async createMcpToken(
     userUid: string,
-    input: { name: string; scopes: string[] },
+    input: { name: string; scopes: string[]; expiresAt?: string; rateLimitPerMin?: number },
   ): Promise<{ token: McpClientTokenRecord; rawToken: string }> {
     const randomPart = crypto.randomBytes(18).toString("base64url");
     const prefix = `msh_tok_${randomPart.slice(0, 6)}`;
     const rawToken = `${prefix}_${randomPart.slice(6)}`;
+    const rateLimitPerMin =
+      input.rateLimitPerMin !== undefined && Number.isFinite(input.rateLimitPerMin)
+        ? Math.max(5, Math.min(600, Math.floor(input.rateLimitPerMin)))
+        : 60;
     const record: McpClientTokenRecord = {
       id: `tok-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
       name: input.name.trim() || "MCP Client Token",
       prefix,
       scopes: input.scopes.length > 0 ? input.scopes : ["devices:read", "files:read"],
       createdAt: new Date().toISOString(),
+      rateLimitPerMin,
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
       status: "active",
     };
 
@@ -1555,7 +1578,7 @@ export class MyShellStore {
       clientId: input.clientId,
       userUid,
       redirectUri: input.redirectUri,
-      scopes: input.scopes.length > 0 ? input.scopes : ["devices:read", "files:read", "jobs:read", "security:read"],
+      scopes: input.scopes.length > 0 ? input.scopes : [...MCP_SUITE_SCOPES],
       codeChallenge: input.codeChallenge,
       expiresAt: minutesFromNow(5),
     });

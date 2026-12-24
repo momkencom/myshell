@@ -12,6 +12,7 @@ import {
   db,
   desktopSessions,
   deviceMetricsHistory,
+  deviceUpdateScans,
   interactiveSessions,
   internalWebLinks,
   monitoringAlerts,
@@ -471,7 +472,7 @@ export async function executeMcpSuiteTool(params: {
     if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
     const res = await store.dispatchMcpToolCall(uid, {
       deviceId: device.id,
-      toolName: "terminal.exec",
+      toolName: "command.exec",
       toolGroup: "terminal",
       risk: spec.risk,
       actor: tokenName,
@@ -532,7 +533,7 @@ export async function executeMcpSuiteTool(params: {
       }
       const res = await store.dispatchMcpToolCall(uid, {
         deviceId: device.id,
-        toolName: "terminal.exec",
+        toolName: "command.exec",
         toolGroup: "terminal",
         risk: spec.risk,
         actor: tokenName,
@@ -589,7 +590,7 @@ export async function executeMcpSuiteTool(params: {
     if (!store.createJob) return textResult("Jobs store unavailable.", true);
     const created = await store.createJob(uid, {
       deviceId: device.id,
-      toolName: "terminal.exec",
+      toolName: "command.exec",
       risk: "write",
       command,
       summary,
@@ -707,15 +708,45 @@ export async function executeMcpSuiteTool(params: {
 
   if (name === "myshell.updates_list" || name === "myshell.account_updates_list") {
     const devices = await store.listDevices(uid);
-    const updates = devices.map((d) => ({
-      deviceId: d.id,
-      deviceName: d.name,
-      platform: d.platform,
-      agentVersion: d.agentVersion,
-      pendingSecurityUpdates: 0,
-      status: d.status === "online" ? "up-to-date-or-unscanned" : "device-offline",
-      lastCheckedAt: d.lastHeartbeatAt,
-    }));
+    const scans = await db
+      .select()
+      .from(deviceUpdateScans)
+      .where(eq(deviceUpdateScans.userUid, uid))
+      .orderBy(desc(deviceUpdateScans.scannedAt))
+      .limit(200);
+    const latestByDevice = new Map<string, typeof scans[number]>();
+    for (const scan of scans) {
+      if (!latestByDevice.has(scan.deviceId)) latestByDevice.set(scan.deviceId, scan);
+    }
+    const updates = devices.map((d) => {
+      const scan = latestByDevice.get(d.id);
+      let packages: unknown[] = [];
+      if (scan?.packagesJson) {
+        try {
+          const parsed = JSON.parse(scan.packagesJson) as unknown;
+          if (Array.isArray(parsed)) packages = parsed;
+        } catch {
+          packages = [];
+        }
+      }
+      return {
+        deviceId: d.id,
+        deviceName: d.name,
+        platform: d.platform,
+        agentVersion: d.agentVersion,
+        manager: scan?.manager ?? "unknown",
+        pendingCount: scan?.pendingCount ?? 0,
+        pendingSecurityUpdates: scan?.securityCount ?? 0,
+        packages,
+        status: scan
+          ? scan.status
+          : d.status === "online"
+            ? "unscanned"
+            : "device-offline",
+        lastCheckedAt: scan?.scannedAt ?? d.lastHeartbeatAt,
+        error: scan?.error ?? null,
+      };
+    });
     return textResult({ devices: updates, total: updates.length });
   }
 
@@ -824,6 +855,57 @@ export async function executeMcpSuiteTool(params: {
         reason: `MCP ${name} requested file modification`,
       });
       if (gate) return gate;
+    }
+
+    // Prefer real remote agent execution over the WebSocket relay when a live tunnel is connected.
+    if (store.dispatchMcpToolCall && (device as { liveTunnelConnected?: boolean }).liveTunnelConnected === true) {
+      const agentToolMap: Record<string, string> = {
+        "myshell.files_list": "files.list",
+        "myshell.files_get": "files.read",
+        "myshell.files_read": "files.read",
+        "myshell.file_search": "files.search",
+        "myshell.files_put": "files.write",
+        "myshell.files_write": "files.write",
+        "myshell.files_edit": "files.edit",
+        "myshell.files_mkdir": "files.mkdir",
+        "myshell.files_rename": "files.rename",
+        "myshell.files_delete": "files.delete",
+      };
+      const agentTool = agentToolMap[name];
+      if (agentTool) {
+        const dest = strArg(args, "destination") || strArg(args, "newPath") || strArg(args, "to");
+        const content = strArg(args, "content");
+        const oldText = strArg(args, "oldText") || strArg(args, "search");
+        const newText = strArg(args, "newText") || strArg(args, "replace");
+        const query = strArg(args, "query") || strArg(args, "pattern");
+        const dispatchRes = await store.dispatchMcpToolCall(uid, {
+          deviceId: device.id,
+          toolName: agentTool,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          path: targetPath,
+          ...(dest ? { destination: dest } : {}),
+          ...(args.content !== undefined ? { content } : {}),
+          ...(oldText ? { oldText } : {}),
+          ...(args.newText !== undefined || args.replace !== undefined ? { newText } : {}),
+          ...(query ? { query } : {}),
+          approvalGranted: spec.effect === "change",
+          source: "mcp",
+        });
+        if (!dispatchRes.allowed) {
+          return textResult(
+            { deviceId: device.id, allowed: false, reason: dispatchRes.reason, viaAgent: true },
+            true,
+          );
+        }
+        try {
+          const parsed = JSON.parse(dispatchRes.output ?? "{}") as Record<string, unknown>;
+          return textResult({ ...parsed, viaAgent: true });
+        } catch {
+          return textResult({ output: dispatchRes.output ?? "", viaAgent: true });
+        }
+      }
     }
 
     try {
@@ -1188,7 +1270,7 @@ export async function executeMcpSuiteTool(params: {
 
     const execRes = await store.dispatchMcpToolCall(uid, {
       deviceId: session.deviceId,
-      toolName: "terminal.exec",
+      toolName: "command.exec",
       toolGroup: "terminal",
       risk: spec.risk,
       actor: tokenName,

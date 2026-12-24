@@ -298,10 +298,12 @@ function mapTokenRow(row: typeof mcpTokens.$inferSelect): McpClientTokenRecord {
     prefix: row.prefix,
     scopes: row.scopes,
     createdAt: row.createdAt,
+    rateLimitPerMin: row.rateLimitPerMin ?? 60,
     status: row.status as "active" | "revoked",
   };
   if (row.lastUsedAt !== null) rec.lastUsedAt = row.lastUsedAt;
   if (row.revokedAt !== null) rec.revokedAt = row.revokedAt;
+  if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
   return rec;
 }
 
@@ -855,6 +857,8 @@ export class MyShellSqliteRepository {
         createdAt: token.createdAt,
         lastUsedAt: token.lastUsedAt ?? null,
         revokedAt: token.revokedAt ?? null,
+        expiresAt: token.expiresAt ?? null,
+        rateLimitPerMin: token.rateLimitPerMin ?? 60,
         status: token.status,
       });
     } catch (error) {
@@ -873,6 +877,10 @@ export class MyShellSqliteRepository {
         .limit(1);
       const row = rows[0];
       if (!row) return undefined;
+
+      if (row.expiresAt !== null && Number.isFinite(Date.parse(row.expiresAt)) && Date.parse(row.expiresAt) <= Date.now()) {
+        return undefined;
+      }
 
       const now = new Date().toISOString();
       await db

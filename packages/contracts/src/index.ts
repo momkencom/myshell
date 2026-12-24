@@ -16,6 +16,7 @@ export interface DevicePolicyConfig {
   shellEnabled: boolean;
   allowedPaths: string[];
   blockedCommands: string[];
+  allowedCommands?: string[];
   requireApprovalFor: OperationRisk[];
 }
 
@@ -47,6 +48,8 @@ export interface DeviceRecord {
   enrolledAt: string;
   activeSessionsCount: number;
   liveTunnelConnected?: boolean;
+  tunnelLatencyMs?: number;
+  tunnelLatencyHistory?: number[];
   metrics?: DeviceMetricsRecord;
   trustLevel?: TrustLevel | null;
   policy: DevicePolicyConfig;
@@ -168,7 +171,54 @@ export interface McpClientTokenRecord {
   createdAt: string;
   lastUsedAt?: string;
   revokedAt?: string;
+  expiresAt?: string;
+  rateLimitPerMin?: number;
   status: "active" | "revoked";
+}
+
+export interface McpTokenPresetRecord {
+  id: string;
+  label: string;
+  labelAr: string;
+  description: string;
+  descriptionAr: string;
+  scopes: string[];
+  defaultExpiryDays: number | null;
+  defaultRateLimitPerMin: number;
+}
+
+export type AlertRuleMetric = "cpu" | "memory" | "disk" | "uptime_down";
+
+export interface AlertRuleRecord {
+  id: string;
+  name: string;
+  deviceId: string | null;
+  metric: AlertRuleMetric;
+  threshold: number;
+  severity: "info" | "warning" | "critical";
+  enabled: boolean;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeviceUpdatePackage {
+  name: string;
+  currentVersion?: string;
+  availableVersion?: string;
+  security?: boolean;
+}
+
+export interface DeviceUpdateScanRecord {
+  id: string;
+  deviceId: string;
+  manager: string;
+  pendingCount: number;
+  securityCount: number;
+  packages: DeviceUpdatePackage[];
+  status: "ok" | "unavailable" | "error";
+  scannedAt: string;
+  error: string | null;
 }
 
 export type JobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";

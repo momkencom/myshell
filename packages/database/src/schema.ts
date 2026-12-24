@@ -140,6 +140,8 @@ export const mcpTokens = sqliteTable("mcp_tokens", {
   createdAt: text("created_at").notNull(),
   lastUsedAt: text("last_used_at"),
   revokedAt: text("revoked_at"),
+  expiresAt: text("expires_at"),
+  rateLimitPerMin: integer("rate_limit_per_min").notNull().default(60),
   status: text("status").notNull(),
 });
 
@@ -972,4 +974,35 @@ export const readOnlyDatabases = sqliteTable("read_only_databases", {
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
   index("idx_read_only_databases_user").on(table.userUid),
+]);
+
+export const alertRules = sqliteTable("alert_rules", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  deviceId: text("device_id"),
+  metric: text("metric").notNull(),
+  threshold: real("threshold").notNull().default(85),
+  severity: text("severity").notNull().default("warning"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  lastTriggeredAt: text("last_triggered_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_alert_rules_user").on(table.userUid, table.enabled),
+]);
+
+export const deviceUpdateScans = sqliteTable("device_update_scans", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  manager: text("manager").notNull().default("unknown"),
+  pendingCount: integer("pending_count").notNull().default(0),
+  securityCount: integer("security_count").notNull().default(0),
+  packagesJson: text("packages_json").notNull().default("[]"),
+  status: text("status").notNull().default("ok"),
+  scannedAt: text("scanned_at").notNull(),
+  error: text("error"),
+}, (table) => [
+  index("idx_device_update_scans_user_device").on(table.userUid, table.deviceId, table.scannedAt),
 ]);

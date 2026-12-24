@@ -76,7 +76,12 @@ export class AdminPlatformController {
 
   @Get("devices")
   async devices() {
-    return { devices: await listAllAdminDevices(this.getLiveDeviceIds()) };
+    return {
+      devices: await listAllAdminDevices(
+        this.getLiveDeviceIds(),
+        this.store.relay.getAllAgentLatencies(),
+      ),
+    };
   }
 
   @Patch("devices/:id/policy")

@@ -165,7 +165,10 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
   };
 }
 
-export async function listAllAdminDevices(liveDeviceIds: Set<string>) {
+export async function listAllAdminDevices(
+  liveDeviceIds: Set<string>,
+  latencyByDevice?: Map<string, { lastLatencyMs?: number; samples: number[] }>,
+) {
   const [deviceRows, userRows] = await Promise.all([
     db.select().from(devices).orderBy(desc(devices.lastHeartbeatAt)),
     db.select({ uid: users.uid, email: users.email, displayName: users.displayName }).from(users),
@@ -173,6 +176,8 @@ export async function listAllAdminDevices(liveDeviceIds: Set<string>) {
   const ownerMap = new Map(userRows.map((u) => [u.uid, u]));
   return deviceRows.map((row) => {
     const owner = ownerMap.get(row.userUid);
+    const live = liveDeviceIds.has(row.id);
+    const latency = live ? latencyByDevice?.get(row.id) : undefined;
     return {
       id: row.id,
       userUid: row.userUid,
@@ -188,7 +193,9 @@ export async function listAllAdminDevices(liveDeviceIds: Set<string>) {
       enrolledAt: row.enrolledAt,
       policyMode: row.policyMode as DeviceMode,
       shellEnabled: Boolean(row.shellEnabled),
-      liveTunnelConnected: liveDeviceIds.has(row.id),
+      liveTunnelConnected: live,
+      ...(latency?.lastLatencyMs !== undefined ? { tunnelLatencyMs: latency.lastLatencyMs } : {}),
+      ...(latency && latency.samples.length > 0 ? { tunnelLatencyHistory: latency.samples } : {}),
       metrics: row.metricsJson ?? null,
     };
   });

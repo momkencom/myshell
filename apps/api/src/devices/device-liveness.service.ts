@@ -33,7 +33,11 @@ export class DeviceLivenessService implements OnModuleInit, OnModuleDestroy {
     this.running = true;
     try {
       const cutoff = new Date(now - DEVICE_HEARTBEAT_TIMEOUT_MS).toISOString();
-      return await this.store.markStaleDevicesOffline(cutoff);
+      const markedOffline = await this.store.markStaleDevicesOffline(cutoff);
+      if (typeof (this.store as { pingConnectedAgents?: () => Promise<number> }).pingConnectedAgents === "function") {
+        await this.store.pingConnectedAgents();
+      }
+      return markedOffline;
     } finally {
       this.running = false;
     }

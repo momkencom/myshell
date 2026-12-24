@@ -477,11 +477,48 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
       body: JSON.stringify({ jsonrpc: "2.0", id: 100, method: "tools/list" }),
     });
-    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
-    const names = new Set((listJson.result?.tools ?? []).map((t) => t.name));
+    const listJson = (await listRes.json()) as {
+      result?: {
+        tools?: Array<{
+          name: string;
+          description?: string;
+          inputSchema?: { properties?: Record<string, Record<string, unknown>> };
+        }>;
+      };
+    };
+    const tools = listJson.result?.tools ?? [];
+    const names = new Set(tools.map((t) => t.name));
+    expect(tools.length).toBe(81);
+    expect(names.size).toBe(81);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
+
+    const tunnelOpen = tools.find((t) => t.name === "myshell.tunnel_open");
+    expect(tunnelOpen?.inputSchema?.properties?.remotePort?.minimum).toBe(1024);
+    expect(tunnelOpen?.inputSchema?.properties?.localPort?.anyOf).toEqual([
+      { type: "number", const: 0 },
+      { type: "number", minimum: 1024, maximum: 65535 },
+    ]);
+
+    const desktopWait = tools.find((t) => t.name === "myshell.desktop_wait");
+    expect(desktopWait?.description).toContain("5s");
+    expect(desktopWait?.description).not.toContain("10s");
+    expect(desktopWait?.inputSchema?.properties?.timeoutMs?.maximum).toBe(5000);
+
+    const { MCP_TOKEN_PRESETS } = await import("../tokens/tokens.controller.js");
+    const validScopeSet = new Set<string>(MCP_SUITE_SCOPES);
+    for (const preset of MCP_TOKEN_PRESETS) {
+      expect(preset.scopes.length).toBeGreaterThan(0);
+      for (const scope of preset.scopes) {
+        expect(validScopeSet.has(scope)).toBe(true);
+      }
+    }
+    const opsPreset = MCP_TOKEN_PRESETS.find((p) => p.id === "ops-and-files");
+    expect(opsPreset?.scopes).toContain("commands:exec");
+    expect(opsPreset?.scopes).toContain("jobs:control");
+    const fullPreset = MCP_TOKEN_PRESETS.find((p) => p.id === "full-suite");
+    expect(fullPreset?.scopes.length).toBe(MCP_SUITE_SCOPES.length);
 
     // 2. CSPRNG password generator
     const pwJson = await callTool(101, "myshell.generate_password", { length: 28, includeSymbols: true });
@@ -664,13 +701,20 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const prevAppUrl = process.env["APP_URL"];
     process.env["APP_URL"] = "https://hosted-preview.example.run.app";
 
+    const fsLocalDevice: TestDevice = {
+      ...fsDevice,
+      id: "dev-fs-local",
+      liveTunnelConnected: false,
+    } as unknown as TestDevice;
+
     const store = {
       verifyMcpToken: async (token: string) =>
         token === "valid-token"
-          ? { token: { name: "Audit Tester", scopes: [...MCP_SUITE_SCOPES] }, userUid: "user-a" }
+          ? { token: { id: "tok-audit-sweep", prefix: "msh_tok_aud", name: "Audit Tester", scopes: [...MCP_SUITE_SCOPES], rateLimitPerMin: 500 }, userUid: "user-a" }
           : undefined,
-      listDevices: async () => [fsDevice],
-      getDevice: async (_u: string, id: string) => (id === fsDevice.id ? fsDevice : undefined),
+      listDevices: async () => [fsDevice, fsLocalDevice],
+      getDevice: async (_u: string, id: string) =>
+        id === fsDevice.id ? fsDevice : id === fsLocalDevice.id ? fsLocalDevice : undefined,
       getWorkspaceTrustLevel: async () => 4,
       createJob: async () => ({ error: "unsupported-agent-tool" }),
       dispatchMcpToolCall: async (_u: string, input: { toolName: string }) => {
@@ -814,9 +858,9 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       expect(sesExec.result?.isError).toBe(true);
       expect(sesExec.result?.content?.[0]?.text).toContain("unsupported-agent-tool");
 
-      // 6. file_search matches content and ignores symlink escapes
+      // 6. file_search matches content and ignores symlink escapes on confined local FS
       const searchRes = await callTool(308, "myshell.file_search", {
-        deviceId: fsDevice.id,
+        deviceId: fsLocalDevice.id,
         path: tmpRoot,
         query: "needle_content",
       });
@@ -829,7 +873,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       expect(searchPayload.matchDetails?.[0]?.line).toBe(1);
 
       const escapeRes = await callTool(309, "myshell.file_search", {
-        deviceId: fsDevice.id,
+        deviceId: fsLocalDevice.id,
         path: tmpRoot,
         query: "secret_outside_marker",
       });
@@ -890,5 +934,45 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
       fs.rmSync(outsideFile, { force: true });
     }
+  });
+
+  it("enforces per-token sliding-window rate limits with HTTP 429 and Retry-After", async () => {
+    const app = express();
+    const limitedStore = {
+      verifyMcpToken: async (token: string) =>
+        token === "limited-tok"
+          ? { token: { id: "tok-rl-test", prefix: "msh_tok_rl", scopes: ["devices:read"], rateLimitPerMin: 5 }, userUid: "user-a" }
+          : undefined,
+      listDevices: async () => [device],
+    } as unknown as MyShellStore;
+    app.use("/mcp", createMcpHttpHandler(limitedStore));
+    const server = http.createServer(app);
+    const endpoint = await new Promise<string>((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") throw new Error("Missing address");
+        resolve(`http://127.0.0.1:${addr.port}/mcp`);
+      });
+    });
+    activeServer = server;
+
+    const reqHeaders = {
+      Authorization: "Bearer limited-tok",
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2025-11-25",
+    };
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" });
+
+    for (let i = 0; i < 5; i += 1) {
+      const ok = await fetch(endpoint, { method: "POST", headers: reqHeaders, body });
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("x-ratelimit-limit")).toBe("5");
+    }
+
+    const blocked = await fetch(endpoint, { method: "POST", headers: reqHeaders, body });
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("retry-after")).toBeTruthy();
+    expect(blocked.headers.get("x-ratelimit-remaining")).toBe("0");
   });
 });

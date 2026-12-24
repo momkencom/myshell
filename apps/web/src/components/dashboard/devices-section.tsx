@@ -239,6 +239,13 @@ export function DevicesSection({
                           : "offline"
                     }
                     liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+                    showSparkline
+                    {...(device.tunnelLatencyMs !== undefined
+                      ? { latencyMs: device.tunnelLatencyMs }
+                      : {})}
+                    {...(device.tunnelLatencyHistory !== undefined
+                      ? { latencyHistory: device.tunnelLatencyHistory }
+                      : {})}
                     label={
                       device.status === "online" && device.liveTunnelConnected
                         ? t.statusLabels.liveTunnel
@@ -318,6 +325,14 @@ export function DevicesSection({
                               : "offline"
                         }
                         liveDot={device.status === "online" && Boolean(device.liveTunnelConnected)}
+                        showSparkline
+                        showLatencyValue
+                        {...(device.tunnelLatencyMs !== undefined
+                          ? { latencyMs: device.tunnelLatencyMs }
+                          : {})}
+                        {...(device.tunnelLatencyHistory !== undefined
+                          ? { latencyHistory: device.tunnelLatencyHistory }
+                          : {})}
                         label={
                           device.status === "online" && device.liveTunnelConnected
                             ? t.statusLabels.liveTunnel

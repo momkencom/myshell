@@ -25,6 +25,7 @@ export interface LiveAgentCommandPayload {
   risk: OperationRisk;
   command?: string;
   path?: string;
+  destination?: string;
   content?: string;
   oldText?: string;
   newText?: string;
@@ -59,6 +60,7 @@ export interface AgentTunnelPingResult {
   deviceId: string;
   liveTunnelConnected: boolean;
   latencyMs?: number;
+  latencyHistory?: number[];
   connectedAt?: string;
   lastHeartbeatAt?: string;
   error?: "agent-websocket-not-connected" | "ping-timeout" | "ping-failed";
@@ -94,7 +96,11 @@ interface ConnectedSocketEntry {
   socket: WebSocket;
   connectedAt: string;
   lastHeartbeatAt: string;
+  lastLatencyMs?: number;
+  latencySamples: number[];
 }
+
+const MAX_LATENCY_SAMPLES = 16;
 
 /**
  * Tracks correlated envelopes, enforces expiry, prevents replay after uncertain execution,
@@ -132,6 +138,7 @@ export class RelayCoordinator {
       socket,
       connectedAt: now,
       lastHeartbeatAt: now,
+      latencySamples: [],
     });
   }
 
@@ -230,6 +237,28 @@ export class RelayCoordinator {
     return ids;
   }
 
+  getAgentLatency(deviceId: string): { lastLatencyMs?: number; samples: number[] } {
+    const entry = this.sockets.get(deviceId);
+    if (!entry || entry.socket.readyState !== 1) return { samples: [] };
+    return {
+      ...(entry.lastLatencyMs !== undefined ? { lastLatencyMs: entry.lastLatencyMs } : {}),
+      samples: [...entry.latencySamples],
+    };
+  }
+
+  getAllAgentLatencies(): Map<string, { lastLatencyMs?: number; samples: number[] }> {
+    const map = new Map<string, { lastLatencyMs?: number; samples: number[] }>();
+    for (const [deviceId, entry] of this.sockets) {
+      if (entry.socket.readyState === 1) {
+        map.set(deviceId, {
+          ...(entry.lastLatencyMs !== undefined ? { lastLatencyMs: entry.lastLatencyMs } : {}),
+          samples: [...entry.latencySamples],
+        });
+      }
+    }
+    return map;
+  }
+
   /**
    * Sends an RFC 6455 WebSocket ping frame with a random nonce payload and measures
    * the matching pong round-trip latency in milliseconds.
@@ -268,12 +297,18 @@ export class RelayCoordinator {
       const onPong = (data: Buffer) => {
         if (!Buffer.isBuffer(data) || !data.equals(nonce)) return;
         const latencyMs = Math.max(0, Math.round((performance.now() - startMs) * 10) / 10);
+        entry.lastLatencyMs = latencyMs;
+        entry.latencySamples.push(latencyMs);
+        if (entry.latencySamples.length > MAX_LATENCY_SAMPLES) {
+          entry.latencySamples.splice(0, entry.latencySamples.length - MAX_LATENCY_SAMPLES);
+        }
         this.touchAgentHeartbeat(deviceId);
         finish({
           ok: true,
           deviceId,
           liveTunnelConnected: true,
           latencyMs,
+          latencyHistory: [...entry.latencySamples],
           connectedAt: entry.connectedAt,
           lastHeartbeatAt: entry.lastHeartbeatAt,
         });

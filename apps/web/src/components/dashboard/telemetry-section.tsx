@@ -9,7 +9,6 @@ import {
   MemoryStick,
   RefreshCw,
   Server,
-  Wifi,
   WifiOff,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -17,6 +16,7 @@ import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { LatencySparkline, latencyTone, PulsingLiveDot } from "./latency-sparkline";
 
 interface TelemetrySectionProps {
   devices: DeviceRecord[];
@@ -315,16 +315,32 @@ export function TelemetrySection({ devices, onUpdated, onOpenPairing }: Telemetr
                       <span dir="ltr" className="font-mono">{device.hostname}</span> · {device.platform} · {device.region}
                     </p>
                   </div>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium">
-                    {live ? (
-                      <Wifi className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    ) : (
-                      <WifiOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                    )}
-                    <span className={live ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
-                      {live ? (isAr ? "نفق حي" : "Live tunnel") : isAr ? "غير متصل" : "Offline"}
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium">
+                      {live ? (
+                        <PulsingLiveDot tone={latencyTone(device.tunnelLatencyMs)} />
+                      ) : (
+                        <WifiOff className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                      )}
+                      <span className={live ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
+                        {live ? (isAr ? "نفق حي" : "Live tunnel") : isAr ? "غير متصل" : "Offline"}
+                      </span>
                     </span>
-                  </span>
+                    {live && (
+                      <LatencySparkline
+                        live
+                        {...(device.tunnelLatencyHistory !== undefined
+                          ? { samples: device.tunnelLatencyHistory }
+                          : {})}
+                        {...(device.tunnelLatencyMs !== undefined
+                          ? { latestMs: device.tunnelLatencyMs }
+                          : {})}
+                        width={56}
+                        height={14}
+                        showValue
+                      />
+                    )}
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-4 px-4">
                   {metrics ? (

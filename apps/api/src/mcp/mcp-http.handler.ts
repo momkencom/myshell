@@ -505,8 +505,19 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
     return obj(
       {
         deviceId: { type: "string", minLength: 1, maxLength: 128 },
-        remotePort: { type: "number", minimum: 1, maximum: 65535 },
-        localPort: { type: "number", minimum: 0, maximum: 65535 },
+        remotePort: {
+          type: "number",
+          minimum: 1024,
+          maximum: 65535,
+          description: "Target loopback port on the device (1024–65535; privileged ports blocked).",
+        },
+        localPort: {
+          anyOf: [
+            { type: "number", const: 0 },
+            { type: "number", minimum: 1024, maximum: 65535 },
+          ],
+          description: "Local loopback port bound on 127.0.0.1 (0 for ephemeral, or 1024–65535).",
+        },
         remoteHost: { type: "string", maxLength: 128 },
         ttlMinutes: { type: "number", minimum: 1, maximum: 240 },
         protocol: { type: "string", maxLength: 32 },
@@ -1118,6 +1129,39 @@ async function authenticate(store: McpStore, req: Request): Promise<VerifiedMcpT
   return store.verifyMcpToken(token);
 }
 
+const tokenRateBuckets = new Map<string, number[]>();
+const RATE_WINDOW_MS = 60_000;
+
+function checkTokenRateLimit(
+  tokenId: string,
+  limitPerMin: number,
+  now = Date.now(),
+): { allowed: boolean; remaining: number; retryAfterSeconds: number } {
+  const limit = Math.max(5, Math.min(600, Math.floor(limitPerMin || 60)));
+  const cutoff = now - RATE_WINDOW_MS;
+  const existing = (tokenRateBuckets.get(tokenId) ?? []).filter((ts) => ts > cutoff);
+  if (existing.length >= limit) {
+    tokenRateBuckets.set(tokenId, existing);
+    const oldest = existing[0] ?? now;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+  }
+  existing.push(now);
+  tokenRateBuckets.set(tokenId, existing);
+  if (tokenRateBuckets.size > 1000) {
+    for (const [key, timestamps] of tokenRateBuckets.entries()) {
+      const fresh = timestamps.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) tokenRateBuckets.delete(key);
+      else tokenRateBuckets.set(key, fresh);
+    }
+  }
+  return { allowed: true, remaining: Math.max(0, limit - existing.length), retryAfterSeconds: 0 };
+}
+
+export function resetMcpRateLimits(): void {
+  tokenRateBuckets.clear();
+}
+
 export function createMcpHttpHandler(store: McpStore): RequestHandler {
   return (req: Request, res: Response, _next: NextFunction) => {
     void (async () => {
@@ -1137,6 +1181,19 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         res.setHeader("WWW-Authenticate", `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`);
         sendJson(res, 401, rpcError(null, -32001, "Unauthorized. A valid MyShell MCP Bearer token is required."));
         return;
+      }
+
+      const tokenLimit = (verified.token as { rateLimitPerMin?: number }).rateLimitPerMin ?? 60;
+      const tokenId = (verified.token as { id?: string }).id ?? (verified.token.prefix ? `${verified.userUid}:${verified.token.prefix}` : undefined);
+      if (tokenId) {
+        const rate = checkTokenRateLimit(tokenId, tokenLimit);
+        res.setHeader("X-RateLimit-Limit", String(tokenLimit));
+        res.setHeader("X-RateLimit-Remaining", String(rate.remaining));
+        if (!rate.allowed) {
+          res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+          sendJson(res, 429, rpcError(null, -32005, `Rate limit exceeded. Retry in ${rate.retryAfterSeconds}s.`));
+          return;
+        }
       }
 
       if (req.method === "GET" || req.method === "DELETE" || req.method !== "POST") {
