@@ -5,6 +5,7 @@
   "type": "module",
   "main": "./src/index.ts",
   "bin": {
+    "myshell": "./src/myshell.ts",
     "myshell-agent": "./src/cli.ts"
   },
   "dependencies": {
@@ -15,6 +16,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "cli": "tsx src/myshell.ts"
   }
 }
