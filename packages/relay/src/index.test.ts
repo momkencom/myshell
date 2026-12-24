@@ -150,3 +150,74 @@ describe("RelayCoordinator pingAgent", () => {
   });
 });
 
+describe("RelayCoordinator tunnel stream multiplexing", () => {
+  it("routes tunnel_stream frames to the registered tunnel listener and forwards outbound frames", () => {
+    const relay = new RelayCoordinator();
+    const socket = mockSocket();
+    relay.registerAgentSocket("device-tun", "user-a", socket);
+
+    const received: Array<{ deviceId: string; type: string; chunkBase64?: string }> = [];
+    const unsubscribe = relay.registerTunnelStreamListener("tun_1", (deviceId, frame) => {
+      received.push({
+        deviceId,
+        type: frame.type,
+        ...(frame.chunkBase64 ? { chunkBase64: frame.chunkBase64 } : {}),
+      });
+    });
+
+    const sentOk = relay.sendTunnelStreamFrame("device-tun", {
+      type: "tunnel_stream_open",
+      tunnelId: "tun_1",
+      streamId: "s_1",
+    });
+    expect(sentOk).toBe(true);
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(socket.send.mock.calls[0]?.[0] as string)).toEqual({
+      type: "tunnel_stream_open",
+      tunnelId: "tun_1",
+      streamId: "s_1",
+    });
+
+    relay.handleTunnelStreamMessage("device-tun", {
+      type: "tunnel_stream_data",
+      tunnelId: "tun_1",
+      streamId: "s_1",
+      chunkBase64: "aGVsbG8=",
+    });
+    expect(received).toEqual([
+      { deviceId: "device-tun", type: "tunnel_stream_data", chunkBase64: "aGVsbG8=" },
+    ]);
+
+    unsubscribe();
+    relay.handleTunnelStreamMessage("device-tun", {
+      type: "tunnel_stream_close",
+      tunnelId: "tun_1",
+      streamId: "s_1",
+    });
+    expect(received).toHaveLength(1);
+  });
+
+  it("notifies disconnect listeners on unregisterAgentSocket and disconnectAgent", () => {
+    const relay = new RelayCoordinator();
+    const s1 = mockSocket();
+    const s2 = mockSocket();
+    relay.registerAgentSocket("dev-1", "user-a", s1);
+    relay.registerAgentSocket("dev-2", "user-a", s2);
+
+    const disconnected: string[] = [];
+    const off = relay.onDeviceDisconnect((devId) => {
+      disconnected.push(devId);
+    });
+
+    relay.unregisterAgentSocket("dev-1", s1);
+    relay.disconnectAgent("dev-2", "revoked");
+    expect(disconnected).toEqual(["dev-1", "dev-2"]);
+
+    off();
+    relay.registerAgentSocket("dev-3", "user-a", mockSocket());
+    relay.disconnectAgent("dev-3");
+    expect(disconnected).toEqual(["dev-1", "dev-2"]);
+  });
+});
+
+

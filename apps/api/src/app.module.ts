@@ -21,14 +21,15 @@ import { OAuthController } from "./oauth/oauth.controller.js";
 import { VaultController } from "./vault/vault.controller.js";
 import { EnvController } from "./env/env.controller.js";
 import { SubscriptionsController } from "./subscriptions/subscriptions.controller.js";
-import { SshController } from "./ssh/ssh.controller.js";
+import { ServicesController } from "./services/services.controller.js";
+import { SchedulesController } from "./schedules/schedules.controller.js";
+import { McpSuiteController } from "./mcp/mcp-suite.controller.js";
 
 @Module({
   controllers: [
     OverviewController,
     DevicesController,
     DeviceManagementController,
-    SshController,
     PoliciesController,
     PairingController,
     AuditController,
@@ -42,6 +43,9 @@ import { SshController } from "./ssh/ssh.controller.js";
     VaultController,
     EnvController,
     SubscriptionsController,
+    ServicesController,
+    SchedulesController,
+    McpSuiteController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService],

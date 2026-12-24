@@ -1,0 +1,17 @@
+FROM mcr.microsoft.com/playwright:v1.66.0-noble
+
+ENV NODE_ENV=production
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+WORKDIR /opt/playwright-mcp
+
+# Keep the MCP server and its Playwright runtime version explicit.
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
+ARG PLAYWRIGHT_VERSION=1.67.0-alpha-2026-12-17
+RUN npm install --global "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
+    && playwright install chromium \
+    && npm cache clean --force
+
+EXPOSE 8931
+
+# Private Docker-network service; only the Compose service hostname is accepted.
+CMD ["playwright-mcp", "--headless", "--browser=chromium", "--host=0.0.0.0", "--port=8931", "--allowed-hosts=browser-mcp"]

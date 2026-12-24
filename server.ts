@@ -11,7 +11,9 @@ import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
 import { WebSocketServer } from "ws";
-import type { LiveAgentResponsePayload } from "@myshell/relay";
+import type { LiveAgentResponsePayload, TunnelStreamFrame } from "@myshell/relay";
+import { processDueBackupJobs } from "./apps/api/src/mcp/backup-runner.js";
+import { closeAllTunnelBrokers, expireStaleTunnels } from "./apps/api/src/mcp/tunnel-broker.js";
 import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
 import {
   consumeAppOAuthState,
@@ -169,7 +171,10 @@ async function bootstrap() {
   const nestApp = await mountNestApi(apiApp);
   const store = nestApp.get(MyShellStore);
   const hostDeviceService = nestApp.get(HostDeviceService);
-  process.on("exit", () => hostDeviceService.stopLocalClient());
+  process.on("exit", () => {
+    hostDeviceService.stopLocalClient();
+    void closeAllTunnelBrokers();
+  });
 
   const rootApp = express();
   // CRITICAL: Nginx terminates TLS and forwards X-Forwarded-Proto: https.
@@ -372,7 +377,7 @@ async function bootstrap() {
   });
 
   const server = http.createServer(rootApp);
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1_048_576, perMessageDeflate: false });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 8_388_608, perMessageDeflate: false });
 
   server.on("upgrade", async (req, socket, head) => {
     const pathname = (req.url ?? "/").split("?")[0] ?? "/";
@@ -436,6 +441,11 @@ async function bootstrap() {
               type?: string;
               metrics?: unknown;
               payload?: LiveAgentResponsePayload;
+              tunnelId?: string;
+              streamId?: string;
+              chunkBase64?: string;
+              reason?: string;
+              error?: string;
             };
             if (msg.type === "heartbeat") {
               store.relay.touchAgentHeartbeat(verified.deviceId);
@@ -444,6 +454,17 @@ async function bootstrap() {
             }
             if (msg.type === "result" && msg.payload?.requestId) {
               store.relay.handleAgentResponse(verified.deviceId, msg.payload);
+              return;
+            }
+            if (
+              (msg.type === "tunnel_stream_ready" ||
+                msg.type === "tunnel_stream_data" ||
+                msg.type === "tunnel_stream_close" ||
+                msg.type === "tunnel_stream_error") &&
+              typeof msg.tunnelId === "string" &&
+              typeof msg.streamId === "string"
+            ) {
+              store.relay.handleTunnelStreamMessage(verified.deviceId, msg as TunnelStreamFrame);
             }
           } catch {
             // Ignore malformed agent message
@@ -477,6 +498,18 @@ async function bootstrap() {
       .catch((err) => {
         console.warn("Host device auto-connect skipped:", err);
       });
+    const scheduleTimer = setInterval(() => {
+      void store.processDueSchedules().catch((err) => {
+        console.warn("Schedule tick skipped:", err);
+      });
+      void processDueBackupJobs(store).catch((err) => {
+        console.warn("Backup job tick skipped:", err);
+      });
+      void expireStaleTunnels(store.relay).catch((err) => {
+        console.warn("Tunnel expiry tick skipped:", err);
+      });
+    }, 30_000);
+    scheduleTimer.unref();
   });
 }
 

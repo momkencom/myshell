@@ -17,7 +17,10 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { createHash } from "node:crypto";
-import { isValidAdminSetupKey } from "./setup-key.js";
+import {
+  isValidAdminSetupPassword,
+  isValidAdminSetupPasswordFormat,
+} from "./setup-key.js";
 import { assertSameOrigin } from "./origin.js";
 import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
@@ -160,14 +163,29 @@ export class LocalAuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     assertSameOrigin(req);
-    enforceRateLimit(req, "register", "initial-admin-bootstrap");
-    const configuredKey = process.env["MYSHELL_ADMIN_SETUP_KEY"];
-    if (!configuredKey || configuredKey.length < 32) {
-      throw new ServiceUnavailableException({ error: "admin-setup-key-not-configured" });
+    const setupIp = req.ip || req.socket.remoteAddress || "unknown";
+    const setupDigest = (value: string) => createHash("sha256").update(value).digest("hex");
+    try {
+      consumeAuthRateLimits([
+        { key: `admin-setup:ip:${setupDigest(setupIp)}`, max: 5 },
+        { key: "admin-setup:global", max: 10 },
+      ]);
+    } catch (error) {
+      if (error instanceof RateLimitExceededError) {
+        throw new HttpException(
+          { error: "too-many-attempts", retryAfterSeconds: error.retryAfterSeconds },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      throw error;
     }
-    const suppliedKey = req.get("x-myshell-setup-key") ?? "";
-    if (!isValidAdminSetupKey(suppliedKey, configuredKey)) {
-      throw new UnauthorizedException({ error: "invalid-admin-setup-key" });
+    const configuredPassword = process.env["MYSHELL_ADMIN_SETUP_PASSWORD"];
+    if (!isValidAdminSetupPasswordFormat(configuredPassword)) {
+      throw new ServiceUnavailableException({ error: "admin-setup-password-not-configured" });
+    }
+    const suppliedPassword = req.get("x-myshell-setup-password") ?? "";
+    if (!isValidAdminSetupPassword(suppliedPassword, configuredPassword)) {
+      throw new UnauthorizedException({ error: "invalid-admin-setup-password" });
     }
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });

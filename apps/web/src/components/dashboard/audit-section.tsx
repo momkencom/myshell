@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import type {
+  ApprovalDuration,
+  ApprovalGrantRecord,
   ApprovalRequestRecord,
   AuditDecision,
   AuditEventRecord,
@@ -9,7 +11,8 @@ import type {
   JobRecord,
   OperationRisk,
 } from "@myshell/contracts";
-import { Activity, Check, FileCheck2, Play, Search, ShieldAlert, X } from "lucide-react";
+import { Activity, Check, Clock, FileCheck2, Play, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,8 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useLocale } from "@/components/providers";
-import { authFetch } from "@/components/providers";
+import { authFetch, useLocale } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
 
 interface AuditSectionProps {
@@ -50,6 +52,10 @@ function formatClock(iso: string, locale: "ar" | "en"): string {
 
 export function AuditSection({ events, approvals, jobs, devices, onUpdated }: AuditSectionProps) {
   const { t, locale } = useLocale();
+  const ar = locale === "ar";
+  const searchParams = useSearchParams();
+  const highlightedApprovalId = searchParams.get("approval");
+
   const [search, setSearch] = React.useState("");
   const [decisionFilter, setDecisionFilter] = React.useState<"all" | AuditDecision>("all");
   const [riskFilter, setRiskFilter] = React.useState<"all" | OperationRisk>("all");
@@ -57,6 +63,28 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [runningDiag, setRunningDiag] = React.useState(false);
   const [diagPreset, setDiagPreset] = React.useState<"snapshot" | "logs" | "disk">("snapshot");
+  const [grants, setGrants] = React.useState<ApprovalGrantRecord[]>([]);
+  const [revokingGrantId, setRevokingGrantId] = React.useState<string | null>(null);
+
+  const loadGrants = React.useCallback(async () => {
+    try {
+      const res = await authFetch("/v1/approvals/grants", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { grants?: ApprovalGrantRecord[] };
+      setGrants(Array.isArray(data.grants) ? data.grants : []);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadGrants();
+  }, [loadGrants, approvals.length]);
+
+  const activeGrants = React.useMemo(
+    () => grants.filter((g) => g.status === "active"),
+    [grants],
+  );
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -76,29 +104,61 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
     return dict[reason] ?? reason;
   };
 
-  const handleResolve = async (id: string, action: "approve" | "reject") => {
+  const durationLabel = (duration?: ApprovalDuration) => {
+    if (duration === "for_1h") return ar ? "لمدة ساعة" : "For 1h";
+    if (duration === "always") return ar ? "دائماً على الجهاز" : "Always on device";
+    return ar ? "مرة واحدة" : "Once";
+  };
+
+  const handleResolve = async (
+    id: string,
+    action: "approve" | "reject",
+    duration: ApprovalDuration = "once",
+  ) => {
     setBusyId(id);
     try {
       const res = await authFetch(`/v1/approvals/${encodeURIComponent(id)}/${action}`, {
         method: "POST",
+        ...(action === "approve"
+          ? {
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ duration }),
+            }
+          : {}),
       });
       if (!res.ok) throw new Error("Failed");
       const data = (await res.json()) as { job?: JobRecord };
       await onUpdated();
+      await loadGrants();
       if (data.job) {
         setExpandedJobId(data.job.id);
       }
       toast.success(
-        data.job
-          ? `${action === "approve" ? t.statusLabels.approved : t.statusLabels.rejected} · ${t.statusLabels[data.job.status]}`
-          : action === "approve"
-            ? t.statusLabels.approved
-            : t.statusLabels.rejected,
+        action === "approve"
+          ? `${t.statusLabels.approved} · ${durationLabel(duration)}${data.job ? ` · ${t.statusLabels[data.job.status]}` : ""}`
+          : t.statusLabels.rejected,
       );
     } catch {
       toast.error(t.empty.error);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleRevokeGrant = async (grantId: string) => {
+    setRevokingGrantId(grantId);
+    try {
+      const res = await authFetch(`/v1/approvals/grants/${encodeURIComponent(grantId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed");
+      await loadGrants();
+      await onUpdated();
+      toast.success(ar ? "تم إلغاء التصريح الدائم/المؤقت" : "Approval grant revoked");
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setRevokingGrantId(null);
     }
   };
 
@@ -193,62 +253,94 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
               </div>
             ) : (
               <div className="divide-y border-t">
-                {approvals.map((apr) => (
-                  <div
-                    key={apr.id}
-                    className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-semibold">{apr.toolName}</span>
-                        <span className="text-xs text-muted-foreground">·</span>
-                        <span className="text-xs font-medium">{apr.deviceName}</span>
-                        <span className="text-xs text-muted-foreground">·</span>
-                        <span className="text-xs text-muted-foreground">{t.risks[apr.risk]}</span>
+                {approvals.map((apr) => {
+                  const isHighlighted = highlightedApprovalId === apr.id;
+                  return (
+                    <div
+                      key={apr.id}
+                      className={`flex flex-col gap-3 px-5 py-3.5 transition-colors ${
+                        isHighlighted ? "bg-primary/8 ring-1 ring-inset ring-primary/40" : ""
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold">{apr.toolName}</span>
+                          <span className="text-xs text-muted-foreground">·</span>
+                          <span className="text-xs font-medium">{apr.deviceName}</span>
+                          <span className="text-xs text-muted-foreground">·</span>
+                          <span className="text-xs text-muted-foreground">{t.risks[apr.risk]}</span>
+                        </div>
+                        {(apr.command || apr.path) && (
+                          <div dir="ltr" className="font-mono text-xs text-muted-foreground truncate">
+                            {apr.command ?? apr.path}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                          {t.approvals.requestedBy}: {apr.requestedBy} · {formatClock(apr.createdAt, locale)}
+                          {apr.status === "approved" && apr.duration && (
+                            <span> · {durationLabel(apr.duration)}</span>
+                          )}
+                        </div>
                       </div>
-                      {(apr.command || apr.path) && (
-                        <div dir="ltr" className="font-mono text-xs text-muted-foreground truncate">
-                          {apr.command ?? apr.path}
+
+                      {apr.status === "pending" ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={busyId === apr.id}
+                            onClick={() => void handleResolve(apr.id, "approve", "once")}
+                            className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
+                          >
+                            <Check className="size-3.5" aria-hidden="true" />
+                            <span>{ar ? "مرة واحدة" : "Allow once"}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === apr.id}
+                            onClick={() => void handleResolve(apr.id, "approve", "for_1h")}
+                            className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
+                          >
+                            <Clock className="size-3.5" aria-hidden="true" />
+                            <span>{ar ? "لساعة" : "For 1h"}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === apr.id}
+                            onClick={() => void handleResolve(apr.id, "approve", "always")}
+                            className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
+                          >
+                            <ShieldCheck className="size-3.5" aria-hidden="true" />
+                            <span>{ar ? "دائماً" : "Always"}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={busyId === apr.id}
+                            onClick={() => void handleResolve(apr.id, "reject")}
+                            className="min-h-[36px] px-2.5 text-xs text-destructive hover:text-destructive whitespace-nowrap"
+                          >
+                            <X className="size-3.5" aria-hidden="true" />
+                            <span>{t.actions.reject}</span>
+                          </Button>
+                        </div>
+                      ) : (
+                        <div>
+                          <SemanticStatus
+                            tone={apr.status === "approved" ? "success" : "danger"}
+                            icon={apr.status === "approved" ? "check" : "denied"}
+                            label={t.statusLabels[apr.status]}
+                          />
                         </div>
                       )}
-                      <div className="text-[11px] text-muted-foreground tabular-nums">
-                        {t.approvals.requestedBy}: {apr.requestedBy} · {formatClock(apr.createdAt, locale)}
-                      </div>
                     </div>
-
-                    {apr.status === "pending" ? (
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={busyId === apr.id}
-                          onClick={() => void handleResolve(apr.id, "approve")}
-                          className="min-h-[42px] px-3.5 whitespace-nowrap"
-                        >
-                          <Check className="size-3.5" aria-hidden="true" />
-                          <span>{t.actions.approve}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={busyId === apr.id}
-                          onClick={() => void handleResolve(apr.id, "reject")}
-                          className="min-h-[42px] px-3.5 text-destructive hover:text-destructive whitespace-nowrap"
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                          <span>{t.actions.reject}</span>
-                        </Button>
-                      </div>
-                    ) : (
-                      <SemanticStatus
-                        tone={apr.status === "approved" ? "success" : "danger"}
-                        icon={apr.status === "approved" ? "check" : "denied"}
-                        label={t.statusLabels[apr.status]}
-                      />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </CardContent>
@@ -372,6 +464,66 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
           </CardContent>
         </Card>
       </div>
+
+      {/* Active Approval Grants (for_1h / always per device) */}
+      {activeGrants.length > 0 && (
+        <Card className="gap-3 py-4 shadow-none">
+          <CardHeader className="px-5 pb-0">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span>
+                {ar
+                  ? `التصاريح النشطة الممنوحة (${activeGrants.length})`
+                  : `Active approval grants (${activeGrants.length})`}
+              </span>
+            </CardTitle>
+            <p className="text-xs text-muted-foreground">
+              {ar
+                ? "يمكنك إلغاء أي تصريح مؤقت أو دائم في أي وقت ليعود الإجراء لطلب موافقتك."
+                : "Revoke any 1-hour or always-on-device grant at any time to restore manual approval."}
+            </p>
+          </CardHeader>
+          <CardContent className="px-0">
+            <div className="divide-y border-t">
+              {activeGrants.map((grant) => (
+                <div
+                  key={grant.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code dir="ltr" className="font-mono font-semibold text-foreground">
+                        {grant.toolName}
+                      </code>
+                      <span className="text-muted-foreground">·</span>
+                      <span className="font-medium">{grant.deviceName}</span>
+                      <span className="text-muted-foreground">·</span>
+                      <span>{t.risks[grant.risk]}</span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground tabular-nums">
+                      {durationLabel(grant.duration)}
+                      {grant.expiresAt
+                        ? ` · ${ar ? "ينتهي:" : "Expires:"} ${formatClock(grant.expiresAt, locale)}`
+                        : ""}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={revokingGrantId === grant.id}
+                    onClick={() => void handleRevokeGrant(grant.id)}
+                    className="min-h-[34px] text-xs text-destructive hover:text-destructive whitespace-nowrap"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                    <span>{ar ? "إلغاء التصريح" : "Revoke"}</span>
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Filters */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

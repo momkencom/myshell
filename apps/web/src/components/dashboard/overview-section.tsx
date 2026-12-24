@@ -1,11 +1,13 @@
 "use client";
 
-import type { DeviceRecord, PlatformOverviewResponse } from "@myshell/contracts";
+import * as React from "react";
+import type { DeviceRecord, PlatformOverviewResponse, TrustLevel } from "@myshell/contracts";
 import {
   Activity,
-  Boxes,
-  Cpu,
-  Globe,
+  Blocks,
+  CalendarClock,
+  FileCheck2,
+  KeyRound,
   Laptop,
   Lock,
   Network,
@@ -13,20 +15,22 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { useLocale } from "@/components/providers";
+import { authFetch, useLocale } from "@/components/providers";
 import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
+import { TrustSlider } from "./trust-slider";
 
 import type { NavTab } from "./myshell-dashboard";
-import { Blocks, FileCheck2 } from "lucide-react";
 
 interface OverviewSectionProps {
   overview: PlatformOverviewResponse;
   onSelectDevice: (device: DeviceRecord) => void;
   onNavigate: (tab: Exclude<NavTab, "deviceDetail">) => void;
   onOpenPairing: () => void;
+  onUpdated: () => Promise<void>;
 }
 
 export function OverviewSection({
@@ -34,8 +38,34 @@ export function OverviewSection({
   onSelectDevice,
   onNavigate,
   onOpenPairing,
+  onUpdated,
 }: OverviewSectionProps) {
   const { t, locale } = useLocale();
+  const ar = locale === "ar";
+  const [savingTrust, setSavingTrust] = React.useState(false);
+
+  const handleWorkspaceTrust = async (next: TrustLevel | null) => {
+    if (!next) return;
+    setSavingTrust(true);
+    try {
+      const res = await authFetch("/v1/policies/workspace/trust", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trustLevel: next }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(
+        ar
+          ? `تم تحديث مستوى الثقة الافتراضي لمساحة العمل إلى L${next}.`
+          : `Workspace default trust updated to L${next}.`,
+      );
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setSavingTrust(false);
+    }
+  };
 
   const kpis = [
     {
@@ -67,6 +97,7 @@ export function OverviewSection({
   const platformShortcuts = [
     { id: "mcpConnections" as const, label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
     { id: "vault" as const, label: t.nav.vault, icon: Lock },
+    { id: "schedules" as const, label: ar ? "الجداول" : "Schedules", icon: CalendarClock },
     { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
     { id: "audit" as const, label: t.nav.audit, icon: FileCheck2 },
   ];
@@ -101,6 +132,48 @@ export function OverviewSection({
             className="min-h-[38px] whitespace-nowrap shrink-0 bg-background"
           >
             {t.approvals.reviewNow}
+          </Button>
+        </div>
+      )}
+
+      {(overview.pendingSecretRequests ?? 0) > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-primary/8 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-foreground">
+            <KeyRound className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="tabular-nums">
+              {overview.pendingSecretRequests}{" "}
+              {ar ? "طلب إدخال سر بانتظارك خارج المحادثة" : "secret request(s) waiting for secure entry"}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onNavigate("vault")}
+            className="min-h-[38px] whitespace-nowrap shrink-0 bg-background"
+          >
+            {ar ? "فتح الخزنة" : "Open Vault"}
+          </Button>
+        </div>
+      )}
+
+      {(overview.schedulesAwaitingConfirmation ?? 0) > 0 && (
+        <div className="flex flex-col gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium text-foreground">
+            <CalendarClock className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <span className="tabular-nums">
+              {overview.schedulesAwaitingConfirmation}{" "}
+              {ar ? "جدول متوقف بانتظار تأكيدك" : "schedule(s) paused awaiting confirmation"}
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onNavigate("schedules")}
+            className="min-h-[38px] whitespace-nowrap shrink-0 bg-background"
+          >
+            {ar ? "مراجعة الجداول" : "Review schedules"}
           </Button>
         </div>
       )}
@@ -145,6 +218,24 @@ export function OverviewSection({
           );
         })}
       </div>
+
+      {/* Workspace Default AI Trust Slider */}
+      <Card className="py-4 shadow-none">
+        <CardContent className="px-5">
+          <TrustSlider
+            compact
+            value={overview.workspaceTrustLevel ?? 2}
+            saving={savingTrust}
+            title={ar ? "مستوى الثقة الافتراضي لمساحة العمل" : "Workspace Default AI Trust Level"}
+            description={
+              ar
+                ? "يُطبّق تلقائياً على الأجهزة التي لم تضبط لها مستوى ثقة مخصصاً."
+                : "Applies to every device that does not define a per-device override."
+            }
+            onChange={(next) => void handleWorkspaceTrust(next)}
+          />
+        </CardContent>
+      </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Managed Fleet summary */}

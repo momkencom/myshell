@@ -1,0 +1,696 @@
+import crypto from "node:crypto";
+import net from "node:net";
+import { and, eq, lte } from "drizzle-orm";
+import type { DeviceRecord } from "@myshell/contracts";
+import { activeTunnels, db } from "@myshell/database";
+import type { RelayCoordinator, TunnelStreamFrame } from "@myshell/relay";
+import {
+  validateLoopbackTunnelHost,
+  validateTunnelPort,
+  validateTunnelTtlMinutes,
+} from "@myshell/security";
+
+const MAX_BROKERS_PER_DEVICE = 16;
+const MAX_STREAMS_PER_BROKER = 32;
+const MAX_PENDING_BYTES_PER_STREAM = 512 * 1024;
+
+interface ActiveStreamState {
+  streamId: string;
+  clientSocket: net.Socket;
+  ready: boolean;
+  pendingChunks: Buffer[];
+  pendingBytes: number;
+  closed: boolean;
+}
+
+interface LiveTunnelBroker {
+  tunnelId: string;
+  userUid: string;
+  deviceId: string;
+  localPort: number;
+  remoteHost: "127.0.0.1";
+  remotePort: number;
+  expiresAtMs: number;
+  server: net.Server;
+  streams: Map<string, ActiveStreamState>;
+  bytesForwarded: number;
+  lastActivityAt: string;
+  expiryTimer: NodeJS.Timeout;
+  flushTimer: NodeJS.Timeout;
+  unregisterStream: () => void;
+  unregisterDisconnect: () => void;
+  closing: boolean;
+}
+
+const liveBrokers = new Map<string, LiveTunnelBroker>();
+
+function countBrokersForDevice(deviceId: string): number {
+  let count = 0;
+  for (const broker of liveBrokers.values()) {
+    if (broker.deviceId === deviceId && !broker.closing) count += 1;
+  }
+  return count;
+}
+
+async function persistTunnelMetrics(broker: LiveTunnelBroker): Promise<void> {
+  try {
+    await db
+      .update(activeTunnels)
+      .set({
+        bytesForwarded: broker.bytesForwarded,
+        activeConnections: broker.streams.size,
+        lastActivityAt: broker.lastActivityAt,
+      })
+      .where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+  } catch {
+    // Non-fatal telemetry update
+  }
+}
+
+function closeStreamState(
+  broker: LiveTunnelBroker,
+  relay: RelayCoordinator,
+  stream: ActiveStreamState,
+  reason: string,
+  notifyAgent: boolean,
+): void {
+  if (stream.closed) return;
+  stream.closed = true;
+  stream.pendingChunks = [];
+  stream.pendingBytes = 0;
+  broker.streams.delete(stream.streamId);
+  try {
+    stream.clientSocket.destroy();
+  } catch {
+    // Socket already closed
+  }
+  if (notifyAgent) {
+    relay.sendTunnelStreamFrame(broker.deviceId, {
+      type: "tunnel_stream_close",
+      tunnelId: broker.tunnelId,
+      streamId: stream.streamId,
+      reason,
+    });
+  }
+}
+
+async function teardownBroker(
+  broker: LiveTunnelBroker,
+  relay: RelayCoordinator | undefined,
+  nextStatus: "closed" | "expired" | "error",
+  errorMessage?: string,
+): Promise<void> {
+  if (broker.closing) return;
+  broker.closing = true;
+  clearTimeout(broker.expiryTimer);
+  clearInterval(broker.flushTimer);
+  broker.unregisterStream();
+  broker.unregisterDisconnect();
+  liveBrokers.delete(broker.tunnelId);
+
+  for (const stream of [...broker.streams.values()]) {
+    stream.closed = true;
+    stream.pendingChunks = [];
+    stream.pendingBytes = 0;
+    try {
+      stream.clientSocket.destroy();
+    } catch {
+      // Ignore cleanup error
+    }
+    if (relay) {
+      relay.sendTunnelStreamFrame(broker.deviceId, {
+        type: "tunnel_stream_close",
+        tunnelId: broker.tunnelId,
+        streamId: stream.streamId,
+        reason: nextStatus,
+      });
+    }
+  }
+  broker.streams.clear();
+
+  await new Promise<void>((resolve) => {
+    try {
+      broker.server.close(() => resolve());
+    } catch {
+      resolve();
+    }
+  });
+
+  if (relay && relay.hasLiveAgent(broker.deviceId)) {
+    const env = relay.createEnvelope(broker.deviceId, {
+      toolName: "tunnel.close",
+      toolGroup: "tunnels",
+      risk: "read" as const,
+      content: JSON.stringify({ tunnelId: broker.tunnelId }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: {
+        mode: "read-only" as const,
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      },
+    });
+    await relay.dispatchToLiveAgent(env, 5_000).catch(() => undefined);
+  }
+
+  try {
+    const nowIso = new Date().toISOString();
+    await db
+      .update(activeTunnels)
+      .set({
+        status: nextStatus,
+        closedAt: nowIso,
+        bytesForwarded: broker.bytesForwarded,
+        activeConnections: 0,
+        lastActivityAt: broker.lastActivityAt,
+        ...(errorMessage ? { errorMessage: errorMessage.slice(0, 240) } : {}),
+      })
+      .where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+  } catch {
+    // Ignore DB update error during teardown
+  }
+}
+
+export async function openLocalTunnelBroker(params: {
+  uid: string;
+  actor: string;
+  device: DeviceRecord;
+  relay: RelayCoordinator;
+  localPort: unknown;
+  remotePort: unknown;
+  remoteHost?: unknown;
+  ttlMinutes?: unknown;
+  protocol?: string | undefined;
+}): Promise<
+  | {
+      ok: true;
+      tunnel: typeof activeTunnels.$inferSelect;
+      targetReachable: boolean;
+      probeLatencyMs: number | null;
+      probeError?: string;
+    }
+  | { ok: false; error: string }
+> {
+  const hostCheck = validateLoopbackTunnelHost(params.remoteHost ?? "127.0.0.1");
+  if (!hostCheck.ok) return { ok: false, error: hostCheck.reason };
+
+  const localCheck = validateTunnelPort(params.localPort ?? 0, { allowEphemeralZero: true });
+  if (!localCheck.ok) return { ok: false, error: localCheck.reason };
+
+  const remoteCheck = validateTunnelPort(params.remotePort, { allowEphemeralZero: false });
+  if (!remoteCheck.ok) return { ok: false, error: remoteCheck.reason };
+
+  const ttlCheck = validateTunnelTtlMinutes(params.ttlMinutes, 15);
+  if (!ttlCheck.ok) return { ok: false, error: ttlCheck.reason };
+
+  if (params.device.status === "revoked") {
+    return { ok: false, error: "device-revoked" };
+  }
+  if (!params.relay.hasLiveAgent(params.device.id)) {
+    return { ok: false, error: "device-agent-offline" };
+  }
+  if (countBrokersForDevice(params.device.id) >= MAX_BROKERS_PER_DEVICE) {
+    return { ok: false, error: "max-active-tunnels-reached" };
+  }
+
+  const tunnelId = `tun-${crypto.randomBytes(6).toString("hex")}`;
+  const expiresAtMs = Date.now() + ttlCheck.ttlMinutes * 60_000;
+  const createdAt = new Date().toISOString();
+  const expiresAt = new Date(expiresAtMs).toISOString();
+
+  // Register tunnel cleanly on the remote device agent first.
+  const openEnvelope = params.relay.createEnvelope(params.device.id, {
+    toolName: "tunnel.open",
+    toolGroup: "tunnels",
+    risk: "read" as const,
+    content: JSON.stringify({
+      tunnelId,
+      targetHost: hostCheck.host,
+      targetPort: remoteCheck.port,
+      ttlMinutes: ttlCheck.ttlMinutes,
+    }),
+    approvalGranted: true,
+    source: "internal" as const,
+    policy: params.device.policy,
+  });
+  const openRes = await params.relay.dispatchToLiveAgent(openEnvelope, 10_000);
+  if (!openRes.result?.allowed) {
+    return {
+      ok: false,
+      error: openRes.result?.reason ?? openRes.error ?? "agent-tunnel-open-failed",
+    };
+  }
+
+  // Non-fatal probe of remote loopback target port for operator feedback.
+  let targetReachable = false;
+  let probeLatencyMs: number | null = null;
+  let probeError: string | undefined;
+  try {
+    const probeEnvelope = params.relay.createEnvelope(params.device.id, {
+      toolName: "tunnel.probe",
+      toolGroup: "tunnels",
+      risk: "read" as const,
+      content: JSON.stringify({
+        targetHost: hostCheck.host,
+        targetPort: remoteCheck.port,
+      }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: params.device.policy,
+    });
+    const probeRes = await params.relay.dispatchToLiveAgent(probeEnvelope, 5_000);
+    if (probeRes.result?.allowed && probeRes.result.output) {
+      const parsed = JSON.parse(probeRes.result.output) as {
+        reachable?: boolean;
+        latencyMs?: number;
+        error?: string;
+      };
+      targetReachable = Boolean(parsed.reachable);
+      probeLatencyMs = typeof parsed.latencyMs === "number" ? parsed.latencyMs : null;
+      if (!targetReachable && parsed.error) probeError = parsed.error;
+    }
+  } catch {
+    probeError = "probe-unavailable";
+  }
+
+  // Bind local loopback TCP listener (127.0.0.1:<localPort|0>).
+  const server = net.createServer();
+  let assignedLocalPort: number;
+  try {
+    assignedLocalPort = await new Promise<number>((resolve, reject) => {
+      server.once("error", (err) => reject(err));
+      server.listen(localCheck.port, "127.0.0.1", () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") {
+          reject(new Error("failed-to-resolve-loopback-port"));
+          return;
+        }
+        resolve(addr.port);
+      });
+    });
+  } catch (err) {
+    // Cleanup remote agent registration if local port bind fails.
+    const cleanupEnv = params.relay.createEnvelope(params.device.id, {
+      toolName: "tunnel.close",
+      toolGroup: "tunnels",
+      risk: "read" as const,
+      content: JSON.stringify({ tunnelId }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: params.device.policy,
+    });
+    await params.relay.dispatchToLiveAgent(cleanupEnv, 4_000).catch(() => undefined);
+
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return {
+      ok: false,
+      error: code === "EADDRINUSE" ? "local-port-in-use" : (err instanceof Error ? err.message : "local-bind-failed"),
+    };
+  }
+
+  const broker: LiveTunnelBroker = {
+    tunnelId,
+    userUid: params.uid,
+    deviceId: params.device.id,
+    localPort: assignedLocalPort,
+    remoteHost: hostCheck.host,
+    remotePort: remoteCheck.port,
+    expiresAtMs,
+    server,
+    streams: new Map(),
+    bytesForwarded: 0,
+    lastActivityAt: createdAt,
+    expiryTimer: setTimeout(() => {
+      void teardownBroker(broker, params.relay, "expired");
+    }, ttlCheck.ttlMinutes * 60_000),
+    flushTimer: setInterval(() => {
+      if (!broker.closing) {
+        void persistTunnelMetrics(broker);
+      }
+    }, 5_000),
+    unregisterStream: () => undefined,
+    unregisterDisconnect: () => undefined,
+    closing: false,
+  };
+  broker.expiryTimer.unref();
+  broker.flushTimer.unref();
+
+  broker.unregisterStream = params.relay.registerTunnelStreamListener(
+    tunnelId,
+    (senderDeviceId, frame: TunnelStreamFrame) => {
+      if (senderDeviceId !== broker.deviceId || broker.closing) return;
+      const stream = broker.streams.get(frame.streamId);
+      if (!stream || stream.closed) return;
+
+      if (frame.type === "tunnel_stream_ready") {
+        stream.ready = true;
+        if (stream.pendingChunks.length > 0) {
+          for (const chunk of stream.pendingChunks) {
+            params.relay.sendTunnelStreamFrame(broker.deviceId, {
+              type: "tunnel_stream_data",
+              tunnelId,
+              streamId: stream.streamId,
+              chunkBase64: chunk.toString("base64"),
+            });
+          }
+          stream.pendingChunks = [];
+          stream.pendingBytes = 0;
+        }
+        return;
+      }
+
+      if (frame.type === "tunnel_stream_data" && typeof frame.chunkBase64 === "string") {
+        try {
+          const bytes = Buffer.from(frame.chunkBase64, "base64");
+          if (bytes.byteLength > 0 && !stream.clientSocket.destroyed) {
+            broker.bytesForwarded += bytes.byteLength;
+            broker.lastActivityAt = new Date().toISOString();
+            stream.clientSocket.write(bytes);
+          }
+        } catch {
+          closeStreamState(broker, params.relay, stream, "invalid-stream-data", true);
+        }
+        return;
+      }
+
+      if (frame.type === "tunnel_stream_close" || frame.type === "tunnel_stream_error") {
+        closeStreamState(
+          broker,
+          params.relay,
+          stream,
+          frame.error ?? frame.reason ?? "remote-closed",
+          false,
+        );
+      }
+    },
+  );
+
+  broker.unregisterDisconnect = params.relay.onDeviceDisconnect((disconnectedId) => {
+    if (disconnectedId === broker.deviceId) {
+      void teardownBroker(broker, undefined, "error", "device-agent-disconnected");
+    }
+  });
+
+  server.on("connection", (clientSocket) => {
+    if (broker.closing || Date.now() >= broker.expiresAtMs) {
+      clientSocket.destroy();
+      if (!broker.closing) {
+        void teardownBroker(broker, params.relay, "expired");
+      }
+      return;
+    }
+
+    if (broker.streams.size >= MAX_STREAMS_PER_BROKER) {
+      clientSocket.destroy();
+      return;
+    }
+
+    const streamId = `str_${crypto.randomBytes(8).toString("hex")}`;
+    const stream: ActiveStreamState = {
+      streamId,
+      clientSocket,
+      ready: false,
+      pendingChunks: [],
+      pendingBytes: 0,
+      closed: false,
+    };
+    broker.streams.set(streamId, stream);
+    broker.lastActivityAt = new Date().toISOString();
+
+    const sentOpen = params.relay.sendTunnelStreamFrame(broker.deviceId, {
+      type: "tunnel_stream_open",
+      tunnelId,
+      streamId,
+    });
+    if (!sentOpen) {
+      closeStreamState(broker, params.relay, stream, "agent-offline", false);
+      return;
+    }
+
+    clientSocket.on("data", (chunk: Buffer) => {
+      if (stream.closed || broker.closing) return;
+      broker.bytesForwarded += chunk.byteLength;
+      broker.lastActivityAt = new Date().toISOString();
+      if (!stream.ready) {
+        if (stream.pendingBytes + chunk.byteLength > MAX_PENDING_BYTES_PER_STREAM) {
+          closeStreamState(broker, params.relay, stream, "stream-backpressure-limit", true);
+          return;
+        }
+        stream.pendingChunks.push(chunk);
+        stream.pendingBytes += chunk.byteLength;
+        return;
+      }
+      params.relay.sendTunnelStreamFrame(broker.deviceId, {
+        type: "tunnel_stream_data",
+        tunnelId,
+        streamId,
+        chunkBase64: chunk.toString("base64"),
+      });
+    });
+
+    clientSocket.once("end", () => {
+      closeStreamState(broker, params.relay, stream, "local-eof", true);
+    });
+
+    clientSocket.once("close", () => {
+      closeStreamState(broker, params.relay, stream, "local-close", true);
+    });
+
+    clientSocket.once("error", () => {
+      closeStreamState(broker, params.relay, stream, "local-error", true);
+    });
+  });
+
+  liveBrokers.set(tunnelId, broker);
+
+  const record: typeof activeTunnels.$inferSelect = {
+    id: tunnelId,
+    userUid: params.uid,
+    deviceId: params.device.id,
+    deviceName: params.device.name,
+    localPort: assignedLocalPort,
+    remoteHost: hostCheck.host,
+    remotePort: remoteCheck.port,
+    protocol: params.protocol === "remote" ? "remote" : "local",
+    status: "active",
+    ttlMinutes: ttlCheck.ttlMinutes,
+    expiresAt,
+    bytesForwarded: 0,
+    activeConnections: 0,
+    lastActivityAt: createdAt,
+    errorMessage: null,
+    createdByActor: params.actor,
+    createdAt,
+    closedAt: null,
+  };
+  await db.insert(activeTunnels).values(record);
+
+  return {
+    ok: true,
+    tunnel: record,
+    targetReachable,
+    probeLatencyMs,
+    ...(probeError ? { probeError } : {}),
+  };
+}
+
+export async function closeTunnelBroker(
+  uid: string,
+  tunnelId: string,
+  relay: RelayCoordinator,
+  nextStatus: "closed" | "expired" | "error" = "closed",
+): Promise<typeof activeTunnels.$inferSelect | undefined> {
+  const rows = await db
+    .select()
+    .from(activeTunnels)
+    .where(and(eq(activeTunnels.userUid, uid), eq(activeTunnels.id, tunnelId)))
+    .limit(1);
+  const existing = rows[0];
+  if (!existing) return undefined;
+
+  const live = liveBrokers.get(tunnelId);
+  if (live && live.userUid === uid) {
+    await teardownBroker(live, relay, nextStatus);
+  } else if (existing.status === "active") {
+    await db
+      .update(activeTunnels)
+      .set({
+        status: nextStatus,
+        closedAt: new Date().toISOString(),
+        activeConnections: 0,
+      })
+      .where(and(eq(activeTunnels.userUid, uid), eq(activeTunnels.id, tunnelId)));
+  }
+
+  const refreshed = await db
+    .select()
+    .from(activeTunnels)
+    .where(and(eq(activeTunnels.userUid, uid), eq(activeTunnels.id, tunnelId)))
+    .limit(1);
+  return refreshed[0] ?? existing;
+}
+
+export async function probeTunnelTarget(params: {
+  uid: string;
+  tunnelId: string;
+  relay: RelayCoordinator;
+  device?: DeviceRecord | undefined;
+}): Promise<
+  | {
+      ok: true;
+      tunnelId: string;
+      reachable: boolean;
+      latencyMs: number | null;
+      host: "127.0.0.1";
+      port: number;
+      listeningLocally: boolean;
+      error?: string;
+    }
+  | { ok: false; error: string }
+> {
+  const rows = await db
+    .select()
+    .from(activeTunnels)
+    .where(and(eq(activeTunnels.userUid, params.uid), eq(activeTunnels.id, params.tunnelId)))
+    .limit(1);
+  const tunnel = rows[0];
+  if (!tunnel) return { ok: false, error: "tunnel-not-found" };
+
+  if (!params.relay.hasLiveAgent(tunnel.deviceId)) {
+    return {
+      ok: true,
+      tunnelId: tunnel.id,
+      reachable: false,
+      latencyMs: null,
+      host: "127.0.0.1",
+      port: tunnel.remotePort,
+      listeningLocally: liveBrokers.has(tunnel.id),
+      error: "device-agent-offline",
+    };
+  }
+
+  const env = params.relay.createEnvelope(tunnel.deviceId, {
+    toolName: "tunnel.probe",
+    toolGroup: "tunnels",
+    risk: "read" as const,
+    content: JSON.stringify({
+      targetHost: "127.0.0.1",
+      targetPort: tunnel.remotePort,
+    }),
+    approvalGranted: true,
+    source: "internal" as const,
+    policy: params.device?.policy ?? {
+      mode: "read-only" as const,
+      shellEnabled: false,
+      allowedPaths: [],
+      blockedCommands: [],
+      requireApprovalFor: [],
+    },
+  });
+  const res = await params.relay.dispatchToLiveAgent(env, 5_000);
+  if (!res.result?.allowed || !res.result.output) {
+    return {
+      ok: true,
+      tunnelId: tunnel.id,
+      reachable: false,
+      latencyMs: null,
+      host: "127.0.0.1",
+      port: tunnel.remotePort,
+      listeningLocally: liveBrokers.has(tunnel.id),
+      error: res.result?.reason ?? res.error ?? "probe-failed",
+    };
+  }
+  const parsed = JSON.parse(res.result.output) as {
+    reachable?: boolean;
+    latencyMs?: number;
+    error?: string;
+  };
+  return {
+    ok: true,
+    tunnelId: tunnel.id,
+    reachable: Boolean(parsed.reachable),
+    latencyMs: typeof parsed.latencyMs === "number" ? parsed.latencyMs : null,
+    host: "127.0.0.1",
+    port: tunnel.remotePort,
+    listeningLocally: liveBrokers.has(tunnel.id),
+    ...(parsed.error ? { error: parsed.error } : {}),
+  };
+}
+
+export async function getTunnelStatusDetails(
+  uid: string,
+  tunnelId: string,
+): Promise<
+  | {
+      tunnel: typeof activeTunnels.$inferSelect;
+      runtime: {
+        listening: boolean;
+        assignedLocalPort: number;
+        activeConnections: number;
+        bytesForwarded: number;
+        remainingSeconds: number;
+      };
+    }
+  | undefined
+> {
+  const rows = await db
+    .select()
+    .from(activeTunnels)
+    .where(and(eq(activeTunnels.userUid, uid), eq(activeTunnels.id, tunnelId)))
+    .limit(1);
+  const tunnel = rows[0];
+  if (!tunnel) return undefined;
+
+  const live = liveBrokers.get(tunnel.id);
+  const remainingSeconds =
+    tunnel.status === "active" && tunnel.expiresAt
+      ? Math.max(0, Math.floor((Date.parse(tunnel.expiresAt) - Date.now()) / 1000))
+      : 0;
+
+  return {
+    tunnel: live
+      ? {
+          ...tunnel,
+          localPort: live.localPort,
+          bytesForwarded: live.bytesForwarded,
+          activeConnections: live.streams.size,
+          lastActivityAt: live.lastActivityAt,
+        }
+      : tunnel,
+    runtime: {
+      listening: Boolean(live && !live.closing),
+      assignedLocalPort: live?.localPort ?? tunnel.localPort,
+      activeConnections: live?.streams.size ?? tunnel.activeConnections,
+      bytesForwarded: live?.bytesForwarded ?? tunnel.bytesForwarded,
+      remainingSeconds,
+    },
+  };
+}
+
+export async function expireStaleTunnels(relay: RelayCoordinator): Promise<number> {
+  const nowIso = new Date().toISOString();
+  const stale = await db
+    .select({
+      id: activeTunnels.id,
+      userUid: activeTunnels.userUid,
+    })
+    .from(activeTunnels)
+    .where(and(eq(activeTunnels.status, "active"), lte(activeTunnels.expiresAt, nowIso)));
+
+  for (const row of stale) {
+    await closeTunnelBroker(row.userUid, row.id, relay, "expired");
+  }
+  return stale.length;
+}
+
+export async function closeAllTunnelBrokers(): Promise<void> {
+  for (const broker of [...liveBrokers.values()]) {
+    await teardownBroker(broker, undefined, "closed", "server-shutdown");
+  }
+}
+
+export function getLiveTunnelBrokerCount(): number {
+  return liveBrokers.size;
+}

@@ -1,0 +1,1712 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { and, desc, eq, gte } from "drizzle-orm";
+import type { OperationRisk, TrustLevel } from "@myshell/contracts";
+import {
+  activeTunnels,
+  approvalGrants,
+  auditEvents,
+  backupArchives,
+  backupJobs,
+  db,
+  desktopSessions,
+  deviceMetricsHistory,
+  interactiveSessions,
+  internalWebLinks,
+  monitoringAlerts,
+  serverCosts,
+  uptimeChecks,
+} from "@myshell/database";
+import {
+  computeNextBackupRunAt,
+  evaluateSuiteToolTrust,
+  generateStrongPassword,
+  redactSensitiveOutput,
+  TERMALIN_MCP_PARITY_CATALOG,
+  validateBackupEngine,
+  validateDesktopAction,
+  validateTunnelPort,
+  validateTunnelTtlMinutes,
+  validateWebLinkUrl,
+  type TermalinParityToolSpec,
+} from "@myshell/security";
+import type { MyShellStore } from "../store/myshell.store.js";
+import {
+  executeBackupArchiveNow,
+  runBackupJobNow,
+  verifyBackupArchiveById,
+} from "./backup-runner.js";
+import {
+  inspectDatabaseTableSchema,
+  inspectDatabaseTables,
+  listReadOnlyDatabaseConnections,
+  MAX_DB_QUERY_ROWS,
+  runReadOnlyDatabaseQuery,
+} from "./read-only-db.js";
+import {
+  closeTunnelBroker,
+  getTunnelStatusDetails,
+  openLocalTunnelBroker,
+  probeTunnelTarget,
+} from "./tunnel-broker.js";
+
+const SPEC_MAP = new Map<string, TermalinParityToolSpec>(
+  TERMALIN_MCP_PARITY_CATALOG.map((spec) => [spec.myshellName, spec]),
+);
+
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_MULTI_DEVICES = 10;
+
+export type McpSuiteStore = Pick<MyShellStore, "listDevices" | "getDevice"> &
+  Partial<
+    Pick<
+      MyShellStore,
+      | "listJobs"
+      | "createJob"
+      | "cancelJob"
+      | "listSchedules"
+      | "createManualApprovalRequest"
+      | "getWorkspaceTrustLevel"
+      | "listApprovalGrants"
+      | "dispatchMcpToolCall"
+      | "getDecryptedVaultSecret"
+      | "getDecryptedVaultSecretByPath"
+      | "relay"
+    >
+  >;
+
+export interface McpToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+}
+
+function textResult(payload: unknown, isError = false): McpToolResult {
+  return {
+    content: [{ type: "text", text: typeof payload === "string" ? payload : JSON.stringify(payload) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function formatInlineValue(value: string): string {
+  return value.replace(/[\r\n`]+/g, " ").trim();
+}
+
+function safeMarkdownUrl(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
+function approvalLinkResult(params: {
+  baseUrl: string;
+  approvalId: string;
+  status: string;
+  deviceId: string;
+  deviceName?: string;
+  toolName: string;
+  risk: OperationRisk;
+  detailLine?: string;
+}): McpToolResult {
+  const approvalUrl = `${params.baseUrl}/audit?approval=${encodeURIComponent(params.approvalId)}`;
+  const mdUrl = safeMarkdownUrl(approvalUrl);
+  const deviceLabel = params.deviceName?.trim()
+    ? `${formatInlineValue(params.deviceName)} (\`${formatInlineValue(params.deviceId)}\`)`
+    : `\`${formatInlineValue(params.deviceId)}\``;
+  const message =
+    "Open the approval link in your browser to allow once, for 1 hour, or always for this device, or reject.";
+  const lines = [
+    `Approval required for \`${formatInlineValue(params.toolName)}\` on ${deviceLabel} (risk: \`${formatInlineValue(params.risk)}\`).`,
+    ...(params.detailLine ? [params.detailLine] : []),
+    "",
+    `[Review & approve in MyShell](${mdUrl})`,
+    approvalUrl,
+    "",
+    `Approval ID: \`${formatInlineValue(params.approvalId)}\` · Status: \`${formatInlineValue(params.status)}\``,
+    message,
+  ];
+  return {
+    content: [{ type: "text", text: lines.join("\n") }],
+    structuredContent: {
+      approvalId: params.approvalId,
+      status: params.status,
+      deviceId: params.deviceId,
+      toolName: params.toolName,
+      risk: params.risk,
+      approvalUrl,
+      requiresApproval: true,
+      message,
+    },
+  };
+}
+
+async function appendRedactedHistory(params: {
+  uid: string;
+  deviceId: string;
+  deviceName: string;
+  toolName: string;
+  toolGroup: string;
+  risk: OperationRisk;
+  actor: string;
+  decision: "allowed" | "denied" | "approval_required";
+  reason: string;
+  command?: string;
+  path?: string;
+}): Promise<void> {
+  try {
+    const safeCommand = params.command
+      ? redactSensitiveOutput(params.command).text.slice(0, 240)
+      : null;
+    const safePath = params.path ? params.path.slice(0, 240) : null;
+    await db.insert(auditEvents).values({
+      id: `aud-mcp-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: params.uid,
+      timestamp: new Date().toISOString(),
+      deviceId: params.deviceId,
+      deviceName: params.deviceName,
+      toolGroup: params.toolGroup,
+      action: params.toolName,
+      risk: params.risk,
+      command: safeCommand,
+      path: safePath,
+      decision: params.decision,
+      reason: params.reason,
+      actor: params.actor,
+      lifecycleState: params.decision === "allowed" ? "completed" : "pending_approval",
+    });
+  } catch {
+    // Do not fail tool responses in minimal/mocked test stores without SQLite user rows.
+  }
+}
+
+async function getEffectiveTrustLevel(
+  store: McpSuiteStore,
+  uid: string,
+  device?: Awaited<ReturnType<MyShellStore["getDevice"]>>,
+): Promise<TrustLevel> {
+  const deviceTrust = device?.trustLevel;
+  if (typeof deviceTrust === "number" && deviceTrust >= 1 && deviceTrust <= 5) {
+    return deviceTrust as TrustLevel;
+  }
+  if (store.getWorkspaceTrustLevel) {
+    try {
+      return await store.getWorkspaceTrustLevel(uid);
+    } catch {
+      return 3;
+    }
+  }
+  return 3;
+}
+
+async function hasActiveGrant(
+  uid: string,
+  deviceId: string,
+  toolName: string,
+  risk: OperationRisk,
+): Promise<boolean> {
+  try {
+    const nowIso = new Date().toISOString();
+    const rows = await db
+      .select()
+      .from(approvalGrants)
+      .where(
+        and(
+          eq(approvalGrants.userUid, uid),
+          eq(approvalGrants.deviceId, deviceId),
+          eq(approvalGrants.status, "active"),
+        ),
+      );
+    return rows.some((g) => {
+      if (g.expiresAt && g.expiresAt < nowIso) return false;
+      if (g.toolName === "*" || g.toolName === toolName) return true;
+      return g.risk === risk && g.duration === "always";
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function checkTrustOrRequestApproval(params: {
+  store: McpSuiteStore;
+  uid: string;
+  baseUrl: string;
+  tokenName: string;
+  deviceId: string;
+  deviceName: string;
+  device?: Awaited<ReturnType<MyShellStore["getDevice"]>>;
+  toolName: string;
+  toolGroup: string;
+  risk: OperationRisk;
+  command?: string;
+  targetPath?: string;
+  reason: string;
+}): Promise<McpToolResult | null> {
+  const trustLevel = await getEffectiveTrustLevel(params.store, params.uid, params.device);
+  const granted = await hasActiveGrant(params.uid, params.deviceId, params.toolName, params.risk);
+  const evaluation = evaluateSuiteToolTrust(trustLevel, params.risk, granted);
+  if (evaluation.allowed) return null;
+
+  await appendRedactedHistory({
+    uid: params.uid,
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    toolName: params.toolName,
+    toolGroup: params.toolGroup,
+    risk: params.risk,
+    actor: params.tokenName,
+    decision: "approval_required",
+    reason: evaluation.reason,
+    ...(params.command ? { command: params.command } : {}),
+    ...(params.targetPath ? { path: params.targetPath } : {}),
+  });
+
+  if (!params.store.createManualApprovalRequest) {
+    return textResult(
+      {
+        requiresApproval: true,
+        reason: evaluation.reason,
+        trustLevel,
+        message: "Owner approval is required before executing this operation.",
+      },
+      true,
+    );
+  }
+
+  const approval = await params.store.createManualApprovalRequest(params.uid, {
+    deviceId: params.deviceId,
+    toolName: params.toolName,
+    risk: params.risk,
+    ...(params.command ? { command: params.command } : {}),
+    ...(params.targetPath ? { path: params.targetPath } : {}),
+    reason: `${params.reason} (trust level ${trustLevel})`,
+    requestedBy: params.tokenName || "mcp-client",
+  });
+  if (!approval) return textResult("Device not found.", true);
+
+  const detailLine = params.command
+    ? `Command: \`${formatInlineValue(params.command.slice(0, 220))}\``
+    : params.targetPath
+      ? `Path: \`${formatInlineValue(params.targetPath.slice(0, 220))}\``
+      : undefined;
+
+  return approvalLinkResult({
+    baseUrl: params.baseUrl,
+    approvalId: approval.id,
+    status: approval.status,
+    deviceId: approval.deviceId,
+    deviceName: params.deviceName,
+    toolName: approval.toolName,
+    risk: approval.risk,
+    ...(detailLine ? { detailLine } : {}),
+  });
+}
+
+function getAllowedRoots(device: NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>): string[] {
+  const raw = device.policy?.allowedPaths ?? [];
+  const roots: string[] = [];
+  for (const entry of raw) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    try {
+      roots.push(fs.realpathSync(resolved));
+    } catch {
+      roots.push(resolved);
+    }
+  }
+  return roots;
+}
+
+function isInsideRoot(candidate: string, root: string): boolean {
+  const rel = path.relative(root, candidate);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveConfinedPath(
+  rawPath: string,
+  allowedRoots: string[],
+  allowMissingLeaf: boolean,
+): { ok: true; fullPath: string; root: string } | { ok: false; reason: string } {
+  if (!rawPath || rawPath.includes("\0") || rawPath.length > 512) {
+    return { ok: false, reason: "invalid-path" };
+  }
+  if (allowedRoots.length === 0) {
+    return { ok: false, reason: "no-allowed-paths-configured" };
+  }
+  const resolved = path.resolve(rawPath);
+
+  if (fs.existsSync(resolved)) {
+    const real = fs.realpathSync(resolved);
+    const matchingRoot = allowedRoots.find((root) => isInsideRoot(real, root));
+    if (!matchingRoot) return { ok: false, reason: "path-outside-allowed-roots" };
+    return { ok: true, fullPath: real, root: matchingRoot };
+  }
+
+  if (!allowMissingLeaf) {
+    return { ok: false, reason: "path-not-found" };
+  }
+
+  // Walk upward to the closest existing ancestor to prevent symlink escapes on write/mkdir.
+  let ancestor = path.dirname(resolved);
+  const tailSegments: string[] = [path.basename(resolved)];
+  while (!fs.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return { ok: false, reason: "path-outside-allowed-roots" };
+    tailSegments.unshift(path.basename(ancestor));
+    ancestor = parent;
+  }
+  const realAncestor = fs.realpathSync(ancestor);
+  const candidate = path.resolve(realAncestor, ...tailSegments);
+  const matchingRoot = allowedRoots.find((root) => isInsideRoot(candidate, root));
+  if (!matchingRoot) return { ok: false, reason: "path-outside-allowed-roots" };
+  return { ok: true, fullPath: candidate, root: matchingRoot };
+}
+
+function strArg(args: Record<string, unknown>, key: string, fallback = ""): string {
+  const value = args[key];
+  return typeof value === "string" ? value.trim() : fallback;
+}
+
+function numArg(args: Record<string, unknown>, key: string, fallback: number): number {
+  const value = args[key];
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function asStringArray(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim())
+    .slice(0, max);
+}
+
+function summarizeCosts(rows: Array<typeof serverCosts.$inferSelect>) {
+  const totalsByCurrency: Record<string, number> = {};
+  for (const row of rows) {
+    const monthly = row.billingCycle === "yearly" ? row.monthlyAmount / 12 : row.monthlyAmount;
+    totalsByCurrency[row.currency] = Number(((totalsByCurrency[row.currency] ?? 0) + monthly).toFixed(2));
+  }
+  return { totalsByCurrency, count: rows.length, items: rows };
+}
+
+export async function recordDeviceMetricsSample(
+  uid: string,
+  device: Awaited<ReturnType<MyShellStore["getDevice"]>>,
+): Promise<void> {
+  if (!device?.metrics) return;
+  try {
+    await db.insert(deviceMetricsHistory).values({
+      id: `mhist-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      deviceId: device.id,
+      cpuPercent: device.metrics.cpuPercent,
+      memoryPercent: device.metrics.memoryPercent,
+      diskPercent: device.metrics.diskPercent ?? null,
+      loadAvg1m: typeof device.metrics.loadAvg1m === "number" ? device.metrics.loadAvg1m : null,
+      uptimeSeconds: device.metrics.uptimeSeconds ?? null,
+      collectedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Best-effort telemetry snapshot.
+  }
+}
+
+const NATIVE_SUITE_SPECS: Record<
+  string,
+  { risk: OperationRisk; effect: "read" | "change" }
+> = {
+  "myshell.backup_verify": { risk: "read", effect: "read" },
+  "myshell.backup_job_run": { risk: "write", effect: "change" },
+  "myshell.tunnel_status": { risk: "read", effect: "read" },
+};
+
+export async function executeMcpSuiteTool(params: {
+  store: McpSuiteStore;
+  uid: string;
+  baseUrl: string;
+  tokenName: string;
+  name: string;
+  args: Record<string, unknown>;
+}): Promise<McpToolResult | null> {
+  const { store, uid, baseUrl, tokenName, name, args } = params;
+  const spec = SPEC_MAP.get(name) ?? NATIVE_SUITE_SPECS[name];
+  if (!spec) return null;
+
+  // ── Password Generator (NEVER persisted or logged) ───────────────────────
+  if (name === "myshell.generate_password") {
+    const length = numArg(args, "length", 24);
+    const includeSymbols = args.includeSymbols !== false;
+    const password = generateStrongPassword({ length, includeSymbols });
+    return textResult({
+      password,
+      length: password.length,
+      includeSymbols,
+      notice: "Generated using CSPRNG. Not stored or written to audit logs.",
+    });
+  }
+
+  // ── Running Commands ─────────────────────────────────────────────────────
+  if (name === "myshell.device_exec" || name === "myshell.terminal_run") {
+    const deviceId = strArg(args, "deviceId");
+    const command = strArg(args, "command");
+    if (!deviceId || !command) return textResult("deviceId and command are required.", true);
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "terminal",
+      risk: spec.risk,
+      command,
+      reason: `MCP ${name} requested command execution`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "terminal.exec",
+      toolGroup: "terminal",
+      risk: spec.risk,
+      actor: tokenName,
+      command,
+      approvalGranted: true,
+      source: "mcp",
+    });
+    return textResult({
+      deviceId: device.id,
+      allowed: res.allowed,
+      reason: res.reason,
+      lifecycleState: res.lifecycleState,
+      output: res.output ? redactSensitiveOutput(res.output).text : "",
+      redactedCount: res.redactedCount,
+      jobId: res.jobId ?? null,
+    }, !res.allowed);
+  }
+
+  if (name === "myshell.device_exec_many" || name === "myshell.terminal_run_many") {
+    const deviceIds = asStringArray(args.deviceIds, MAX_MULTI_DEVICES);
+    const command = strArg(args, "command");
+    if (deviceIds.length === 0 || !command) {
+      return textResult("deviceIds (1-10) and command are required.", true);
+    }
+    const results: Array<Record<string, unknown>> = [];
+    for (const deviceId of deviceIds) {
+      const device = await store.getDevice(uid, deviceId);
+      if (!device) {
+        results.push({ deviceId, error: "device-not-found" });
+        continue;
+      }
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "terminal",
+        risk: spec.risk,
+        command,
+        reason: `MCP ${name} broadcast command`,
+      });
+      if (gate) {
+        results.push({
+          deviceId: device.id,
+          requiresApproval: true,
+          approval: gate.structuredContent ?? null,
+          message: gate.content[0]?.text ?? "Approval required.",
+        });
+        continue;
+      }
+      if (!store.dispatchMcpToolCall) {
+        results.push({ deviceId: device.id, error: "dispatch-unavailable" });
+        continue;
+      }
+      const res = await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "terminal.exec",
+        toolGroup: "terminal",
+        risk: spec.risk,
+        actor: tokenName,
+        command,
+        approvalGranted: true,
+        source: "mcp",
+      });
+      results.push({
+        deviceId: device.id,
+        allowed: res.allowed,
+        reason: res.reason,
+        output: res.output ? redactSensitiveOutput(res.output).text : "",
+      });
+    }
+    return textResult({ results, count: results.length, maxDevices: MAX_MULTI_DEVICES });
+  }
+
+  // ── Background Jobs ──────────────────────────────────────────────────────
+  if (name === "myshell.job_start") {
+    const deviceId = strArg(args, "deviceId");
+    const command = strArg(args, "command");
+    const summary = strArg(args, "summary", `Background command: ${command.slice(0, 60)}`);
+    if (!deviceId || !command) return textResult("deviceId and command are required.", true);
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "jobs",
+      risk: spec.risk,
+      command,
+      reason: "MCP job_start requested background execution",
+    });
+    if (gate) return gate;
+
+    if (!store.createJob) return textResult("Jobs store unavailable.", true);
+    const created = await store.createJob(uid, {
+      deviceId: device.id,
+      toolName: "terminal.exec",
+      risk: "write",
+      command,
+      summary,
+      actor: tokenName,
+    });
+    return textResult(created);
+  }
+
+  if (name === "myshell.job_stop") {
+    const jobId = strArg(args, "jobId") || strArg(args, "id");
+    if (!jobId) return textResult("jobId is required.", true);
+    if (!store.cancelJob) return textResult("Jobs store unavailable.", true);
+    const cancelled = await store.cancelJob(uid, jobId);
+    if (!cancelled) return textResult("Job not found.", true);
+    return textResult({ job: cancelled });
+  }
+
+  // ── Monitoring, Alerts, Checks, Costs & Account Mirrors ──────────────────
+  if (name === "myshell.metrics_history" || name === "myshell.account_server_metrics") {
+    const deviceId = strArg(args, "deviceId");
+    const limit = Math.max(1, Math.min(200, Math.floor(numArg(args, "limit", 50))));
+    if (deviceId) {
+      const device = await store.getDevice(uid, deviceId);
+      if (device) await recordDeviceMetricsSample(uid, device);
+    }
+    const rows = deviceId
+      ? await db
+          .select()
+          .from(deviceMetricsHistory)
+          .where(and(eq(deviceMetricsHistory.userUid, uid), eq(deviceMetricsHistory.deviceId, deviceId)))
+          .orderBy(desc(deviceMetricsHistory.collectedAt))
+          .limit(limit)
+      : await db
+          .select()
+          .from(deviceMetricsHistory)
+          .where(eq(deviceMetricsHistory.userUid, uid))
+          .orderBy(desc(deviceMetricsHistory.collectedAt))
+          .limit(limit);
+    const avgCpu = rows.length
+      ? Number((rows.reduce((sum, r) => sum + r.cpuPercent, 0) / rows.length).toFixed(1))
+      : 0;
+    const peakCpu = rows.length ? Math.max(...rows.map((r) => r.cpuPercent)) : 0;
+    const avgMem = rows.length
+      ? Number((rows.reduce((sum, r) => sum + r.memoryPercent, 0) / rows.length).toFixed(1))
+      : 0;
+    return textResult({ samples: rows, count: rows.length, summary: { avgCpu, peakCpu, avgMem } });
+  }
+
+  if (name === "myshell.alerts_list" || name === "myshell.account_alerts_list") {
+    const statusFilter = strArg(args, "status");
+    const rows = statusFilter
+      ? await db
+          .select()
+          .from(monitoringAlerts)
+          .where(and(eq(monitoringAlerts.userUid, uid), eq(monitoringAlerts.status, statusFilter)))
+          .orderBy(desc(monitoringAlerts.createdAt))
+          .limit(100)
+      : await db
+          .select()
+          .from(monitoringAlerts)
+          .where(eq(monitoringAlerts.userUid, uid))
+          .orderBy(desc(monitoringAlerts.createdAt))
+          .limit(100);
+    return textResult({
+      alerts: rows,
+      openCount: rows.filter((a) => a.status === "open").length,
+      total: rows.length,
+    });
+  }
+
+  if (name === "myshell.checks_list" || name === "myshell.account_checks_list") {
+    const rows = await db
+      .select()
+      .from(uptimeChecks)
+      .where(eq(uptimeChecks.userUid, uid))
+      .orderBy(desc(uptimeChecks.updatedAt))
+      .limit(100);
+    return textResult({ checks: rows, total: rows.length });
+  }
+
+  if (name === "myshell.account_cron_list") {
+    if (!store.listSchedules) return textResult("Schedules store unavailable.", true);
+    const schedules = await store.listSchedules(uid);
+    return textResult({ schedules, total: schedules.length });
+  }
+
+  if (name === "myshell.account_hosts_list" || name === "myshell.terminal_hosts") {
+    const devices = await store.listDevices(uid);
+    return textResult({
+      devices: devices.slice(0, 100).map((d) => ({
+        id: d.id,
+        name: d.name,
+        platform: d.platform,
+        status: d.status,
+        hostname: d.hostname,
+        liveTunnelConnected: Boolean(d.liveTunnelConnected),
+        lastHeartbeatAt: d.lastHeartbeatAt,
+      })),
+      total: devices.length,
+    });
+  }
+
+  if (name === "myshell.costs_summary" || name === "myshell.account_costs_summary") {
+    const rows = await db
+      .select()
+      .from(serverCosts)
+      .where(eq(serverCosts.userUid, uid))
+      .orderBy(desc(serverCosts.updatedAt));
+    return textResult(summarizeCosts(rows));
+  }
+
+  if (name === "myshell.updates_list" || name === "myshell.account_updates_list") {
+    const devices = await store.listDevices(uid);
+    const updates = devices.map((d) => ({
+      deviceId: d.id,
+      deviceName: d.name,
+      platform: d.platform,
+      agentVersion: d.agentVersion,
+      pendingSecurityUpdates: 0,
+      status: d.status === "online" ? "up-to-date-or-unscanned" : "device-offline",
+      lastCheckedAt: d.lastHeartbeatAt,
+    }));
+    return textResult({ devices: updates, total: updates.length });
+  }
+
+  // ── Logs, File Search & 30-Day MCP History ───────────────────────────────
+  if (name === "myshell.logs_search") {
+    const query = strArg(args, "query").toLowerCase();
+    const deviceIds = asStringArray(args.deviceIds, MAX_MULTI_DEVICES);
+    const limit = Math.max(1, Math.min(200, Math.floor(numArg(args, "limit", 50))));
+    const rows = await db
+      .select()
+      .from(auditEvents)
+      .where(eq(auditEvents.userUid, uid))
+      .orderBy(desc(auditEvents.timestamp))
+      .limit(300);
+    const filtered = rows
+      .filter((r) => (deviceIds.length === 0 ? true : deviceIds.includes(r.deviceId)))
+      .filter((r) => {
+        if (!query) return true;
+        return (
+          r.action.toLowerCase().includes(query) ||
+          r.reason.toLowerCase().includes(query) ||
+          (r.command ?? "").toLowerCase().includes(query) ||
+          (r.path ?? "").toLowerCase().includes(query)
+        );
+      })
+      .slice(0, limit)
+      .map((r) => ({
+        id: r.id,
+        timestamp: r.timestamp,
+        deviceId: r.deviceId,
+        deviceName: r.deviceName,
+        action: r.action,
+        decision: r.decision,
+        reason: r.reason,
+        command: r.command ? redactSensitiveOutput(r.command).text : null,
+        path: r.path,
+      }));
+    return textResult({ entries: filtered, count: filtered.length });
+  }
+
+  if (name === "myshell.mcp_history") {
+    const sinceIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const limit = Math.max(1, Math.min(200, Math.floor(numArg(args, "limit", 100))));
+    const rows = await db
+      .select()
+      .from(auditEvents)
+      .where(and(eq(auditEvents.userUid, uid), gte(auditEvents.timestamp, sinceIso)))
+      .orderBy(desc(auditEvents.timestamp))
+      .limit(limit);
+    return textResult({
+      windowDays: 30,
+      history: rows.map((r) => ({
+        id: r.id,
+        timestamp: r.timestamp,
+        deviceId: r.deviceId,
+        action: r.action,
+        risk: r.risk,
+        decision: r.decision,
+        actor: r.actor,
+        reason: r.reason,
+      })),
+      count: rows.length,
+    });
+  }
+
+  // ── Confined File Operations (Phase B) ───────────────────────────────────
+  if (
+    name === "myshell.file_search" ||
+    name === "myshell.files_list" ||
+    name === "myshell.files_get" ||
+    name === "myshell.files_read" ||
+    name === "myshell.files_put" ||
+    name === "myshell.files_write" ||
+    name === "myshell.files_edit" ||
+    name === "myshell.files_delete" ||
+    name === "myshell.files_rename" ||
+    name === "myshell.files_mkdir"
+  ) {
+    const deviceId = strArg(args, "deviceId");
+    const targetPath = strArg(args, "path");
+    if (!deviceId || !targetPath) return textResult("deviceId and path are required.", true);
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const allowedRoots = getAllowedRoots(device);
+    const allowMissing =
+      name === "myshell.files_put" || name === "myshell.files_write" || name === "myshell.files_mkdir";
+    const resolved = resolveConfinedPath(targetPath, allowedRoots, allowMissing);
+    if (!resolved.ok) {
+      return textResult({ error: resolved.reason, allowedRootsCount: allowedRoots.length }, true);
+    }
+
+    if (spec.effect === "change") {
+      const gate = await checkTrustOrRequestApproval({
+        store,
+        uid,
+        baseUrl,
+        tokenName,
+        deviceId: device.id,
+        deviceName: device.name,
+        device,
+        toolName: name,
+        toolGroup: "files",
+        risk: spec.risk,
+        targetPath: resolved.fullPath,
+        reason: `MCP ${name} requested file modification`,
+      });
+      if (gate) return gate;
+    }
+
+    try {
+      if (name === "myshell.files_list") {
+        const entries = fs.readdirSync(resolved.fullPath, { withFileTypes: true }).slice(0, 200);
+        return textResult({
+          path: resolved.fullPath,
+          entries: entries.map((e) => ({
+            name: e.name,
+            type: e.isDirectory() ? "directory" : e.isSymbolicLink() ? "symlink" : "file",
+          })),
+        });
+      }
+      if (name === "myshell.files_read" || name === "myshell.files_get") {
+        const stat = fs.statSync(resolved.fullPath);
+        if (stat.isDirectory()) return textResult("Path is a directory.", true);
+        if (stat.size > MAX_FILE_BYTES) return textResult("File exceeds 512 KB read cap.", true);
+        const content = fs.readFileSync(resolved.fullPath, "utf8");
+        const redacted = redactSensitiveOutput(content);
+        return textResult({
+          path: resolved.fullPath,
+          bytes: stat.size,
+          redactedCount: redacted.redactedCount,
+          content: redacted.text,
+        });
+      }
+      if (name === "myshell.file_search") {
+        const needle = strArg(args, "query").toLowerCase();
+        if (!needle) return textResult("query is required.", true);
+        const matches: string[] = [];
+        const walk = (dir: string, depth: number) => {
+          if (depth > 4 || matches.length >= 50) return;
+          for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+            const full = path.join(dir, entry.name);
+            if (entry.name.toLowerCase().includes(needle)) matches.push(full);
+            if (entry.isDirectory()) walk(full, depth + 1);
+          }
+        };
+        walk(resolved.fullPath, 0);
+        return textResult({ path: resolved.fullPath, query: needle, matches });
+      }
+      if (name === "myshell.files_write" || name === "myshell.files_put") {
+        const content = typeof args.content === "string" ? args.content : "";
+        if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) {
+          return textResult("Content exceeds 512 KB write cap.", true);
+        }
+        fs.mkdirSync(path.dirname(resolved.fullPath), { recursive: true });
+        fs.writeFileSync(resolved.fullPath, content, "utf8");
+        await appendRedactedHistory({
+          uid,
+          deviceId: device.id,
+          deviceName: device.name,
+          toolName: name,
+          toolGroup: "files",
+          risk: spec.risk,
+          actor: tokenName,
+          decision: "allowed",
+          reason: "file-written",
+          path: resolved.fullPath,
+        });
+        return textResult({ path: resolved.fullPath, bytes: Buffer.byteLength(content, "utf8"), status: "written" });
+      }
+      if (name === "myshell.files_edit") {
+        const oldText = typeof args.oldText === "string" ? args.oldText : "";
+        const newText = typeof args.newText === "string" ? args.newText : "";
+        if (!oldText) return textResult("oldText is required.", true);
+        const current = fs.readFileSync(resolved.fullPath, "utf8");
+        const count = current.split(oldText).length - 1;
+        if (count !== 1) return textResult(`Expected exactly 1 match for oldText, found ${count}.`, true);
+        const updated = current.replace(oldText, newText);
+        fs.writeFileSync(resolved.fullPath, updated, "utf8");
+        return textResult({ path: resolved.fullPath, status: "edited" });
+      }
+      if (name === "myshell.files_mkdir") {
+        fs.mkdirSync(resolved.fullPath, { recursive: true });
+        return textResult({ path: resolved.fullPath, status: "created" });
+      }
+      if (name === "myshell.files_rename") {
+        const destination = strArg(args, "destination");
+        if (!destination) return textResult("destination is required.", true);
+        const destResolved = resolveConfinedPath(destination, allowedRoots, true);
+        if (!destResolved.ok) return textResult({ error: destResolved.reason }, true);
+        fs.renameSync(resolved.fullPath, destResolved.fullPath);
+        return textResult({ from: resolved.fullPath, to: destResolved.fullPath, status: "renamed" });
+      }
+      if (name === "myshell.files_delete") {
+        const stat = fs.statSync(resolved.fullPath);
+        if (stat.isDirectory()) fs.rmdirSync(resolved.fullPath);
+        else fs.unlinkSync(resolved.fullPath);
+        return textResult({ path: resolved.fullPath, status: "deleted" });
+      }
+    } catch (error) {
+      return textResult(
+        { error: error instanceof Error ? error.message : "filesystem-operation-failed" },
+        true,
+      );
+    }
+  }
+
+  // ── Read-Only Database Introspection (Phase B) ───────────────────────────
+  if (name === "myshell.data_list") {
+    const connections = await listReadOnlyDatabaseConnections(uid);
+    return textResult({
+      connections: connections.map((c) => ({
+        ...c,
+        maxRows: MAX_DB_QUERY_ROWS,
+        timeoutMs: 10000,
+      })),
+      supportedEngines: ["sqlite", "postgres", "mysql"],
+    });
+  }
+
+  if (name === "myshell.data_tables") {
+    const connectionId = strArg(args, "connectionId") || undefined;
+    const schema = strArg(args, "schema") || undefined;
+    const result = await inspectDatabaseTables({ store, uid, connectionId, schema });
+    if (!result.ok) return textResult({ error: result.error }, true);
+    return textResult(result);
+  }
+
+  if (name === "myshell.data_schema") {
+    const connectionId = strArg(args, "connectionId") || undefined;
+    const schema = strArg(args, "schema") || undefined;
+    const table = strArg(args, "table");
+    const result = await inspectDatabaseTableSchema({ store, uid, connectionId, schema, table });
+    if (!result.ok) return textResult({ error: result.error }, true);
+    return textResult(result);
+  }
+
+  if (name === "myshell.data_query") {
+    const connectionId = strArg(args, "connectionId") || undefined;
+    const rawSql = strArg(args, "sql");
+    const explain = args.explain === true;
+    const result = await runReadOnlyDatabaseQuery({ store, uid, connectionId, sql: rawSql, explain });
+    if (!result.ok) return textResult({ error: result.error }, true);
+    return textResult(result);
+  }
+
+  // ── Persistent & Interactive Sessions + Console Tabs (Phase C) ───────────
+  if (
+    name === "myshell.session_list" ||
+    name === "myshell.terminal_sessions"
+  ) {
+    const rows = await db
+      .select()
+      .from(interactiveSessions)
+      .where(eq(interactiveSessions.userUid, uid))
+      .orderBy(desc(interactiveSessions.lastActivityAt))
+      .limit(100);
+    return textResult({ sessions: rows, total: rows.length });
+  }
+
+  if (
+    name === "myshell.session_open" ||
+    name === "myshell.session_start" ||
+    name === "myshell.terminal_open"
+  ) {
+    const deviceId = strArg(args, "deviceId");
+    if (!deviceId) return textResult("deviceId is required.", true);
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "sessions",
+      risk: spec.risk,
+      reason: `MCP ${name} requested interactive session`,
+    });
+    if (gate) return gate;
+
+    const now = new Date().toISOString();
+    const record = {
+      id: `ses-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      deviceId: device.id,
+      deviceName: device.name,
+      kind:
+        name === "myshell.terminal_open"
+          ? "console_tab"
+          : name === "myshell.session_start"
+            ? "interactive"
+            : "persistent",
+      program: strArg(args, "program", "shell").slice(0, 48),
+      label: strArg(args, "label", `${device.name} session`).slice(0, 100),
+      status: "open",
+      outputBuffer: "",
+      createdByActor: tokenName,
+      createdAt: now,
+      lastActivityAt: now,
+      closedAt: null,
+    };
+    await db.insert(interactiveSessions).values(record);
+    return textResult({ session: record });
+  }
+
+  if (name === "myshell.session_exec" || name === "myshell.session_send") {
+    const sessionId = strArg(args, "sessionId");
+    const input = strArg(args, "command") || strArg(args, "input");
+    if (!sessionId || !input) return textResult("sessionId and command/input are required.", true);
+    const rows = await db
+      .select()
+      .from(interactiveSessions)
+      .where(and(eq(interactiveSessions.userUid, uid), eq(interactiveSessions.id, sessionId)))
+      .limit(1);
+    const session = rows[0];
+    if (!session || session.status !== "open") return textResult("Open session not found.", true);
+
+    const device = await store.getDevice(uid, session.deviceId);
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: session.deviceId,
+      deviceName: session.deviceName,
+      device,
+      toolName: name,
+      toolGroup: "sessions",
+      risk: spec.risk,
+      command: input,
+      reason: `MCP ${name} requested session command`,
+    });
+    if (gate) return gate;
+
+    let output = `[queued on ${session.deviceName}] ${redactSensitiveOutput(input).text}`;
+    if (store.dispatchMcpToolCall && device?.status === "online") {
+      const execRes = await store.dispatchMcpToolCall(uid, {
+        deviceId: session.deviceId,
+        toolName: "terminal.exec",
+        toolGroup: "terminal",
+        risk: spec.risk,
+        actor: tokenName,
+        command: input,
+        approvalGranted: true,
+        source: "mcp",
+      });
+      if (execRes.output) output = redactSensitiveOutput(execRes.output).text;
+    }
+
+    const updatedBuffer = `${session.outputBuffer}\n$ ${redactSensitiveOutput(input).text}\n${output}`.slice(-16000);
+    await db
+      .update(interactiveSessions)
+      .set({ outputBuffer: updatedBuffer, lastActivityAt: new Date().toISOString() })
+      .where(and(eq(interactiveSessions.userUid, uid), eq(interactiveSessions.id, session.id)));
+    return textResult({ sessionId: session.id, output, status: session.status });
+  }
+
+  if (name === "myshell.session_read") {
+    const sessionId = strArg(args, "sessionId");
+    if (!sessionId) return textResult("sessionId is required.", true);
+    const rows = await db
+      .select()
+      .from(interactiveSessions)
+      .where(and(eq(interactiveSessions.userUid, uid), eq(interactiveSessions.id, sessionId)))
+      .limit(1);
+    const session = rows[0];
+    if (!session) return textResult("Session not found.", true);
+    return textResult({
+      sessionId: session.id,
+      status: session.status,
+      output: redactSensitiveOutput(session.outputBuffer).text,
+      lastActivityAt: session.lastActivityAt,
+    });
+  }
+
+  if (name === "myshell.session_close" || name === "myshell.session_stop") {
+    const sessionId = strArg(args, "sessionId");
+    if (!sessionId) return textResult("sessionId is required.", true);
+    const now = new Date().toISOString();
+    const rows = await db
+      .update(interactiveSessions)
+      .set({ status: "closed", closedAt: now, lastActivityAt: now })
+      .where(and(eq(interactiveSessions.userUid, uid), eq(interactiveSessions.id, sessionId)))
+      .returning();
+    if (!rows[0]) return textResult("Session not found.", true);
+    return textResult({ session: rows[0] });
+  }
+
+  // ── Loopback Port Forwards / Tunnels (Phase C) ───────────────────────────
+  if (name === "myshell.tunnel_list") {
+    const rows = await db
+      .select()
+      .from(activeTunnels)
+      .where(eq(activeTunnels.userUid, uid))
+      .orderBy(desc(activeTunnels.createdAt))
+      .limit(100);
+    return textResult({ tunnels: rows, total: rows.length });
+  }
+
+  if (name === "myshell.tunnel_open") {
+    const deviceId = strArg(args, "deviceId");
+    const localCheck = validateTunnelPort(args.localPort ?? 0, { allowEphemeralZero: true });
+    const remoteCheck = validateTunnelPort(args.remotePort);
+    if (!deviceId) return textResult("deviceId is required.", true);
+    if (!localCheck.ok) return textResult({ error: localCheck.reason }, true);
+    if (!remoteCheck.ok) return textResult({ error: remoteCheck.reason }, true);
+
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "tunnels",
+      risk: spec.risk,
+      command: `127.0.0.1:${localCheck.port} -> 127.0.0.1:${remoteCheck.port}`,
+      reason: "MCP tunnel_open requested ephemeral loopback port forward",
+    });
+    if (gate) return gate;
+
+    if (!store.relay) {
+      return textResult({ error: "relay-unavailable" }, true);
+    }
+
+    const ttlCheck = validateTunnelTtlMinutes(args.ttlMinutes, 15);
+    if (!ttlCheck.ok) return textResult({ error: ttlCheck.reason }, true);
+
+    const openRes = await openLocalTunnelBroker({
+      uid,
+      actor: tokenName,
+      device,
+      relay: store.relay,
+      localPort: localCheck.port,
+      remotePort: remoteCheck.port,
+      remoteHost: strArg(args, "remoteHost", "127.0.0.1"),
+      ttlMinutes: ttlCheck.ttlMinutes,
+      protocol: strArg(args, "protocol", "local"),
+    });
+    if (!openRes.ok) {
+      return textResult({ error: openRes.error }, true);
+    }
+    return textResult({
+      tunnel: openRes.tunnel,
+      targetReachable: openRes.targetReachable,
+      probeLatencyMs: openRes.probeLatencyMs,
+      ...(openRes.probeError ? { probeError: openRes.probeError } : {}),
+    });
+  }
+
+  if (name === "myshell.tunnel_close") {
+    const tunnelId = strArg(args, "tunnelId") || strArg(args, "id");
+    if (!tunnelId) return textResult("tunnelId is required.", true);
+    if (store.relay) {
+      const closed = await closeTunnelBroker(uid, tunnelId, store.relay, "closed");
+      if (!closed) return textResult("Tunnel not found.", true);
+      return textResult({ tunnel: closed });
+    }
+    const rows = await db
+      .update(activeTunnels)
+      .set({ status: "closed", closedAt: new Date().toISOString() })
+      .where(and(eq(activeTunnels.userUid, uid), eq(activeTunnels.id, tunnelId)))
+      .returning();
+    if (!rows[0]) return textResult("Tunnel not found.", true);
+    return textResult({ tunnel: rows[0] });
+  }
+
+  if (name === "myshell.tunnel_status") {
+    const tunnelId = strArg(args, "tunnelId") || strArg(args, "id");
+    if (!tunnelId) return textResult("tunnelId is required.", true);
+    const details = await getTunnelStatusDetails(uid, tunnelId);
+    if (!details) return textResult("Tunnel not found.", true);
+    let probe: Awaited<ReturnType<typeof probeTunnelTarget>> | undefined;
+    if (args.probe === true && store.relay) {
+      const device = await store.getDevice(uid, details.tunnel.deviceId);
+      probe = await probeTunnelTarget({
+        uid,
+        tunnelId,
+        relay: store.relay,
+        device,
+      });
+    }
+    return textResult({
+      ...details,
+      ...(probe ? { probe } : {}),
+    });
+  }
+
+  // ── Internal Sites Cabinet (Phase C) ─────────────────────────────────────
+  if (name === "myshell.web_link_list") {
+    const rows = await db
+      .select()
+      .from(internalWebLinks)
+      .where(eq(internalWebLinks.userUid, uid))
+      .orderBy(desc(internalWebLinks.updatedAt))
+      .limit(200);
+    return textResult({ links: rows, total: rows.length });
+  }
+
+  if (name === "myshell.web_link_create") {
+    const label = strArg(args, "name");
+    const urlCheck = validateWebLinkUrl(strArg(args, "url"));
+    if (!label) return textResult("name is required.", true);
+    if (!urlCheck.ok) return textResult({ error: urlCheck.reason }, true);
+    const now = new Date().toISOString();
+    const record = {
+      id: `lnk-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      deviceId: strArg(args, "deviceId") || null,
+      name: label.slice(0, 120),
+      url: urlCheck.url,
+      category: strArg(args, "category", "internal").slice(0, 48),
+      notes: strArg(args, "notes").slice(0, 400),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(internalWebLinks).values(record);
+    return textResult({ link: record });
+  }
+
+  if (name === "myshell.web_link_update") {
+    const id = strArg(args, "id");
+    if (!id) return textResult("id is required.", true);
+    const updates: Partial<typeof internalWebLinks.$inferInsert> = {
+      updatedAt: new Date().toISOString(),
+    };
+    const label = strArg(args, "name");
+    if (label) updates.name = label.slice(0, 120);
+    if (typeof args.url === "string") {
+      const urlCheck = validateWebLinkUrl(args.url);
+      if (!urlCheck.ok) return textResult({ error: urlCheck.reason }, true);
+      updates.url = urlCheck.url;
+    }
+    if (typeof args.category === "string") updates.category = args.category.trim().slice(0, 48);
+    if (typeof args.notes === "string") updates.notes = args.notes.trim().slice(0, 400);
+    const rows = await db
+      .update(internalWebLinks)
+      .set(updates)
+      .where(and(eq(internalWebLinks.userUid, uid), eq(internalWebLinks.id, id)))
+      .returning();
+    if (!rows[0]) return textResult("Web link not found.", true);
+    return textResult({ link: rows[0] });
+  }
+
+  if (name === "myshell.web_link_delete") {
+    const id = strArg(args, "id");
+    if (!id) return textResult("id is required.", true);
+    const rows = await db
+      .delete(internalWebLinks)
+      .where(and(eq(internalWebLinks.userUid, uid), eq(internalWebLinks.id, id)))
+      .returning();
+    if (!rows[0]) return textResult("Web link not found.", true);
+    return textResult({ deleted: true, id });
+  }
+
+  // ── Encrypted Backups via Agent (Phase D) ────────────────────────────────
+  if (name === "myshell.backup_list" || name === "myshell.account_backup_list") {
+    const [jobs, archives] = await Promise.all([
+      db.select().from(backupJobs).where(eq(backupJobs.userUid, uid)).orderBy(desc(backupJobs.updatedAt)),
+      db.select().from(backupArchives).where(eq(backupArchives.userUid, uid)).orderBy(desc(backupArchives.createdAt)).limit(100),
+    ]);
+    return textResult({ jobs, archives });
+  }
+
+  if (name === "myshell.backup_job_create") {
+    const deviceId = strArg(args, "deviceId");
+    const jobName = strArg(args, "name");
+    const engineCheck = validateBackupEngine(strArg(args, "engine", "filesystem"));
+    if (!engineCheck.ok) return textResult({ error: engineCheck.reason }, true);
+    const connectionId = strArg(args, "connectionId") || null;
+    let targetPath = strArg(args, "targetPath");
+    const scheduleExpression = strArg(args, "scheduleExpression", "0 3 * * *");
+    if (!deviceId || !jobName) {
+      return textResult("deviceId and name are required.", true);
+    }
+    if (engineCheck.engine !== "filesystem" && connectionId) {
+      const conns = await listReadOnlyDatabaseConnections(uid);
+      const matched = conns.find((c) => c.id === connectionId);
+      if (!matched) return textResult({ error: "database-connection-not-found" }, true);
+      if (!targetPath) targetPath = `${matched.engine}:${matched.name}`;
+    } else if (!targetPath) {
+      return textResult("targetPath (or connectionId for database engines) is required.", true);
+    }
+
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+    const now = new Date().toISOString();
+    const record = {
+      id: `bjob-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      deviceId: device.id,
+      deviceName: device.name,
+      name: jobName.slice(0, 120),
+      engine: engineCheck.engine,
+      connectionId,
+      targetPath: targetPath.slice(0, 300),
+      scheduleExpression: scheduleExpression.slice(0, 64),
+      encryptionRef: strArg(args, "encryptionRef", "vault:/backups/default-key").slice(0, 160),
+      retentionCount: Math.max(1, Math.min(90, Math.floor(numArg(args, "retentionCount", 7)))),
+      status: "awaiting_confirmation",
+      createdByActor: tokenName,
+      confirmedAt: null,
+      lastRunAt: null,
+      nextRunAt: null,
+      lastArchiveId: null,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(backupJobs).values(record);
+    const confirmUrl = `${baseUrl}/mcp-connections?backupJob=${encodeURIComponent(record.id)}`;
+    return textResult({
+      backupJob: record,
+      confirmUrl,
+      message: "Backup job created paused in awaiting_confirmation state. Confirm it in the MyShell dashboard.",
+    });
+  }
+
+  if (name === "myshell.backup_create") {
+    const deviceId = strArg(args, "deviceId");
+    const engineCheck = validateBackupEngine(strArg(args, "engine", "filesystem"));
+    if (!engineCheck.ok) return textResult({ error: engineCheck.reason }, true);
+    const connectionId = strArg(args, "connectionId") || null;
+    const targetPath = strArg(args, "targetPath");
+    if (!deviceId || (!targetPath && !connectionId)) {
+      return textResult("deviceId and targetPath (or connectionId) are required.", true);
+    }
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "backups",
+      risk: spec.risk,
+      targetPath: targetPath || `db:${connectionId ?? engineCheck.engine}`,
+      reason: `MCP backup_create requested encrypted ${engineCheck.engine} backup`,
+    });
+    if (gate) return gate;
+
+    if (!store.relay) {
+      return textResult({ error: "relay-unavailable" }, true);
+    }
+
+    const result = await executeBackupArchiveNow({
+      store: {
+        relay: store.relay,
+        getDevice: store.getDevice,
+        getDecryptedVaultSecret: store.getDecryptedVaultSecret,
+        getDecryptedVaultSecretByPath: store.getDecryptedVaultSecretByPath,
+      },
+      uid,
+      deviceId: device.id,
+      actor: tokenName,
+      engine: engineCheck.engine,
+      connectionId,
+      targetPath,
+      jobId: strArg(args, "jobId") || null,
+      encryptionRef: strArg(args, "encryptionRef", "vault:/backups/default-key"),
+      retentionCount: numArg(args, "retentionCount", 7),
+    });
+    if (!result.ok) {
+      return textResult({ error: result.error }, true);
+    }
+    return textResult({
+      archive: result.archive,
+      prunedCount: result.prunedCount,
+      executedViaAgent: result.executedViaAgent,
+    });
+  }
+
+  if (name === "myshell.backup_verify") {
+    const archiveId = strArg(args, "archiveId") || strArg(args, "id");
+    if (!archiveId) return textResult("archiveId is required.", true);
+    if (!store.relay) return textResult({ error: "relay-unavailable" }, true);
+    const result = await verifyBackupArchiveById({
+      store: {
+        relay: store.relay,
+        getDevice: store.getDevice,
+        getDecryptedVaultSecret: store.getDecryptedVaultSecret,
+        getDecryptedVaultSecretByPath: store.getDecryptedVaultSecretByPath,
+      },
+      uid,
+      archiveId,
+    });
+    if (!result.ok) return textResult({ error: result.error }, true);
+    return textResult(result);
+  }
+
+  if (name === "myshell.backup_job_run") {
+    const jobId = strArg(args, "jobId") || strArg(args, "id");
+    if (!jobId) return textResult("jobId is required.", true);
+    const rows = await db
+      .select()
+      .from(backupJobs)
+      .where(and(eq(backupJobs.userUid, uid), eq(backupJobs.id, jobId)))
+      .limit(1);
+    const job = rows[0];
+    if (!job) return textResult("Backup job not found.", true);
+    if (job.status === "awaiting_confirmation") {
+      return textResult({ error: "backup-job-awaiting-confirmation" }, true);
+    }
+    if (job.status === "paused") {
+      return textResult({ error: "backup-job-paused" }, true);
+    }
+    const device = await store.getDevice(uid, job.deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "backups",
+      risk: spec.risk,
+      targetPath: job.targetPath,
+      reason: `MCP backup_job_run requested execution for ${job.name}`,
+    });
+    if (gate) return gate;
+
+    if (!store.relay) return textResult({ error: "relay-unavailable" }, true);
+    const runRes = await runBackupJobNow({
+      store: {
+        relay: store.relay,
+        getDevice: store.getDevice,
+        getDecryptedVaultSecret: store.getDecryptedVaultSecret,
+        getDecryptedVaultSecretByPath: store.getDecryptedVaultSecretByPath,
+      },
+      uid,
+      jobId: job.id,
+      actor: tokenName,
+    });
+    if (!runRes.ok) return textResult({ error: runRes.error }, true);
+    return textResult(runRes);
+  }
+
+  // ── Remote Desktop Control via Agent (Phase D) ───────────────────────────
+  if (name === "myshell.desktop_list") {
+    const rows = await db
+      .select({
+        id: desktopSessions.id,
+        deviceId: desktopSessions.deviceId,
+        deviceName: desktopSessions.deviceName,
+        label: desktopSessions.label,
+        url: desktopSessions.url,
+        status: desktopSessions.status,
+        width: desktopSessions.width,
+        height: desktopSessions.height,
+        lastScreenshotAt: desktopSessions.lastScreenshotAt,
+        lastAction: desktopSessions.lastAction,
+        createdAt: desktopSessions.createdAt,
+        updatedAt: desktopSessions.updatedAt,
+      })
+      .from(desktopSessions)
+      .where(eq(desktopSessions.userUid, uid))
+      .orderBy(desc(desktopSessions.updatedAt))
+      .limit(50);
+    return textResult({ sessions: rows, total: rows.length });
+  }
+
+  if (name === "myshell.desktop_open") {
+    const deviceId = strArg(args, "deviceId");
+    if (!deviceId) return textResult("deviceId is required.", true);
+    const rawUrl = strArg(args, "url");
+    let validatedUrl: string | null = null;
+    if (rawUrl) {
+      const check = validateWebLinkUrl(rawUrl);
+      if (!check.ok) return textResult({ error: check.reason }, true);
+      validatedUrl = check.url;
+    }
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "desktop",
+      risk: spec.risk,
+      reason: "MCP desktop_open requested remote desktop session",
+    });
+    if (gate) return gate;
+
+    const now = new Date().toISOString();
+    const record = {
+      id: `dsk-${crypto.randomBytes(6).toString("hex")}`,
+      userUid: uid,
+      deviceId: device.id,
+      deviceName: device.name,
+      label: strArg(args, "label", `${device.name} Desktop`).slice(0, 100),
+      url: validatedUrl,
+      status: "ready",
+      width: Math.max(320, Math.min(3840, Math.floor(numArg(args, "width", 1280)))),
+      height: Math.max(240, Math.min(2160, Math.floor(numArg(args, "height", 720)))),
+      lastScreenshotBase64: null as string | null,
+      lastScreenshotAt: null as string | null,
+      lastAction: "open",
+      createdByActor: tokenName,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (validatedUrl && store.dispatchMcpToolCall && device.status === "online") {
+      await store.dispatchMcpToolCall(uid, {
+        deviceId: device.id,
+        toolName: "browser.navigate",
+        toolGroup: "browser",
+        risk: "read",
+        actor: tokenName,
+        sessionId: record.id,
+        url: validatedUrl,
+        approvalGranted: true,
+        source: "mcp",
+      });
+    }
+    await db.insert(desktopSessions).values(record);
+    return textResult({ session: record });
+  }
+
+  if (name === "myshell.desktop_screenshot" || name === "myshell.desktop_wait") {
+    const sessionId = strArg(args, "sessionId");
+    if (!sessionId) return textResult("sessionId is required.", true);
+    const rows = await db
+      .select()
+      .from(desktopSessions)
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, sessionId)))
+      .limit(1);
+    const session = rows[0];
+    if (!session) return textResult("Desktop session not found.", true);
+
+    const now = new Date().toISOString();
+    let lastScreenshotBase64 = session.lastScreenshotBase64 ?? null;
+    let lastScreenshotAt = session.lastScreenshotAt ?? null;
+    let liveCaptureStatus: string = "stored";
+
+    if (name === "myshell.desktop_screenshot") {
+      const requestedUrl = strArg(args, "url");
+      let targetUrl = session.url ?? undefined;
+      if (requestedUrl) {
+        const check = validateWebLinkUrl(requestedUrl);
+        if (!check.ok) return textResult({ error: check.reason }, true);
+        targetUrl = check.url;
+      }
+      const device = await store.getDevice(uid, session.deviceId);
+      if (targetUrl && store.dispatchMcpToolCall && device?.status === "online") {
+        const res = await store.dispatchMcpToolCall(uid, {
+          deviceId: session.deviceId,
+          toolName: "browser.screenshot",
+          toolGroup: "browser",
+          risk: "read",
+          actor: tokenName,
+          sessionId: session.id,
+          url: targetUrl,
+          approvalGranted: true,
+          source: "mcp",
+        });
+        if (res.allowed && res.imageBase64) {
+          lastScreenshotBase64 = res.imageBase64;
+          lastScreenshotAt = now;
+          liveCaptureStatus = "captured_via_agent";
+        } else {
+          liveCaptureStatus = res.reason || "agent-capture-unavailable";
+        }
+      } else {
+        liveCaptureStatus = !targetUrl ? "no-session-url" : "agent-tunnel-offline";
+      }
+    }
+
+    await db
+      .update(desktopSessions)
+      .set({
+        lastAction: name.replace("myshell.", ""),
+        lastScreenshotBase64,
+        lastScreenshotAt,
+        updatedAt: now,
+      })
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, session.id)));
+
+    return textResult({
+      sessionId: session.id,
+      url: session.url,
+      width: session.width,
+      height: session.height,
+      captureStatus: liveCaptureStatus,
+      lastScreenshotAt,
+      hasScreenshot: Boolean(lastScreenshotBase64),
+      screenshotBase64: lastScreenshotBase64,
+    });
+  }
+
+  if (
+    name === "myshell.desktop_click" ||
+    name === "myshell.desktop_move" ||
+    name === "myshell.desktop_type" ||
+    name === "myshell.desktop_key" ||
+    name === "myshell.desktop_scroll"
+  ) {
+    const sessionId = strArg(args, "sessionId");
+    if (!sessionId) return textResult("sessionId is required.", true);
+    const check = validateDesktopAction({
+      ...(args.x !== undefined ? { x: args.x } : {}),
+      ...(args.y !== undefined ? { y: args.y } : {}),
+      ...(args.deltaY !== undefined ? { deltaY: args.deltaY } : {}),
+      ...(args.text !== undefined ? { text: args.text } : {}),
+      ...(args.key !== undefined ? { key: args.key } : {}),
+    });
+    if (!check.ok) return textResult({ error: check.reason }, true);
+
+    const rows = await db
+      .select()
+      .from(desktopSessions)
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, sessionId)))
+      .limit(1);
+    const session = rows[0];
+    if (!session) return textResult("Desktop session not found.", true);
+    const device = await store.getDevice(uid, session.deviceId);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: session.deviceId,
+      deviceName: session.deviceName,
+      device,
+      toolName: name,
+      toolGroup: "desktop",
+      risk: spec.risk,
+      reason: `MCP ${name} requested desktop input`,
+    });
+    if (gate) return gate;
+
+    const actionSummary = `${name.replace("myshell.", "")}`;
+    let dispatchStatus = "queued_via_agent";
+    let agentOutput: string | undefined;
+    const selector = strArg(args, "selector");
+    if (session.url && selector && store.dispatchMcpToolCall && device?.status === "online") {
+      if (name === "myshell.desktop_click") {
+        const res = await store.dispatchMcpToolCall(uid, {
+          deviceId: session.deviceId,
+          toolName: "browser.click",
+          toolGroup: "browser",
+          risk: spec.risk,
+          actor: tokenName,
+          sessionId: session.id,
+          selector,
+          approvalGranted: true,
+          source: "mcp",
+        });
+        dispatchStatus = res.allowed ? "executed_via_agent" : res.reason;
+        agentOutput = res.output;
+      } else if (name === "myshell.desktop_type") {
+        const res = await store.dispatchMcpToolCall(uid, {
+          deviceId: session.deviceId,
+          toolName: "browser.type",
+          toolGroup: "browser",
+          risk: spec.risk,
+          actor: tokenName,
+          sessionId: session.id,
+          selector,
+          text: strArg(args, "text"),
+          approvalGranted: true,
+          source: "mcp",
+        });
+        dispatchStatus = res.allowed ? "executed_via_agent" : res.reason;
+        agentOutput = res.output;
+      }
+    }
+
+    await db
+      .update(desktopSessions)
+      .set({ lastAction: actionSummary, updatedAt: new Date().toISOString() })
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, session.id)));
+    return textResult({
+      sessionId: session.id,
+      action: actionSummary,
+      status: dispatchStatus,
+      ...(agentOutput ? { output: agentOutput } : {}),
+    });
+  }
+
+  return textResult(`Tool handler not found for ${name}`, true);
+}

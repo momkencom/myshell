@@ -1,6 +1,7 @@
 import {
   index,
   integer,
+  real,
   uniqueIndex,
   sqliteTable,
   text,
@@ -76,6 +77,7 @@ export const devices = sqliteTable("devices", {
     collectedAt: string;
   }>(),
   metricsUpdatedAt: text("metrics_updated_at"),
+  trustLevel: integer("trust_level"),
 });
 
 export const pairingSessions = sqliteTable("pairing_sessions", {
@@ -124,6 +126,8 @@ export const approvalRequests = sqliteTable("approval_requests", {
   requestedBy: text("requested_by").notNull(),
   status: text("status").notNull(),
   reason: text("reason").notNull(),
+  duration: text("duration"),
+  expiresAt: text("expires_at"),
 });
 
 export const mcpTokens = sqliteTable("mcp_tokens", {
@@ -194,10 +198,17 @@ export const vaultSecrets = sqliteTable("vault_secrets", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  path: text("path").notNull().default("/"),
+  environmentPrefix: text("environment_prefix").notNull().default("/"),
   description: text("description").notNull().default(""),
   scope: text("scope").notNull(),
   deviceId: text("device_id"),
+  allowedDeviceIdsJson: text("allowed_device_ids_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => []),
   serviceId: text("service_id"),
+  isOneTime: integer("is_one_time", { mode: "boolean" }).notNull().default(false),
+  expiresAt: text("expires_at"),
+  consumedAt: text("consumed_at"),
+  createdByActor: text("created_by_actor"),
   version: integer("version").notNull().default(1),
   ciphertext: text("ciphertext").notNull(),
   iv: text("iv").notNull(),
@@ -207,6 +218,8 @@ export const vaultSecrets = sqliteTable("vault_secrets", {
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
   index("idx_vault_secrets_user_uid").on(table.userUid),
+  index("idx_vault_secrets_user_path").on(table.userUid, table.path),
+  index("idx_vault_secrets_user_env").on(table.userUid, table.environmentPrefix),
 ]);
 
 export const envVariables = sqliteTable("env_variables", {
@@ -669,3 +682,294 @@ export const authPasswordResets = sqliteTable("auth_password_resets", {
   index("idx_auth_password_resets_expires_at").on(table.expiresAt),
 ]);
 
+export const workspaceSettings = sqliteTable("workspace_settings", {
+  userUid: text("user_uid").primaryKey().references(() => users.uid, { onDelete: "cascade" }),
+  trustLevel: integer("trust_level").notNull().default(3),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const vaultSecretVersions = sqliteTable("vault_secret_versions", {
+  id: text("id").primaryKey(),
+  secretId: text("secret_id").notNull().references(() => vaultSecrets.id, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  iv: text("iv").notNull(),
+  authTag: text("auth_tag").notNull(),
+  maskedHint: text("masked_hint").notNull(),
+  createdBy: text("created_by").notNull(),
+  note: text("note"),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_vault_secret_versions_secret").on(table.secretId, table.version),
+  index("idx_vault_secret_versions_user").on(table.userUid),
+]);
+
+export const vaultSecretRequests = sqliteTable("vault_secret_requests", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  path: text("path").notNull(),
+  description: text("description").notNull().default(""),
+  scope: text("scope").notNull().default("workspace"),
+  allowedDeviceIdsJson: text("allowed_device_ids_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => []),
+  isOneTime: integer("is_one_time", { mode: "boolean" }).notNull().default(false),
+  status: text("status").notNull().default("pending"),
+  requestedBy: text("requested_by").notNull(),
+  secretId: text("secret_id"),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull(),
+  fulfilledAt: text("fulfilled_at"),
+}, (table) => [
+  index("idx_vault_secret_requests_user").on(table.userUid, table.status),
+]);
+
+export const approvalGrants = sqliteTable("approval_grants", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  toolName: text("tool_name").notNull(),
+  risk: text("risk").notNull(),
+  duration: text("duration").notNull(),
+  grantedBy: text("granted_by").notNull(),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at"),
+  revokedAt: text("revoked_at"),
+  status: text("status").notNull().default("active"),
+}, (table) => [
+  index("idx_approval_grants_user_device").on(table.userUid, table.deviceId, table.status),
+]);
+
+export const schedules = sqliteTable("schedules", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  toolName: text("tool_name").notNull(),
+  risk: text("risk").notNull().default("read"),
+  command: text("command"),
+  path: text("path"),
+  summary: text("summary").notNull().default(""),
+  secretRefsJson: text("secret_refs_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => []),
+  kind: text("kind").notNull().default("interval"),
+  expression: text("expression").notNull(),
+  timezone: text("timezone").notNull().default("UTC"),
+  status: text("status").notNull().default("awaiting_confirmation"),
+  createdByActor: text("created_by_actor").notNull(),
+  confirmedAt: text("confirmed_at"),
+  confirmedByUid: text("confirmed_by_uid"),
+  lastRunAt: text("last_run_at"),
+  nextRunAt: text("next_run_at"),
+  lastOutcome: text("last_outcome"),
+  missedCount: integer("missed_count").notNull().default(0),
+  lastJobId: text("last_job_id"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_schedules_user_status").on(table.userUid, table.status),
+  index("idx_schedules_due").on(table.status, table.nextRunAt),
+]);
+
+export const deviceMetricsHistory = sqliteTable("device_metrics_history", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  cpuPercent: real("cpu_percent").notNull(),
+  memoryPercent: real("memory_percent").notNull(),
+  diskPercent: real("disk_percent"),
+  loadAvg1m: real("load_avg_1m"),
+  uptimeSeconds: integer("uptime_seconds"),
+  collectedAt: text("collected_at").notNull(),
+}, (table) => [
+  index("idx_metrics_history_user_device_time").on(table.userUid, table.deviceId, table.collectedAt),
+]);
+
+export const monitoringAlerts = sqliteTable("monitoring_alerts", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id"),
+  deviceName: text("device_name"),
+  source: text("source").notNull().default("monitoring"),
+  severity: text("severity").notNull().default("warning"),
+  title: text("title").notNull(),
+  message: text("message").notNull().default(""),
+  status: text("status").notNull().default("open"),
+  createdAt: text("created_at").notNull(),
+  clearedAt: text("cleared_at"),
+}, (table) => [
+  index("idx_monitoring_alerts_user_status").on(table.userUid, table.status, table.createdAt),
+]);
+
+export const uptimeChecks = sqliteTable("uptime_checks", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  targetUrl: text("target_url").notNull(),
+  kind: text("kind").notNull().default("http"),
+  intervalSeconds: integer("interval_seconds").notNull().default(300),
+  lastStatus: text("last_status").notNull().default("unknown"),
+  lastStatusCode: integer("last_status_code"),
+  lastLatencyMs: integer("last_latency_ms"),
+  lastCheckedAt: text("last_checked_at"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_uptime_checks_user").on(table.userUid),
+]);
+
+export const serverCosts = sqliteTable("server_costs", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id"),
+  label: text("label").notNull(),
+  provider: text("provider").notNull().default(""),
+  monthlyAmount: real("monthly_amount").notNull(),
+  currency: text("currency").notNull().default("USD"),
+  billingCycle: text("billing_cycle").notNull().default("monthly"),
+  renewalNote: text("renewal_note"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_server_costs_user").on(table.userUid),
+]);
+
+export const internalWebLinks = sqliteTable("internal_web_links", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id"),
+  name: text("name").notNull(),
+  url: text("url").notNull(),
+  category: text("category").notNull().default("internal"),
+  notes: text("notes").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_internal_web_links_user").on(table.userUid),
+]);
+
+export const backupJobs = sqliteTable("backup_jobs", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  name: text("name").notNull(),
+  engine: text("engine").notNull().default("filesystem"),
+  connectionId: text("connection_id"),
+  targetPath: text("target_path").notNull(),
+  scheduleExpression: text("schedule_expression").notNull(),
+  encryptionRef: text("encryption_ref").notNull().default("vault:/backups/default-key"),
+  retentionCount: integer("retention_count").notNull().default(7),
+  status: text("status").notNull().default("awaiting_confirmation"),
+  createdByActor: text("created_by_actor").notNull(),
+  confirmedAt: text("confirmed_at"),
+  lastRunAt: text("last_run_at"),
+  nextRunAt: text("next_run_at"),
+  lastArchiveId: text("last_archive_id"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_backup_jobs_user").on(table.userUid, table.status),
+]);
+
+export const backupArchives = sqliteTable("backup_archives", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  jobId: text("job_id"),
+  engine: text("engine").notNull().default("filesystem"),
+  connectionId: text("connection_id"),
+  targetPath: text("target_path").notNull(),
+  archiveName: text("archive_name").notNull(),
+  archivePath: text("archive_path"),
+  sizeBytes: integer("size_bytes").notNull().default(0),
+  checksumSha256: text("checksum_sha256"),
+  encrypted: integer("encrypted").notNull().default(1),
+  status: text("status").notNull().default("pending"),
+  retentionExpiresAt: text("retention_expires_at"),
+  verifiedAt: text("verified_at"),
+  errorMessage: text("error_message"),
+  createdByActor: text("created_by_actor").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_backup_archives_user").on(table.userUid, table.createdAt),
+]);
+
+export const interactiveSessions = sqliteTable("interactive_sessions", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  kind: text("kind").notNull().default("persistent"),
+  program: text("program").notNull().default("shell"),
+  label: text("label").notNull().default(""),
+  status: text("status").notNull().default("open"),
+  outputBuffer: text("output_buffer").notNull().default(""),
+  createdByActor: text("created_by_actor").notNull(),
+  createdAt: text("created_at").notNull(),
+  lastActivityAt: text("last_activity_at").notNull(),
+  closedAt: text("closed_at"),
+}, (table) => [
+  index("idx_interactive_sessions_user").on(table.userUid, table.status),
+]);
+
+export const activeTunnels = sqliteTable("active_tunnels", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  localPort: integer("local_port").notNull(),
+  remoteHost: text("remote_host").notNull().default("127.0.0.1"),
+  remotePort: integer("remote_port").notNull(),
+  protocol: text("protocol").notNull().default("local"),
+  status: text("status").notNull().default("active"),
+  ttlMinutes: integer("ttl_minutes").notNull().default(15),
+  expiresAt: text("expires_at"),
+  bytesForwarded: integer("bytes_forwarded").notNull().default(0),
+  activeConnections: integer("active_connections").notNull().default(0),
+  lastActivityAt: text("last_activity_at"),
+  errorMessage: text("error_message"),
+  createdByActor: text("created_by_actor").notNull(),
+  createdAt: text("created_at").notNull(),
+  closedAt: text("closed_at"),
+}, (table) => [
+  index("idx_active_tunnels_user").on(table.userUid, table.status),
+]);
+
+export const desktopSessions = sqliteTable("desktop_sessions", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull(),
+  deviceName: text("device_name").notNull(),
+  label: text("label").notNull().default(""),
+  url: text("url"),
+  status: text("status").notNull().default("ready"),
+  width: integer("width").notNull().default(1280),
+  height: integer("height").notNull().default(720),
+  lastScreenshotBase64: text("last_screenshot_base64"),
+  lastScreenshotAt: text("last_screenshot_at"),
+  lastAction: text("last_action"),
+  createdByActor: text("created_by_actor").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_desktop_sessions_user").on(table.userUid, table.status),
+]);
+
+export const readOnlyDatabases = sqliteTable("read_only_databases", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  engine: text("engine").notNull(),
+  vaultSecretId: text("vault_secret_id").notNull(),
+  vaultSecretPath: text("vault_secret_path").notNull(),
+  notes: text("notes").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_read_only_databases_user").on(table.userUid),
+]);

@@ -64,6 +64,23 @@ export interface AgentTunnelPingResult {
   error?: "agent-websocket-not-connected" | "ping-timeout" | "ping-failed";
 }
 
+export interface TunnelStreamFrame {
+  type:
+    | "tunnel_stream_open"
+    | "tunnel_stream_ready"
+    | "tunnel_stream_data"
+    | "tunnel_stream_close"
+    | "tunnel_stream_error";
+  tunnelId: string;
+  streamId: string;
+  chunkBase64?: string | undefined;
+  reason?: string | undefined;
+  error?: string | undefined;
+}
+
+export type TunnelStreamListener = (deviceId: string, frame: TunnelStreamFrame) => void;
+export type DeviceDisconnectListener = (deviceId: string) => void;
+
 interface PendingDispatch {
   deviceId: string;
   resolve: (res: LiveAgentResponsePayload) => void;
@@ -87,6 +104,8 @@ export class RelayCoordinator {
   private readonly seenRequests = new Set<string>();
   private readonly sockets = new Map<string, ConnectedSocketEntry>();
   private readonly pending = new Map<string, PendingDispatch>();
+  private readonly tunnelStreamListeners = new Map<string, TunnelStreamListener>();
+  private readonly deviceDisconnectListeners = new Set<DeviceDisconnectListener>();
 
   createEnvelope<T>(deviceId: string, payload: T, ttlMs = 30_000): CorrelationEnvelope<T> {
     return {
@@ -123,11 +142,56 @@ export class RelayCoordinator {
     }
   }
 
+  registerTunnelStreamListener(tunnelId: string, listener: TunnelStreamListener): () => void {
+    this.tunnelStreamListeners.set(tunnelId, listener);
+    return () => {
+      if (this.tunnelStreamListeners.get(tunnelId) === listener) {
+        this.tunnelStreamListeners.delete(tunnelId);
+      }
+    };
+  }
+
+  onDeviceDisconnect(listener: DeviceDisconnectListener): () => void {
+    this.deviceDisconnectListeners.add(listener);
+    return () => {
+      this.deviceDisconnectListeners.delete(listener);
+    };
+  }
+
+  private notifyDeviceDisconnected(deviceId: string): void {
+    for (const listener of [...this.deviceDisconnectListeners]) {
+      try {
+        listener(deviceId);
+      } catch {
+        // Isolate disconnect callback errors
+      }
+    }
+  }
+
+  sendTunnelStreamFrame(deviceId: string, frame: TunnelStreamFrame): boolean {
+    const entry = this.sockets.get(deviceId);
+    if (!entry || entry.socket.readyState !== 1) return false;
+    try {
+      entry.socket.send(JSON.stringify(frame), () => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  handleTunnelStreamMessage(deviceId: string, frame: TunnelStreamFrame): void {
+    if (!frame || typeof frame.tunnelId !== "string" || typeof frame.streamId !== "string") return;
+    const listener = this.tunnelStreamListeners.get(frame.tunnelId);
+    if (!listener) return;
+    listener(deviceId, frame);
+  }
+
   unregisterAgentSocket(deviceId: string, socket?: WebSocket): void {
     const existing = this.sockets.get(deviceId);
     if (!existing) return;
     if (socket && existing.socket !== socket) return;
     this.sockets.delete(deviceId);
+    this.notifyDeviceDisconnected(deviceId);
   }
 
   disconnectAgent(deviceId: string, reason = "device-revoked"): boolean {
@@ -142,6 +206,7 @@ export class RelayCoordinator {
         waiter.reject(new Error(reason));
       }
     }
+    this.notifyDeviceDisconnected(deviceId);
     try {
       entry.socket.close(4003, reason.slice(0, 120));
     } catch {

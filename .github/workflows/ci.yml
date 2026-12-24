@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE="myshell-ci:${GITHUB_SHA}"
-          ADMIN_SETUP_KEY="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
+          ADMIN_SETUP_PASSWORD="$(node -e 'process.stdout.write(String(require("node:crypto").randomInt(100000000, 1000000000)))')"
           docker volume create myshell-ci-data >/dev/null
           cleanup() {
             docker logs myshell-ci >&2 2>/dev/null || true
@@ -65,7 +65,7 @@ jobs:
 
           docker run -d --name myshell-ci --shm-size=1g -p 127.0.0.1:3300:3000 \
             -e SQLITE_PATH=/app/data/myshell.sqlite \
-            -e MYSHELL_ADMIN_SETUP_KEY="$ADMIN_SETUP_KEY" \
+            -e MYSHELL_ADMIN_SETUP_PASSWORD="$ADMIN_SETUP_PASSWORD" \
             -v myshell-ci-data:/app/data "$IMAGE" >/dev/null
 
           echo "smoke: waiting for health"
@@ -123,22 +123,22 @@ jobs:
           curl --connect-timeout 2 --max-time 5 -fsS http://127.0.0.1:3300/v1/auth/setup/status >/tmp/myshell-setup-status.json
           node -e 'const d=require("/tmp/myshell-setup-status.json"); if(d.needsSetup!==true) process.exit(1)'
 
-          echo "smoke: reject an incorrect administrator setup key"
+          echo "smoke: reject an incorrect administrator setup password"
           invalid_setup_status="$(curl --connect-timeout 2 --max-time 5 -sS -o /tmp/myshell-invalid-setup.json -w '%{http_code}' \
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
-            -H 'x-myshell-setup-key: invalid-key' \
+            -H 'x-myshell-setup-password: 000000000' \
             --data '{"email":"ci-admin@example.test","password":"correct-horse-battery-staple","displayName":"CI Admin"}')"
           test "$invalid_setup_status" = "401"
-          node -e 'const d=require("/tmp/myshell-invalid-setup.json"); if(d.error!=="invalid-admin-setup-key") process.exit(1)'
+          node -e 'const d=require("/tmp/myshell-invalid-setup.json"); if(d.error!=="invalid-admin-setup-password") process.exit(1)'
 
           echo "smoke: create initial administrator"
           setup_status="$(curl --connect-timeout 2 --max-time 5 -sS -w '%{http_code}' -D /tmp/myshell-setup.headers -o /tmp/myshell-setup.json \
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
-            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
+            -H "x-myshell-setup-password: $ADMIN_SETUP_PASSWORD" \
             --data '{"email":"ci-admin@example.test","password":"correct-horse-battery-staple","displayName":"CI Admin"}')"
           echo "smoke: administrator setup HTTP $setup_status"
           cat /tmp/myshell-setup.json
@@ -165,7 +165,7 @@ jobs:
             -X POST http://127.0.0.1:3300/v1/auth/setup \
             -H 'Content-Type: application/json' \
             -H 'Origin: http://127.0.0.1:3300' \
-            -H "x-myshell-setup-key: $ADMIN_SETUP_KEY" \
+            -H "x-myshell-setup-password: $ADMIN_SETUP_PASSWORD" \
             --data '{"email":"second-admin@example.test","password":"another-correct-password","displayName":"Second Admin"}')"
           test "$duplicate_setup_status" = "409"
 

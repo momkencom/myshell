@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { authFetch, useLocale } from "@/components/providers";
 import { DevicesSection } from "./devices-section";
-import { SshConnectionsSection } from "./ssh-connections-section";
 
 interface HostDeviceStatusPayload {
   allowed: boolean;
@@ -114,9 +113,11 @@ export function DevicesOverviewSection({
     }
   };
 
-  const showHostCard = Boolean(
-    hostStatus?.allowed &&
-      (!hostStatus.enrolled || !hostStatus.device || hostStatus.device.status !== "online" || !hostStatus.liveTunnelConnected),
+  const hostConnected = Boolean(
+    hostStatus?.enrolled &&
+      hostStatus.device &&
+      hostStatus.device.status === "online" &&
+      hostStatus.liveTunnelConnected,
   );
   const online = devices.filter((device) => device.status === "online").length;
   const offline = devices.filter((device) => device.status === "offline").length;
@@ -146,63 +147,92 @@ export function DevicesOverviewSection({
   return (
     <div className="space-y-6">
 
-      {showHostCard && hostStatus && (
-        <Card className="border-primary/30 bg-primary/5 py-4 shadow-none">
+      {hostStatus?.allowed && (
+        <Card className={`py-4 shadow-none ${hostConnected ? "border-border bg-card" : "border-primary/30 bg-primary/5"}`}>
           <CardContent className="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3 min-w-0">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-background text-primary">
+              <div className={`flex size-10 shrink-0 items-center justify-center rounded-lg border ${hostConnected ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border-primary/25 bg-background text-primary"}`}>
                 <Server className="size-4" aria-hidden="true" />
               </div>
               <div className="min-w-0 space-y-0.5">
-                <h3 className="text-sm font-semibold text-foreground">
-                  {hostStatus.enrolled
-                    ? locale === "ar"
-                      ? "إعادة ربط الجهاز المضيف للمشروع"
-                      : "Reconnect hosting machine"
-                    : locale === "ar"
-                      ? "إضافة الجهاز المضيف الحالي للمشروع"
-                      : "Add current hosting machine"}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {hostConnected
+                      ? locale === "ar"
+                        ? "الجهاز المضيف الحالي"
+                        : "Current hosting machine"
+                      : hostStatus.enrolled
+                        ? locale === "ar"
+                          ? "إعادة ربط الجهاز المضيف للمشروع"
+                          : "Reconnect hosting machine"
+                        : locale === "ar"
+                          ? "إضافة الجهاز المضيف الحالي للمشروع"
+                          : "Add current hosting machine"}
+                  </h3>
+                  {hostConnected && (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                      {locale === "ar" ? "متصل" : "Connected"}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-muted-foreground">
-                  <span dir="ltr" className="font-mono text-foreground">{hostStatus.machine.hostname}</span>
-                  {" · "}
-                  <span dir="ltr" className="font-mono">
-                    {hostStatus.machine.platform}/{hostStatus.machine.arch} · {hostStatus.machine.cpus} CPU · {(hostStatus.machine.totalMemMb / 1024).toFixed(1)} GB RAM
-                  </span>
+                  <bdi dir="ltr" className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono">
+                    <span className="text-foreground">{hostStatus.machine.hostname}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{hostStatus.machine.platform}/{hostStatus.machine.arch}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{hostStatus.machine.cpus} CPU</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{(hostStatus.machine.totalMemMb / 1024).toFixed(1)} GB RAM</span>
+                  </bdi>
                 </p>
               </div>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={enrollingHost}
-              onClick={() => void handleEnrollHost()}
-              className="min-h-[38px] shrink-0"
-            >
-              {enrollingHost ? (
-                <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Wifi className="size-3.5" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {hostConnected && hostStatus.device && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onSelectDevice(hostStatus.device!)}
+                  className="min-h-[38px]"
+                >
+                  <Laptop className="size-3.5" aria-hidden="true" />
+                  <span>{locale === "ar" ? "فتح الجهاز" : "Open device"}</span>
+                </Button>
               )}
-              <span>
-                {enrollingHost
-                  ? locale === "ar"
-                    ? "جارٍ الربط..."
-                    : "Connecting..."
-                  : hostStatus.enrolled
+              <Button
+                type="button"
+                variant={hostConnected ? "outline" : "default"}
+                size="sm"
+                disabled={enrollingHost}
+                onClick={() => void handleEnrollHost()}
+                className="min-h-[38px] shrink-0"
+              >
+                {enrollingHost ? (
+                  <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Wifi className="size-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {enrollingHost
                     ? locale === "ar"
-                      ? "إعادة الربط"
-                      : "Reconnect host"
-                    : locale === "ar"
-                      ? "إضافة الجهاز المضيف"
-                      : "Add this host"}
-              </span>
-            </Button>
+                      ? "جارٍ الربط..."
+                      : "Connecting..."
+                    : hostStatus.enrolled
+                      ? locale === "ar"
+                        ? "إعادة الربط"
+                        : "Reconnect host"
+                      : locale === "ar"
+                        ? "إضافة الجهاز المضيف"
+                        : "Add this host"}
+                </span>
+              </Button>
+            </div>
           </CardContent>
         </Card>
       )}
-
-      <SshConnectionsSection devices={devices} onDevicesChanged={onDevicesChanged} />
 
       <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {metrics.map((metric) => {
@@ -275,7 +305,7 @@ export function DevicesOverviewSection({
         <Card className="gap-3 py-4 shadow-none">
           <CardHeader className="px-4 pb-0"><CardTitle className="text-sm">{locale === "ar" ? "أحدث نشاط للأجهزة" : "Latest device activity"}</CardTitle></CardHeader>
           <CardContent className="px-0">
-            {latest.length ? <div className="divide-y">{latest.map((device) => <button key={device.id} type="button" onClick={() => onSelectDevice(device)} className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-2 text-start transition-colors hover:bg-muted/40"><span className="min-w-0"><span className="block truncate text-sm font-medium">{device.name}</span><span className="block truncate text-xs text-muted-foreground"><span dir="ltr" className="font-mono">{device.hostname}</span> · {platformLabel[device.platform]}{device.metrics ? <span dir="ltr" className="ms-1.5 font-mono tabular-nums text-[11px]">· CPU {device.metrics.cpuPercent}% · RAM {device.metrics.memoryPercent}%{device.metrics.diskPercent !== undefined ? ` · Disk ${device.metrics.diskPercent}%` : ""}</span> : null}</span></span><span className="shrink-0 text-end"><span className="block text-xs font-medium">{statusLabel(device.status)}</span><span className="block text-[11px] text-muted-foreground">{relativeTime(device.lastHeartbeatAt, locale)}</span></span></button>)}</div> : <p className="px-4 py-5 text-xs text-muted-foreground">{locale === "ar" ? "لا توجد أجهزة مسجلة بعد." : "No enrolled devices yet."}</p>}
+            {latest.length ? <div className="divide-y">{latest.map((device) => <button key={device.id} type="button" onClick={() => onSelectDevice(device)} className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-2 text-start transition-colors hover:bg-muted/40"><span className="min-w-0"><span className="block truncate text-sm font-medium">{device.name}</span><span className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground"><bdi dir="ltr" className="font-mono">{device.hostname}</bdi><span aria-hidden="true">·</span><span>{platformLabel[device.platform]}</span>{device.metrics ? <><span aria-hidden="true">·</span><bdi dir="ltr" className="font-mono tabular-nums text-[11px]">CPU {device.metrics.cpuPercent}% · RAM {device.metrics.memoryPercent}%{device.metrics.diskPercent !== undefined ? ` · Disk ${device.metrics.diskPercent}%` : ""}</bdi></> : null}</span></span><span className="shrink-0 text-end"><span className="block text-xs font-medium">{statusLabel(device.status)}</span><span className="block text-[11px] text-muted-foreground">{relativeTime(device.lastHeartbeatAt, locale)}</span></span></button>)}</div> : <p className="px-4 py-5 text-xs text-muted-foreground">{locale === "ar" ? "لا توجد أجهزة مسجلة بعد." : "No enrolled devices yet."}</p>}
           </CardContent>
         </Card>
       </section>

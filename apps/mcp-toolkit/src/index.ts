@@ -1,5 +1,6 @@
 import { DATA_TOOL_DEFINITIONS, executeDataTool } from "./tools/data.js";
 import { executeNetworkTool, NETWORK_TOOL_DEFINITIONS } from "./tools/network.js";
+import { executeOperationsTool, OPERATIONS_TOOL_DEFINITIONS } from "./tools/operations.js";
 import {
   executeSecurityTool,
   SECURITY_TOOL_DEFINITIONS,
@@ -18,6 +19,7 @@ export const TOOLKIT_TOOL_DEFINITIONS: readonly ToolkitToolDefinition[] = [
   ...DATA_TOOL_DEFINITIONS,
   ...TIME_TOOL_DEFINITIONS,
   ...NETWORK_TOOL_DEFINITIONS,
+  ...OPERATIONS_TOOL_DEFINITIONS,
 ];
 
 export const TOOLKIT_TOOL_NAMES = new Set<string>(
@@ -25,15 +27,28 @@ export const TOOLKIT_TOOL_NAMES = new Set<string>(
 );
 
 export const TOOLKIT_REQUIRED_SCOPES: Record<string, string[]> = Object.fromEntries(
-  TOOLKIT_TOOL_DEFINITIONS.map((tool) => [
-    tool.name,
-    ["toolkit:read", "devices:read", "services:read", "security:read"],
-  ]),
+  TOOLKIT_TOOL_DEFINITIONS.map((tool) => {
+    if (tool.name.startsWith("backup_")) {
+      return [tool.name, ["backups:write", "backups:read"]];
+    }
+    if (tool.name.startsWith("tunnel_")) {
+      return [tool.name, ["tunnels:write", "tunnels:read"]];
+    }
+    return [tool.name, ["toolkit:read", "devices:read", "services:read", "security:read"]];
+  }),
 );
 
-export const TOOLKIT_GATEWAY_META: Record<string, { toolGroup: string; risk: "read" }> =
+export const TOOLKIT_GATEWAY_META: Record<string, { toolGroup: string; risk: "read" | "write" }> =
   Object.fromEntries(
-    TOOLKIT_TOOL_DEFINITIONS.map((tool) => [tool.name, { toolGroup: "toolkit", risk: "read" }]),
+    TOOLKIT_TOOL_DEFINITIONS.map((tool) => {
+      if (tool.name.startsWith("backup_")) {
+        return [tool.name, { toolGroup: "backups", risk: "write" }];
+      }
+      if (tool.name.startsWith("tunnel_")) {
+        return [tool.name, { toolGroup: "tunnels", risk: "write" }];
+      }
+      return [tool.name, { toolGroup: "toolkit", risk: "read" }];
+    }),
   );
 
 export function isToolkitTool(name: string): boolean {
@@ -59,6 +74,9 @@ export async function executeToolkitTool(
 
   const net = await executeNetworkTool(name, args);
   if (net !== null) return net;
+
+  const ops = await executeOperationsTool(name, args);
+  if (ops !== null) return ops;
 
   return null;
 }

@@ -40,10 +40,21 @@ export default function McpDocumentationPage() {
         </div>
       </header>
       <main className="mx-auto max-w-5xl space-y-8 px-4 py-10 sm:px-6">
+        <section className="rounded-xl border bg-card p-5 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <CheckCircle2 className="size-4 text-primary" />
+            {ar ? "نقطة اتصال MyShell المدمجة (/mcp)" : "Built-in MyShell MCP Server (/mcp)"}
+          </div>
+          <p className="text-sm leading-6 text-muted-foreground">
+            {ar
+              ? "يوفر MyShell نقطة Streamable HTTP مدمجة على المسار /mcp تضم 71 أداة لإدارة الأجهزة، الفحوصات، قواعد البيانات للقراءة فقط، النسخ الاحتياطية، والروابط الداخلية. أصدر رمز Bearer محدد الصلاحيات من تبويب «رموز العميل و /mcp»، وتُحرس العمليات الحساسة ببوابة مستوى الثقة (1 إلى 5) وروابط الموافقة والأسرار عبر الويب."
+              : "MyShell exposes a built-in Streamable HTTP server at /mcp with all 71 workspace, monitoring, read-only database, backup, and remote-session tools. Issue scoped Bearer tokens from Client Tokens & /mcp, and every mutating call respects the 5-level trust slider with clickable web approval and Vault secret-entry links."}
+          </p>
+        </section>
         <section className="max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-primary"><Blocks className="size-4" />{ar ? "اتصالات MCP اليدوية" : "Manual MCP connections"}</div>
           <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{ar ? "اربط خوادم MCP التي تديرها بنفسك" : "Connect MCP servers you manage"}</h1>
-          <p className="text-sm leading-7 text-muted-foreground">{ar ? "يدعم MyShell اتصالات MCP التي تضيفها يدوياً. لا يوجد كتالوج Marketplace أو تثبيت تلقائي أو نقطة MCP Gateway عامة؛ كل اتصال مستقل وله بيانات اعتماد وقائمة أدوات مسموح بها." : "MyShell supports MCP endpoints that you configure manually. There is no Marketplace catalog, automatic installer, or public MCP Gateway; each connection has its own credentials and explicit tool allow-list."}</p>
+          <p className="text-sm leading-7 text-muted-foreground">{ar ? "يدعم MyShell اتصالات MCP التي تضيفها يدوياً إلى جانب الخادم المدمج؛ كل اتصال مستقل وله بيانات اعتماد مشفرة وقائمة أدوات مسموح بها." : "Alongside the built-in server, MyShell supports external MCP endpoints you configure manually; each connection is isolated with encrypted credentials and an explicit tool allow-list."}</p>
           <Link href="/mcp-connections" className="inline-flex h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90"><Blocks className="size-4" />{ar ? "إدارة اتصالات MCP" : "Manage MCP connections"}</Link>
         </section>
         <section className="grid gap-4 md:grid-cols-2">

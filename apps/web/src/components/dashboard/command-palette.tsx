@@ -5,6 +5,7 @@ import type { DeviceRecord } from "@myshell/contracts";
 import {
   Activity,
   Boxes,
+  CalendarClock,
   FileCheck2,
   FileText,
   Globe,
@@ -93,6 +94,7 @@ export function CommandPalette({
       { id: "nav-devices", group: navLabel, label: t.nav.devices, hint: "/devices", icon: Laptop, action: () => router.push("/devices") },
       { id: "nav-telemetry", group: navLabel, label: t.nav.telemetry, hint: "/telemetry", icon: Activity, action: () => router.push("/telemetry") },
       { id: "nav-vault", group: navLabel, label: t.nav.vault, hint: "/vault", icon: Lock, action: () => router.push("/vault") },
+      { id: "nav-schedules", group: navLabel, label: isAr ? "الجداول المؤكدة" : "Schedules", hint: "/schedules", icon: CalendarClock, action: () => router.push("/schedules") },
       { id: "nav-env", group: navLabel, label: t.nav.env, hint: "/env", icon: SlidersHorizontal, action: () => router.push("/env") },
       { id: "nav-audit", group: navLabel, label: t.nav.audit, hint: "/audit", icon: FileCheck2, action: () => router.push("/audit") },
       { id: "nav-mcp-connections", group: navLabel, label: isAr ? "اتصالات MCP" : "MCP Connections", hint: "/mcp-connections", icon: Boxes, action: () => router.push("/mcp-connections") },

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Request } from "express";
 import { BadRequestException } from "@nestjs/common";
 import { OAuthController } from "./oauth.controller.js";
+import { MCP_SUPPORTED_SCOPES } from "../mcp/mcp-http.handler.js";
 import type { MyShellStore } from "../store/myshell.store.js";
 
 function controllerWithStore() {
@@ -11,7 +12,7 @@ function controllerWithStore() {
 }
 
 describe("MCP OAuth resource metadata and scopes", () => {
-  it("publishes the MCP resource-specific metadata with read-only scope", () => {
+  it("publishes the MCP resource-specific metadata with least-privilege scopes", () => {
     const { controller } = controllerWithStore();
     const req = {
       protocol: "https",
@@ -19,12 +20,12 @@ describe("MCP OAuth resource metadata and scopes", () => {
     } as unknown as Request;
     expect(controller.mcpProtectedResourceMetadata(req)).toMatchObject({
       resource: "https://shell.momken.com/mcp",
-      scopes_supported: ["devices:read"],
+      scopes_supported: [...MCP_SUPPORTED_SCOPES],
       bearer_methods_supported: ["header"],
     });
   });
 
-  it("defaults consent to the supported devices:read scope only", async () => {
+  it("defaults consent to the supported least-privilege MCP scopes", async () => {
     const { controller, issueOAuthAuthorizationCode } = controllerWithStore();
     await controller.approveConsent("user-a", {
       clientId: "client-a",
@@ -32,7 +33,7 @@ describe("MCP OAuth resource metadata and scopes", () => {
       codeChallenge: "pkce-challenge",
     });
     expect(issueOAuthAuthorizationCode).toHaveBeenCalledWith("user-a", expect.objectContaining({
-      scopes: ["devices:read"],
+      scopes: [...MCP_SUPPORTED_SCOPES],
     }));
   });
 
@@ -47,16 +48,16 @@ describe("MCP OAuth resource metadata and scopes", () => {
     expect(issueOAuthAuthorizationCode).not.toHaveBeenCalled();
   });
 
-  it("drops legacy scopes and grants only the supported read scope", async () => {
+  it("drops unsafe legacy scopes and grants only supported scopes", async () => {
     const { controller, issueOAuthAuthorizationCode } = controllerWithStore();
     await controller.approveConsent("user-a", {
       clientId: "client-a",
       redirectUri: "https://client.example/callback",
       codeChallenge: "pkce-challenge",
-      scopes: ["devices:read", "jobs:read"],
+      scopes: ["devices:read", "jobs:read", "services:read", "shell:exec"],
     });
     expect(issueOAuthAuthorizationCode).toHaveBeenCalledWith("user-a", expect.objectContaining({
-      scopes: ["devices:read"],
+      scopes: ["devices:read", "jobs:read"],
     }));
   });
 });

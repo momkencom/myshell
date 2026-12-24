@@ -9,7 +9,9 @@ import type {
   AppExecutionStatus,
   AppInstallationRecord,
   AppWebhookTriggerRecord,
+  ApprovalDuration,
   ApprovalExecutionPayload,
+  ApprovalGrantRecord,
   ApprovalRequestRecord,
   ApprovalStatus,
   AuditDecision,
@@ -33,8 +35,15 @@ import type {
   PairingSessionRecord,
   PairingStatus,
   Platform,
+  ScheduleKind,
+  ScheduleOutcome,
+  ScheduleRecord,
+  ScheduleStatus,
+  SecretRequestRecord,
+  SecretRequestStatus,
   SecretScope,
   SecretVaultRecord,
+  SecretVaultVersionRecord,
   ServiceAuthType,
   ServiceConnectionKind,
   ServiceConnectionRecord,
@@ -43,6 +52,7 @@ import type {
   SshAuthType,
   SshConnectionRecord,
   SshConnectionStatus,
+  TrustLevel,
 } from "@myshell/contracts";
 import { db } from "./connection.js";
 import {
@@ -50,6 +60,7 @@ import {
   appExecutionLogs,
   appInstallations,
   appWebhookTriggers,
+  approvalGrants,
   approvalRequests,
   auditEvents,
   deviceCredentials,
@@ -61,9 +72,13 @@ import {
   oauthClients,
   oauthCodes,
   pairingSessions,
+  schedules,
   serviceConnections,
   sshConnections,
+  vaultSecretRequests,
   vaultSecrets,
+  vaultSecretVersions,
+  workspaceSettings,
 } from "./schema.js";
 import { decryptSecretValue, encryptSecretValue } from "./vault-crypto.js";
 import { getOrCreateUser } from "./users.js";
@@ -81,6 +96,14 @@ function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
     enrolledAt: row.enrolledAt,
     activeSessionsCount: row.activeSessionsCount,
     ...(row.metricsJson ? { metrics: row.metricsJson } : {}),
+    trustLevel:
+      row.trustLevel === 1 ||
+      row.trustLevel === 2 ||
+      row.trustLevel === 3 ||
+      row.trustLevel === 4 ||
+      row.trustLevel === 5
+        ? (row.trustLevel as TrustLevel)
+        : null,
     policy: {
       mode: row.policyMode as DeviceMode,
       shellEnabled: row.shellEnabled,
@@ -141,6 +164,130 @@ function mapApprovalRow(row: typeof approvalRequests.$inferSelect): ApprovalRequ
   if (row.path !== null) rec.path = row.path;
   if (row.jobId !== null) rec.jobId = row.jobId;
   if (row.payloadJson !== null) rec.payload = row.payloadJson as ApprovalExecutionPayload;
+  if (row.duration !== null) rec.duration = row.duration as ApprovalDuration;
+  if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
+  return rec;
+}
+
+function fallbackVaultPath(name: string, pathVal?: string | null): string {
+  const raw = (pathVal && pathVal.trim() && pathVal.trim() !== "/" ? pathVal : name)
+    .trim()
+    .replace(/^vault:/i, "")
+    .replace(/\\/g, "/");
+  const segments = raw
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s === "." || s === ".." ? "" : s.replace(/[^a-zA-Z0-9._-]+/g, "-")))
+    .filter(Boolean);
+  return segments.length > 0 ? `/${segments.join("/")}` : `/${name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "secret"}`;
+}
+
+function envPrefixOf(cleanPath: string): string {
+  const parts = cleanPath.split("/").filter(Boolean);
+  return parts.length <= 1 ? "/" : `/${parts[0]}`;
+}
+
+function mapVaultSecretRow(row: typeof vaultSecrets.$inferSelect): SecretVaultRecord {
+  const path = fallbackVaultPath(row.name, row.path);
+  const envPrefix =
+    row.environmentPrefix && row.environmentPrefix !== "/"
+      ? row.environmentPrefix
+      : envPrefixOf(path);
+  const rec: SecretVaultRecord = {
+    id: row.id,
+    name: row.name,
+    path,
+    environmentPrefix: envPrefix,
+    description: row.description,
+    scope: row.scope as SecretScope,
+    allowedDeviceIds: Array.isArray(row.allowedDeviceIdsJson) ? row.allowedDeviceIdsJson : [],
+    isOneTime: Boolean(row.isOneTime),
+    version: row.version,
+    maskedHint: row.maskedHint,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+  if (row.deviceId !== null) rec.deviceId = row.deviceId;
+  if (row.serviceId !== null) rec.serviceId = row.serviceId;
+  if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
+  if (row.consumedAt !== null) rec.consumedAt = row.consumedAt;
+  if (row.createdByActor !== null) rec.createdByActor = row.createdByActor;
+  return rec;
+}
+
+function mapSecretRequestRow(row: typeof vaultSecretRequests.$inferSelect): SecretRequestRecord {
+  const now = Date.now();
+  const isExpired =
+    row.status === "pending" && Number.isFinite(Date.parse(row.expiresAt)) && Date.parse(row.expiresAt) <= now;
+  const rec: SecretRequestRecord = {
+    id: row.id,
+    name: row.name,
+    path: row.path,
+    description: row.description,
+    scope: row.scope as SecretScope,
+    allowedDeviceIds: Array.isArray(row.allowedDeviceIdsJson) ? row.allowedDeviceIdsJson : [],
+    isOneTime: Boolean(row.isOneTime),
+    status: (isExpired ? "expired" : row.status) as SecretRequestStatus,
+    requestedBy: row.requestedBy,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+  };
+  if (row.secretId !== null) rec.secretId = row.secretId;
+  if (row.fulfilledAt !== null) rec.fulfilledAt = row.fulfilledAt;
+  return rec;
+}
+
+function mapApprovalGrantRow(row: typeof approvalGrants.$inferSelect): ApprovalGrantRecord {
+  const now = Date.now();
+  const isExpired =
+    row.status === "active" &&
+    row.expiresAt !== null &&
+    Number.isFinite(Date.parse(row.expiresAt)) &&
+    Date.parse(row.expiresAt) <= now;
+  const rec: ApprovalGrantRecord = {
+    id: row.id,
+    deviceId: row.deviceId,
+    deviceName: row.deviceName,
+    toolName: row.toolName,
+    risk: row.risk as OperationRisk,
+    duration: row.duration as Exclude<ApprovalDuration, "once">,
+    grantedBy: row.grantedBy,
+    createdAt: row.createdAt,
+    status: row.revokedAt ? "revoked" : isExpired ? "expired" : (row.status as "active" | "expired" | "revoked"),
+  };
+  if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
+  if (row.revokedAt !== null) rec.revokedAt = row.revokedAt;
+  return rec;
+}
+
+function mapScheduleRow(row: typeof schedules.$inferSelect): ScheduleRecord {
+  const rec: ScheduleRecord = {
+    id: row.id,
+    name: row.name,
+    deviceId: row.deviceId,
+    deviceName: row.deviceName,
+    toolName: row.toolName,
+    risk: row.risk as OperationRisk,
+    summary: row.summary,
+    secretRefs: Array.isArray(row.secretRefsJson) ? row.secretRefsJson : [],
+    kind: row.kind as ScheduleKind,
+    expression: row.expression,
+    timezone: row.timezone,
+    status: row.status as ScheduleStatus,
+    createdByActor: row.createdByActor,
+    missedCount: row.missedCount,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+  if (row.command !== null) rec.command = row.command;
+  if (row.path !== null) rec.path = row.path;
+  if (row.confirmedAt !== null) rec.confirmedAt = row.confirmedAt;
+  if (row.confirmedByUid !== null) rec.confirmedByUid = row.confirmedByUid;
+  if (row.lastRunAt !== null) rec.lastRunAt = row.lastRunAt;
+  if (row.nextRunAt !== null) rec.nextRunAt = row.nextRunAt;
+  if (row.lastOutcome !== null) rec.lastOutcome = row.lastOutcome as ScheduleOutcome;
+  if (row.lastJobId !== null) rec.lastJobId = row.lastJobId;
   return rec;
 }
 
@@ -653,12 +800,18 @@ export class MyShellSqliteRepository {
     userUid: string,
     id: string,
     status: "approved" | "rejected",
+    meta?: { duration?: ApprovalDuration; expiresAt?: string },
   ): Promise<ApprovalRequestRecord | undefined> {
     try {
       const now = new Date().toISOString();
       const rows = await db
         .update(approvalRequests)
-        .set({ status, resolvedAt: now })
+        .set({
+          status,
+          resolvedAt: now,
+          ...(meta?.duration ? { duration: meta.duration } : {}),
+          ...(meta?.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+        })
         .where(
           and(
             eq(approvalRequests.userUid, userUid),
@@ -1091,30 +1244,37 @@ export class MyShellSqliteRepository {
 
   // --- Secrets Vault (Write-only in API responses) ---
 
-  async listVaultSecrets(userUid: string): Promise<SecretVaultRecord[]> {
+  async listVaultSecrets(
+    userUid: string,
+    filters?: { pathPrefix?: string },
+  ): Promise<SecretVaultRecord[]> {
     try {
       const rows = await db
         .select()
         .from(vaultSecrets)
         .where(eq(vaultSecrets.userUid, userUid))
         .orderBy(desc(vaultSecrets.updatedAt));
-      return rows.map((row) => {
-        const rec: SecretVaultRecord = {
-          id: row.id,
-          name: row.name,
-          description: row.description,
-          scope: row.scope as SecretScope,
-          version: row.version,
-          maskedHint: row.maskedHint,
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-        };
-        if (row.deviceId !== null) rec.deviceId = row.deviceId;
-        if (row.serviceId !== null) rec.serviceId = row.serviceId;
-        return rec;
-      });
+      const mapped = rows.map(mapVaultSecretRow);
+      if (filters?.pathPrefix && filters.pathPrefix.trim() && filters.pathPrefix.trim() !== "/") {
+        const prefix = fallbackVaultPath("prefix", filters.pathPrefix);
+        return mapped.filter((s) => s.path === prefix || s.path.startsWith(`${prefix}/`));
+      }
+      return mapped;
     } catch (error) {
       throwDbError("listVaultSecrets failed", error);
+    }
+  }
+
+  async getVaultSecret(userUid: string, id: string): Promise<SecretVaultRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
+        .limit(1);
+      return rows[0] ? mapVaultSecretRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getVaultSecret failed", error);
     }
   }
 
@@ -1122,10 +1282,15 @@ export class MyShellSqliteRepository {
     userUid: string,
     input: {
       name: string;
+      path?: string;
       description?: string;
       scope: SecretScope;
       deviceId?: string;
+      allowedDeviceIds?: string[];
       serviceId?: string;
+      isOneTime?: boolean;
+      expiresAt?: string;
+      createdByActor?: string;
       plaintextValue: string;
     },
   ): Promise<SecretVaultRecord> {
@@ -1133,35 +1298,64 @@ export class MyShellSqliteRepository {
       const now = new Date().toISOString();
       const id = `sec-${crypto.randomUUID().slice(0, 8)}`;
       const encrypted = encryptSecretValue(input.plaintextValue);
-      await db.insert(vaultSecrets).values({
-        id,
+      const cleanName = input.name.trim();
+      const path = fallbackVaultPath(cleanName, input.path);
+      const environmentPrefix = envPrefixOf(path);
+      const allowedDeviceIds = [
+        ...new Set(
+          (input.allowedDeviceIds ?? (input.deviceId?.trim() ? [input.deviceId.trim()] : []))
+            .map((d) => d.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const isOneTime = Boolean(input.isOneTime);
+      const expiresAt =
+        input.expiresAt ??
+        (isOneTime ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() : null);
+      const createdBy = input.createdByActor?.trim() || "workspace-owner";
+
+      const inserted = await db
+        .insert(vaultSecrets)
+        .values({
+          id,
+          userUid,
+          name: cleanName,
+          path,
+          environmentPrefix,
+          description: (input.description ?? "").trim(),
+          scope: input.scope,
+          deviceId: input.deviceId?.trim() || null,
+          allowedDeviceIdsJson: allowedDeviceIds,
+          serviceId: input.serviceId?.trim() || null,
+          isOneTime,
+          expiresAt,
+          consumedAt: null,
+          createdByActor: createdBy,
+          version: 1,
+          ciphertext: encrypted.ciphertext,
+          iv: encrypted.iv,
+          authTag: encrypted.authTag,
+          maskedHint: encrypted.maskedHint,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await db.insert(vaultSecretVersions).values({
+        id: `sv-${crypto.randomUUID().slice(0, 10)}`,
+        secretId: id,
         userUid,
-        name: input.name.trim(),
-        description: (input.description ?? "").trim(),
-        scope: input.scope,
-        deviceId: input.deviceId?.trim() || null,
-        serviceId: input.serviceId?.trim() || null,
         version: 1,
         ciphertext: encrypted.ciphertext,
         iv: encrypted.iv,
         authTag: encrypted.authTag,
         maskedHint: encrypted.maskedHint,
+        createdBy,
+        note: "Initial version",
         createdAt: now,
-        updatedAt: now,
       });
-      const rec: SecretVaultRecord = {
-        id,
-        name: input.name.trim(),
-        description: (input.description ?? "").trim(),
-        scope: input.scope,
-        version: 1,
-        maskedHint: encrypted.maskedHint,
-        createdAt: now,
-        updatedAt: now,
-      };
-      if (input.deviceId?.trim()) rec.deviceId = input.deviceId.trim();
-      if (input.serviceId?.trim()) rec.serviceId = input.serviceId.trim();
-      return rec;
+
+      return mapVaultSecretRow(inserted[0]!);
     } catch (error) {
       throwDbError("createVaultSecret failed", error);
     }
@@ -1171,6 +1365,7 @@ export class MyShellSqliteRepository {
     userUid: string,
     id: string,
     plaintextValue: string,
+    meta?: { actor?: string; note?: string },
   ): Promise<SecretVaultRecord | undefined> {
     try {
       const rows = await db
@@ -1182,37 +1377,177 @@ export class MyShellSqliteRepository {
       if (!existing) return undefined;
 
       const now = new Date().toISOString();
+      const nextVersion = existing.version + 1;
       const encrypted = encryptSecretValue(plaintextValue);
+      const actor = meta?.actor?.trim() || "workspace-owner";
+
       const updatedRows = await db
         .update(vaultSecrets)
         .set({
-          version: existing.version + 1,
+          version: nextVersion,
           ciphertext: encrypted.ciphertext,
           iv: encrypted.iv,
           authTag: encrypted.authTag,
           maskedHint: encrypted.maskedHint,
+          consumedAt: null,
           updatedAt: now,
         })
         .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, id)))
         .returning();
       const row = updatedRows[0];
       if (!row) return undefined;
-      const rec: SecretVaultRecord = {
-        id: row.id,
-        name: row.name,
-        description: row.description,
-        scope: row.scope as SecretScope,
-        version: row.version,
-        maskedHint: row.maskedHint,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      };
-      if (row.deviceId !== null) rec.deviceId = row.deviceId;
-      if (row.serviceId !== null) rec.serviceId = row.serviceId;
-      return rec;
+
+      await db.insert(vaultSecretVersions).values({
+        id: `sv-${crypto.randomUUID().slice(0, 10)}`,
+        secretId: row.id,
+        userUid,
+        version: nextVersion,
+        ciphertext: encrypted.ciphertext,
+        iv: encrypted.iv,
+        authTag: encrypted.authTag,
+        maskedHint: encrypted.maskedHint,
+        createdBy: actor,
+        note: meta?.note?.trim() || `Rotated to v${nextVersion}`,
+        createdAt: now,
+      });
+
+      return mapVaultSecretRow(row);
     } catch (error) {
       throwDbError("rotateVaultSecret failed", error);
     }
+  }
+
+  async listVaultSecretVersions(
+    userUid: string,
+    secretId: string,
+  ): Promise<SecretVaultVersionRecord[]> {
+    try {
+      const rows = await db
+        .select({
+          id: vaultSecretVersions.id,
+          secretId: vaultSecretVersions.secretId,
+          version: vaultSecretVersions.version,
+          maskedHint: vaultSecretVersions.maskedHint,
+          createdBy: vaultSecretVersions.createdBy,
+          note: vaultSecretVersions.note,
+          createdAt: vaultSecretVersions.createdAt,
+        })
+        .from(vaultSecretVersions)
+        .where(and(eq(vaultSecretVersions.userUid, userUid), eq(vaultSecretVersions.secretId, secretId)))
+        .orderBy(desc(vaultSecretVersions.version));
+      return rows.map((row) => ({
+        id: row.id,
+        secretId: row.secretId,
+        version: row.version,
+        maskedHint: row.maskedHint,
+        createdBy: row.createdBy,
+        ...(row.note ? { note: row.note } : {}),
+        createdAt: row.createdAt,
+      }));
+    } catch (error) {
+      throwDbError("listVaultSecretVersions failed", error);
+    }
+  }
+
+  async rollbackVaultSecret(
+    userUid: string,
+    secretId: string,
+    targetVersion: number,
+    actor = "workspace-owner",
+  ): Promise<SecretVaultRecord | undefined> {
+    try {
+      const [current] = await db
+        .select()
+        .from(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, secretId)))
+        .limit(1);
+      if (!current) return undefined;
+
+      const [hist] = await db
+        .select()
+        .from(vaultSecretVersions)
+        .where(
+          and(
+            eq(vaultSecretVersions.userUid, userUid),
+            eq(vaultSecretVersions.secretId, secretId),
+            eq(vaultSecretVersions.version, targetVersion),
+          ),
+        )
+        .limit(1);
+      if (!hist) return undefined;
+
+      const now = new Date().toISOString();
+      const nextVersion = current.version + 1;
+      const updatedRows = await db
+        .update(vaultSecrets)
+        .set({
+          version: nextVersion,
+          ciphertext: hist.ciphertext,
+          iv: hist.iv,
+          authTag: hist.authTag,
+          maskedHint: hist.maskedHint,
+          consumedAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, secretId)))
+        .returning();
+      const updated = updatedRows[0];
+      if (!updated) return undefined;
+
+      await db.insert(vaultSecretVersions).values({
+        id: `sv-${crypto.randomUUID().slice(0, 10)}`,
+        secretId,
+        userUid,
+        version: nextVersion,
+        ciphertext: hist.ciphertext,
+        iv: hist.iv,
+        authTag: hist.authTag,
+        maskedHint: hist.maskedHint,
+        createdBy: actor,
+        note: `Rollback to v${targetVersion}`,
+        createdAt: now,
+      });
+
+      return mapVaultSecretRow(updated);
+    } catch (error) {
+      throwDbError("rollbackVaultSecret failed", error);
+    }
+  }
+
+  async resolveVaultSecretByPath(
+    userUid: string,
+    path: string,
+    options?: { consumeIfOneTime?: boolean },
+  ): Promise<{ secret: SecretVaultRecord; value: string } | undefined> {
+    let row: typeof vaultSecrets.$inferSelect | undefined;
+    try {
+      const normalized = fallbackVaultPath("secret", path);
+      const rows = await db
+        .select()
+        .from(vaultSecrets)
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.path, normalized)))
+        .orderBy(desc(vaultSecrets.updatedAt))
+        .limit(1);
+      row = rows[0];
+    } catch (error) {
+      throwDbError("resolveVaultSecretByPath failed", error);
+    }
+    if (!row) return undefined;
+    const record = mapVaultSecretRow(row);
+    const value = decryptSecretValue({
+      ciphertext: row.ciphertext,
+      iv: row.iv,
+      authTag: row.authTag,
+    });
+    if (options?.consumeIfOneTime && row.isOneTime) {
+      const now = new Date().toISOString();
+      await db
+        .update(vaultSecrets)
+        .set({ consumedAt: now, updatedAt: now })
+        .where(and(eq(vaultSecrets.userUid, userUid), eq(vaultSecrets.id, row.id)));
+      record.consumedAt = now;
+    }
+    return { secret: record, value };
   }
 
   async deleteVaultSecret(userUid: string, id: string): Promise<boolean> {
@@ -1224,6 +1559,123 @@ export class MyShellSqliteRepository {
       return rows.length > 0;
     } catch (error) {
       throwDbError("deleteVaultSecret failed", error);
+    }
+  }
+
+  // --- Vault Secret Requests (keep keys out of chat) ---
+
+  async listSecretRequests(
+    userUid: string,
+    status?: string,
+  ): Promise<SecretRequestRecord[]> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecretRequests)
+        .where(eq(vaultSecretRequests.userUid, userUid))
+        .orderBy(desc(vaultSecretRequests.createdAt));
+      const mapped = rows.map(mapSecretRequestRow);
+      if (status && status !== "all") {
+        return mapped.filter((r) => r.status === status);
+      }
+      return mapped;
+    } catch (error) {
+      throwDbError("listSecretRequests failed", error);
+    }
+  }
+
+  async getSecretRequest(
+    userUid: string,
+    id: string,
+  ): Promise<SecretRequestRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(vaultSecretRequests)
+        .where(and(eq(vaultSecretRequests.userUid, userUid), eq(vaultSecretRequests.id, id)))
+        .limit(1);
+      return rows[0] ? mapSecretRequestRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getSecretRequest failed", error);
+    }
+  }
+
+  async createSecretRequest(
+    userUid: string,
+    input: {
+      name: string;
+      path: string;
+      description?: string;
+      scope?: SecretScope;
+      allowedDeviceIds?: string[];
+      isOneTime?: boolean;
+      requestedBy: string;
+      ttlHours?: number;
+    },
+  ): Promise<SecretRequestRecord> {
+    try {
+      const now = Date.now();
+      const id = `sreq-${crypto.randomUUID().slice(0, 10)}`;
+      const expiresAt = new Date(now + (input.ttlHours ?? 24) * 60 * 60 * 1000).toISOString();
+      const inserted = await db
+        .insert(vaultSecretRequests)
+        .values({
+          id,
+          userUid,
+          name: input.name.trim(),
+          path: fallbackVaultPath(input.name, input.path),
+          description: (input.description ?? "").trim(),
+          scope: input.scope ?? "workspace",
+          allowedDeviceIdsJson: input.allowedDeviceIds ?? [],
+          isOneTime: Boolean(input.isOneTime),
+          status: "pending",
+          requestedBy: input.requestedBy.trim() || "mcp-client",
+          secretId: null,
+          expiresAt,
+          createdAt: new Date(now).toISOString(),
+          fulfilledAt: null,
+        })
+        .returning();
+      return mapSecretRequestRow(inserted[0]!);
+    } catch (error) {
+      throwDbError("createSecretRequest failed", error);
+    }
+  }
+
+  async fulfillSecretRequest(
+    userUid: string,
+    id: string,
+    secretId: string,
+  ): Promise<SecretRequestRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const rows = await db
+        .update(vaultSecretRequests)
+        .set({ status: "fulfilled", secretId, fulfilledAt: now })
+        .where(
+          and(
+            eq(vaultSecretRequests.userUid, userUid),
+            eq(vaultSecretRequests.id, id),
+            eq(vaultSecretRequests.status, "pending"),
+          ),
+        )
+        .returning();
+      return rows[0] ? mapSecretRequestRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("fulfillSecretRequest failed", error);
+    }
+  }
+
+  async cancelSecretRequest(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .update(vaultSecretRequests)
+        .set({ status: "cancelled" })
+        .where(and(eq(vaultSecretRequests.userUid, userUid), eq(vaultSecretRequests.id, id)))
+        .returning({ id: vaultSecretRequests.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("cancelSecretRequest failed", error);
     }
   }
 
@@ -2773,6 +3225,304 @@ export class MyShellSqliteRepository {
       return res.changes > 0;
     } catch (error) {
       throwDbError("deleteSshConnection failed", error);
+    }
+  }
+
+  // --- Workspace & Device 5-Level Trust Settings ---
+
+  async getWorkspaceTrustLevel(userUid: string): Promise<TrustLevel> {
+    try {
+      const rows = await db
+        .select({ trustLevel: workspaceSettings.trustLevel })
+        .from(workspaceSettings)
+        .where(eq(workspaceSettings.userUid, userUid))
+        .limit(1);
+      const val = rows[0]?.trustLevel;
+      if (val === 1 || val === 2 || val === 3 || val === 4 || val === 5) return val;
+      return 3;
+    } catch (error) {
+      throwDbError("getWorkspaceTrustLevel failed", error);
+    }
+  }
+
+  async setWorkspaceTrustLevel(userUid: string, level: TrustLevel): Promise<TrustLevel> {
+    try {
+      const now = new Date().toISOString();
+      await db
+        .insert(workspaceSettings)
+        .values({ userUid, trustLevel: level, updatedAt: now })
+        .onConflictDoUpdate({
+          target: workspaceSettings.userUid,
+          set: { trustLevel: level, updatedAt: now },
+        });
+      return level;
+    } catch (error) {
+      throwDbError("setWorkspaceTrustLevel failed", error);
+    }
+  }
+
+  async updateDeviceTrustLevel(
+    userUid: string,
+    deviceId: string,
+    trustLevel: TrustLevel | null,
+    policy?: DevicePolicyConfig,
+  ): Promise<DeviceRecord | undefined> {
+    try {
+      const patch: Partial<typeof devices.$inferInsert> = {
+        trustLevel,
+      };
+      if (policy) {
+        patch.policyMode = policy.mode;
+        patch.shellEnabled = policy.shellEnabled;
+        patch.allowedPaths = policy.allowedPaths;
+        patch.blockedCommands = policy.blockedCommands;
+        patch.requireApprovalFor = policy.requireApprovalFor;
+      }
+      const rows = await db
+        .update(devices)
+        .set(patch)
+        .where(and(eq(devices.userUid, userUid), eq(devices.id, deviceId)))
+        .returning();
+      return rows[0] ? mapDeviceRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateDeviceTrustLevel failed", error);
+    }
+  }
+
+  // --- Approval Grants (1h / always per device) ---
+
+  async listApprovalGrants(
+    userUid: string,
+    deviceId?: string,
+  ): Promise<ApprovalGrantRecord[]> {
+    try {
+      const conditions = [eq(approvalGrants.userUid, userUid)];
+      if (deviceId) conditions.push(eq(approvalGrants.deviceId, deviceId));
+      const rows = await db
+        .select()
+        .from(approvalGrants)
+        .where(and(...conditions))
+        .orderBy(desc(approvalGrants.createdAt));
+      return rows.map(mapApprovalGrantRow);
+    } catch (error) {
+      throwDbError("listApprovalGrants failed", error);
+    }
+  }
+
+  async createApprovalGrant(
+    userUid: string,
+    input: {
+      deviceId: string;
+      deviceName: string;
+      toolName: string;
+      risk: OperationRisk;
+      duration: Exclude<ApprovalDuration, "once">;
+      grantedBy: string;
+      expiresAt?: string;
+    },
+  ): Promise<ApprovalGrantRecord> {
+    try {
+      const id = `agr-${crypto.randomUUID().slice(0, 10)}`;
+      const now = new Date().toISOString();
+      const inserted = await db
+        .insert(approvalGrants)
+        .values({
+          id,
+          userUid,
+          deviceId: input.deviceId,
+          deviceName: input.deviceName,
+          toolName: input.toolName,
+          risk: input.risk,
+          duration: input.duration,
+          grantedBy: input.grantedBy,
+          createdAt: now,
+          expiresAt: input.expiresAt ?? null,
+          revokedAt: null,
+          status: "active",
+        })
+        .returning();
+      return mapApprovalGrantRow(inserted[0]!);
+    } catch (error) {
+      throwDbError("createApprovalGrant failed", error);
+    }
+  }
+
+  async revokeApprovalGrant(userUid: string, id: string): Promise<ApprovalGrantRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const rows = await db
+        .update(approvalGrants)
+        .set({ status: "revoked", revokedAt: now })
+        .where(and(eq(approvalGrants.userUid, userUid), eq(approvalGrants.id, id)))
+        .returning();
+      return rows[0] ? mapApprovalGrantRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("revokeApprovalGrant failed", error);
+    }
+  }
+
+  // --- Human-Confirmed Schedules ---
+
+  async listSchedules(userUid: string, status?: string): Promise<ScheduleRecord[]> {
+    try {
+      const conditions = [eq(schedules.userUid, userUid)];
+      if (status && status !== "all") {
+        conditions.push(eq(schedules.status, status));
+      }
+      const rows = await db
+        .select()
+        .from(schedules)
+        .where(and(...conditions))
+        .orderBy(desc(schedules.createdAt));
+      return rows.map(mapScheduleRow);
+    } catch (error) {
+      throwDbError("listSchedules failed", error);
+    }
+  }
+
+  async getSchedule(userUid: string, id: string): Promise<ScheduleRecord | undefined> {
+    try {
+      const rows = await db
+        .select()
+        .from(schedules)
+        .where(and(eq(schedules.userUid, userUid), eq(schedules.id, id)))
+        .limit(1);
+      return rows[0] ? mapScheduleRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("getSchedule failed", error);
+    }
+  }
+
+  async insertSchedule(
+    userUid: string,
+    input: {
+      name: string;
+      deviceId: string;
+      deviceName: string;
+      toolName: string;
+      risk: OperationRisk;
+      command?: string;
+      path?: string;
+      summary: string;
+      secretRefs: string[];
+      kind: ScheduleKind;
+      expression: string;
+      timezone: string;
+      status: ScheduleStatus;
+      createdByActor: string;
+      nextRunAt?: string | null;
+      confirmedAt?: string | null;
+      confirmedByUid?: string | null;
+    },
+  ): Promise<ScheduleRecord> {
+    try {
+      const id = `sch-${crypto.randomUUID().slice(0, 10)}`;
+      const now = new Date().toISOString();
+      const inserted = await db
+        .insert(schedules)
+        .values({
+          id,
+          userUid,
+          name: input.name.trim(),
+          deviceId: input.deviceId,
+          deviceName: input.deviceName,
+          toolName: input.toolName,
+          risk: input.risk,
+          command: input.command ?? null,
+          path: input.path ?? null,
+          summary: input.summary,
+          secretRefsJson: input.secretRefs,
+          kind: input.kind,
+          expression: input.expression,
+          timezone: input.timezone,
+          status: input.status,
+          createdByActor: input.createdByActor,
+          confirmedAt: input.confirmedAt ?? null,
+          confirmedByUid: input.confirmedByUid ?? null,
+          lastRunAt: null,
+          nextRunAt: input.nextRunAt ?? null,
+          lastOutcome: null,
+          missedCount: 0,
+          lastJobId: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      return mapScheduleRow(inserted[0]!);
+    } catch (error) {
+      throwDbError("insertSchedule failed", error);
+    }
+  }
+
+  async updateSchedule(
+    userUid: string,
+    id: string,
+    patch: {
+      status?: ScheduleStatus;
+      confirmedAt?: string | null;
+      confirmedByUid?: string | null;
+      lastRunAt?: string | null;
+      nextRunAt?: string | null;
+      lastOutcome?: ScheduleOutcome | null;
+      missedCount?: number;
+      lastJobId?: string | null;
+      name?: string;
+      expression?: string;
+      timezone?: string;
+      kind?: ScheduleKind;
+      secretRefs?: string[];
+    },
+  ): Promise<ScheduleRecord | undefined> {
+    try {
+      const updateSet: Partial<typeof schedules.$inferInsert> = {
+        updatedAt: new Date().toISOString(),
+      };
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.confirmedAt !== undefined) updateSet.confirmedAt = patch.confirmedAt;
+      if (patch.confirmedByUid !== undefined) updateSet.confirmedByUid = patch.confirmedByUid;
+      if (patch.lastRunAt !== undefined) updateSet.lastRunAt = patch.lastRunAt;
+      if (patch.nextRunAt !== undefined) updateSet.nextRunAt = patch.nextRunAt;
+      if (patch.lastOutcome !== undefined) updateSet.lastOutcome = patch.lastOutcome;
+      if (patch.missedCount !== undefined) updateSet.missedCount = patch.missedCount;
+      if (patch.lastJobId !== undefined) updateSet.lastJobId = patch.lastJobId;
+      if (patch.name !== undefined) updateSet.name = patch.name;
+      if (patch.expression !== undefined) updateSet.expression = patch.expression;
+      if (patch.timezone !== undefined) updateSet.timezone = patch.timezone;
+      if (patch.kind !== undefined) updateSet.kind = patch.kind;
+      if (patch.secretRefs !== undefined) updateSet.secretRefsJson = patch.secretRefs;
+
+      const rows = await db
+        .update(schedules)
+        .set(updateSet)
+        .where(and(eq(schedules.userUid, userUid), eq(schedules.id, id)))
+        .returning();
+      return rows[0] ? mapScheduleRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateSchedule failed", error);
+    }
+  }
+
+  async deleteSchedule(userUid: string, id: string): Promise<boolean> {
+    try {
+      const rows = await db
+        .delete(schedules)
+        .where(and(eq(schedules.userUid, userUid), eq(schedules.id, id)))
+        .returning({ id: schedules.id });
+      return rows.length > 0;
+    } catch (error) {
+      throwDbError("deleteSchedule failed", error);
+    }
+  }
+
+  async listAllDueSchedules(nowIso: string): Promise<Array<{ userUid: string; schedule: ScheduleRecord }>> {
+    try {
+      const rows = await db
+        .select()
+        .from(schedules)
+        .where(and(eq(schedules.status, "active"), lt(schedules.nextRunAt, nowIso)));
+      return rows.map((row) => ({ userUid: row.userUid, schedule: mapScheduleRow(row) }));
+    } catch (error) {
+      throwDbError("listAllDueSchedules failed", error);
     }
   }
 }

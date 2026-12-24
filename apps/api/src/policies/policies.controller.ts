@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -9,7 +10,8 @@ import {
   Post,
   UseGuards,
 } from "@nestjs/common";
-import type { DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
+import type { DevicePolicyConfig, OperationRisk, TrustLevel } from "@myshell/contracts";
+import { isValidTrustLevel, TRUST_LEVEL_PRESETS } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -17,6 +19,43 @@ import { MyShellStore } from "../store/myshell.store.js";
 @Controller("v1/policies")
 export class PoliciesController {
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
+  @Get("workspace/trust")
+  async getWorkspaceTrust(@CurrentUid() uid: string) {
+    const trustLevel = await this.store.getWorkspaceTrustLevel(uid);
+    return { trustLevel, presets: Object.values(TRUST_LEVEL_PRESETS) };
+  }
+
+  @Patch("workspace/trust")
+  async updateWorkspaceTrust(
+    @CurrentUid() uid: string,
+    @Body() body: { trustLevel?: TrustLevel },
+  ) {
+    if (!isValidTrustLevel(body?.trustLevel)) {
+      throw new BadRequestException({ error: "invalid-trust-level" });
+    }
+    const trustLevel = await this.store.setWorkspaceTrustLevel(uid, body.trustLevel);
+    return { trustLevel, preset: TRUST_LEVEL_PRESETS[trustLevel] };
+  }
+
+  @Patch(":deviceId/trust")
+  async updateDeviceTrust(
+    @CurrentUid() uid: string,
+    @Param("deviceId") deviceId: string,
+    @Body() body: { trustLevel?: TrustLevel | null },
+  ) {
+    const raw = body?.trustLevel;
+    if (raw !== null && raw !== undefined && !isValidTrustLevel(raw)) {
+      throw new BadRequestException({ error: "invalid-trust-level" });
+    }
+    const device = await this.store.updateDeviceTrustLevel(
+      uid,
+      deviceId,
+      raw === undefined ? null : raw,
+    );
+    if (!device) throw new NotFoundException({ error: "device-not-found", deviceId });
+    return { device };
+  }
 
   @Get(":deviceId")
   async getPolicy(@CurrentUid() uid: string, @Param("deviceId") deviceId: string) {

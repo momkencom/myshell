@@ -1,13 +1,24 @@
 import type { DevicePluginRuntimePayload, DevicePolicyConfig, OperationRisk } from "@myshell/contracts";
 import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
+import {
+  executeDeviceBackupCreate,
+  executeDeviceBackupPrune,
+  executeDeviceBackupVerify,
+} from "./backup.js";
 import { executePlaywrightOperation } from "./browser.js";
 import { collectHostMetrics } from "./metrics.js";
 import { executeDevicePluginOperation } from "./plugins.js";
+import {
+  AgentTunnelManager,
+  probeLoopbackTcpPort,
+  type TunnelStreamOutboundFrame,
+} from "./tunnel.js";
 
 export interface LocalAgentExecutionInput {
   toolName: string;
   toolGroup: string;
   risk: OperationRisk;
+  path?: string;
   url?: string;
   selector?: string;
   text?: string;
@@ -18,6 +29,9 @@ export interface LocalAgentExecutionInput {
   approvalGranted?: boolean;
   source?: "mcp" | "console" | "internal";
   policy: DevicePolicyConfig;
+  tunnelManager?: AgentTunnelManager;
+  sendTunnelFrame?: (frame: TunnelStreamOutboundFrame) => void;
+  agentFallbackKey?: string;
 }
 
 export interface LocalAgentExecutionOutput {
@@ -49,9 +63,24 @@ const SUPPORTED_PROXY_TOOLS = new Set([
   "proxy.http_request",
 ]);
 
+const SUPPORTED_BACKUP_TOOLS = new Set([
+  "backup.create",
+  "backup.verify",
+  "backup.prune",
+]);
+
+const SUPPORTED_TUNNEL_TOOLS = new Set([
+  "tunnel.open",
+  "tunnel.close",
+  "tunnel.probe",
+]);
+
+const fallbackTunnelManager = new AgentTunnelManager();
+
 /**
  * The Agent runtime supports browser automation, read-only host metrics,
- * proxy tunnel endpoints, and policy-gated managed Device Plugins.
+ * proxy tunnel endpoints, confined encrypted backups, loopback port forwarding,
+ * and policy-gated managed Device Plugins.
  */
 export async function executeLocalOsOperation(
   input: LocalAgentExecutionInput,
@@ -66,11 +95,15 @@ export async function executeLocalOsOperation(
 
   const isPluginTool = SUPPORTED_PLUGIN_TOOLS.has(input.toolName);
   const isProxyTool = SUPPORTED_PROXY_TOOLS.has(input.toolName);
+  const isBackupTool = SUPPORTED_BACKUP_TOOLS.has(input.toolName);
+  const isTunnelTool = SUPPORTED_TUNNEL_TOOLS.has(input.toolName);
   if (
     input.toolName !== "metrics.snapshot" &&
     !supportedBrowserTools.has(input.toolName) &&
     !isPluginTool &&
-    !isProxyTool
+    !isProxyTool &&
+    !isBackupTool &&
+    !isTunnelTool
   ) {
     return {
       allowed: false,
@@ -104,6 +137,92 @@ export async function executeLocalOsOperation(
         };
       }
       return await executeDevicePluginOperation(input.toolName, input.pluginPayload);
+    }
+
+    if (input.toolName === "backup.create") {
+      const res = await executeDeviceBackupCreate({
+        policy: input.policy,
+        ...(input.content !== undefined ? { rawContent: input.content } : {}),
+        ...(input.path !== undefined ? { targetPath: input.path } : {}),
+        ...(input.agentFallbackKey !== undefined ? { agentFallbackKey: input.agentFallbackKey } : {}),
+      });
+      return {
+        ...res,
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+
+    if (input.toolName === "backup.verify") {
+      const res = await executeDeviceBackupVerify({
+        ...(input.content !== undefined ? { rawContent: input.content } : {}),
+        ...(input.agentFallbackKey !== undefined ? { agentFallbackKey: input.agentFallbackKey } : {}),
+      });
+      return {
+        ...res,
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+
+    if (input.toolName === "backup.prune") {
+      const res = await executeDeviceBackupPrune({
+        ...(input.content !== undefined ? { rawContent: input.content } : {}),
+      });
+      return {
+        ...res,
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+
+    if (isTunnelTool) {
+      let payload: Record<string, unknown> = {};
+      if (input.content) {
+        try {
+          payload = JSON.parse(input.content) as Record<string, unknown>;
+        } catch {
+          return { allowed: false, reason: "invalid-tunnel-payload", redactedCount: 0, truncated: false };
+        }
+      }
+      const manager = input.tunnelManager ?? fallbackTunnelManager;
+      if (input.toolName === "tunnel.probe") {
+        const probe = await probeLoopbackTcpPort(payload["targetHost"] ?? "127.0.0.1", payload["targetPort"] ?? payload["remotePort"]);
+        return {
+          allowed: probe.ok,
+          reason: probe.ok ? "permitted" : probe.error ?? "probe-failed",
+          output: JSON.stringify(probe),
+          redactedCount: 0,
+          truncated: false,
+        };
+      }
+      if (input.toolName === "tunnel.open") {
+        const opened = manager.openTunnel({
+          tunnelId: String(payload["tunnelId"] ?? ""),
+          targetHost: payload["targetHost"] ?? "127.0.0.1",
+          targetPort: payload["targetPort"] ?? payload["remotePort"],
+          ttlMinutes: payload["ttlMinutes"],
+        });
+        if (!opened.ok) {
+          return { allowed: false, reason: opened.reason, redactedCount: 0, truncated: false };
+        }
+        return {
+          allowed: true,
+          reason: "permitted",
+          output: JSON.stringify(opened),
+          redactedCount: 0,
+          truncated: false,
+        };
+      }
+      // tunnel.close
+      const closed = manager.closeTunnel(String(payload["tunnelId"] ?? ""), input.sendTunnelFrame);
+      return {
+        allowed: true,
+        reason: "permitted",
+        output: JSON.stringify({ ok: true, closed, tunnelId: String(payload["tunnelId"] ?? "") }),
+        redactedCount: 0,
+        truncated: false,
+      };
     }
 
     if (input.toolName === "metrics.snapshot") {

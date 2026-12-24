@@ -33,6 +33,8 @@ export interface DeviceMetricsRecord {
   collectedAt: string;
 }
 
+export type TrustLevel = 1 | 2 | 3 | 4 | 5;
+
 export interface DeviceRecord {
   id: string;
   name: string;
@@ -46,6 +48,7 @@ export interface DeviceRecord {
   activeSessionsCount: number;
   liveTunnelConnected?: boolean;
   metrics?: DeviceMetricsRecord;
+  trustLevel?: TrustLevel | null;
   policy: DevicePolicyConfig;
 }
 
@@ -94,6 +97,7 @@ export interface McpToolGroupRecord {
 }
 
 export type ApprovalStatus = "pending" | "approved" | "rejected";
+export type ApprovalDuration = "once" | "for_1h" | "always";
 
 export interface ApprovalExecutionPayload {
   source?: "mcp" | "console" | "internal";
@@ -114,6 +118,12 @@ export interface ApprovalExecutionPayload {
   marketplaceAction?: string;
   marketplaceToolName?: string;
   marketplaceArguments?: Record<string, unknown>;
+  engine?: string;
+  connectionId?: string;
+  localPort?: number;
+  remotePort?: number;
+  ttlMinutes?: number;
+  archivePath?: string;
 }
 
 export interface ApprovalRequestRecord {
@@ -131,6 +141,23 @@ export interface ApprovalRequestRecord {
   requestedBy: string;
   status: ApprovalStatus;
   reason: string;
+  duration?: ApprovalDuration;
+  expiresAt?: string;
+  approvalUrl?: string;
+}
+
+export interface ApprovalGrantRecord {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  toolName: string;
+  risk: OperationRisk;
+  duration: Exclude<ApprovalDuration, "once">;
+  grantedBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  status: "active" | "expired" | "revoked";
 }
 
 export interface McpClientTokenRecord {
@@ -165,14 +192,87 @@ export type SecretScope = "workspace" | "device" | "service";
 export interface SecretVaultRecord {
   id: string;
   name: string;
+  path: string;
+  environmentPrefix: string;
   description: string;
   scope: SecretScope;
   deviceId?: string;
+  allowedDeviceIds: string[];
   serviceId?: string;
+  isOneTime: boolean;
+  expiresAt?: string;
+  consumedAt?: string;
+  createdByActor?: string;
   version: number;
   maskedHint: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SecretVaultVersionRecord {
+  id: string;
+  secretId: string;
+  version: number;
+  maskedHint: string;
+  createdBy: string;
+  note?: string;
+  createdAt: string;
+}
+
+export type SecretRequestStatus = "pending" | "fulfilled" | "cancelled" | "expired";
+
+export interface SecretRequestRecord {
+  id: string;
+  name: string;
+  path: string;
+  description: string;
+  scope: SecretScope;
+  allowedDeviceIds: string[];
+  isOneTime: boolean;
+  status: SecretRequestStatus;
+  requestedBy: string;
+  secretId?: string;
+  entryUrl?: string;
+  expiresAt: string;
+  createdAt: string;
+  fulfilledAt?: string;
+}
+
+export type ScheduleKind = "cron" | "interval";
+export type ScheduleStatus = "awaiting_confirmation" | "active" | "paused";
+export type ScheduleOutcome =
+  | "completed"
+  | "failed"
+  | "skipped-overlap"
+  | "skipped-missed"
+  | "awaiting-approval";
+
+export interface ScheduleRecord {
+  id: string;
+  name: string;
+  deviceId: string;
+  deviceName: string;
+  toolName: string;
+  risk: OperationRisk;
+  command?: string;
+  path?: string;
+  summary: string;
+  secretRefs: string[];
+  kind: ScheduleKind;
+  expression: string;
+  timezone: string;
+  status: ScheduleStatus;
+  createdByActor: string;
+  confirmedAt?: string;
+  confirmedByUid?: string;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastOutcome?: ScheduleOutcome;
+  missedCount: number;
+  lastJobId?: string;
+  createdAt: string;
+  updatedAt: string;
+  confirmUrl?: string;
 }
 
 export type EnvScope = "workspace" | "device" | "service" | "ai-readable";
@@ -490,6 +590,10 @@ export interface PlatformOverviewResponse {
   healthyServices?: number;
   totalVaultSecrets?: number;
   totalEnvVars?: number;
+  pendingSecretRequests?: number;
+  activeApprovalGrants?: number;
+  schedulesAwaitingConfirmation?: number;
+  workspaceTrustLevel?: TrustLevel;
   devices: DeviceRecord[];
   pairingSessions: PairingSessionRecord[];
   recentAuditEvents: AuditEventRecord[];

@@ -4,12 +4,14 @@ import type { DevicePluginRuntimePayload, DevicePolicyConfig, OperationRisk } fr
 import { hashAgentTokenForApproval, verifyApprovalToken } from "@myshell/security";
 import { executeLocalOsOperation, type LocalAgentExecutionInput, type LocalAgentExecutionOutput } from "./runtime.js";
 import { collectHostMetrics } from "./metrics.js";
+import { AgentTunnelManager, type TunnelStreamInboundFrame } from "./tunnel.js";
 
 export interface AgentWireCommand {
   toolName: string;
   toolGroup: string;
   risk: OperationRisk;
   policy: DevicePolicyConfig;
+  path?: string;
   url?: string;
   selector?: string;
   text?: string;
@@ -38,6 +40,12 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "metrics.snapshot",
   "proxy.probe",
   "proxy.http_request",
+  "backup.create",
+  "backup.verify",
+  "backup.prune",
+  "tunnel.open",
+  "tunnel.close",
+  "tunnel.probe",
   "plugin.install",
   "plugin.start",
   "plugin.stop",
@@ -77,6 +85,7 @@ export function isValidExecuteEnvelope(
   if (!Number.isFinite(expiry) || expiry <= now || expiry > now + 5 * 60_000) return false;
 
   const payload = envelope.payload as Partial<AgentWireCommand>;
+  const contentCap = payload.toolName === "backup.create" ? 4_194_304 : 262_144;
   if (
     typeof payload.toolName !== "string" ||
     !ALLOWED_AGENT_TOOLS.has(payload.toolName) ||
@@ -84,12 +93,13 @@ export function isValidExecuteEnvelope(
     !["read", "write", "destructive", "privileged"].includes(payload.risk as string) ||
     typeof payload.policy !== "object" ||
     payload.policy === null ||
+    !boundedString(payload.path, 512) ||
     !boundedString(payload.url, 2_048) ||
     !boundedString(payload.selector, 2_048) ||
     !boundedString(payload.text, 16_384) ||
     !boundedString(payload.sessionId, 128) ||
     (payload.fullPage !== undefined && typeof payload.fullPage !== "boolean") ||
-    !boundedString(payload.content, 262_144) ||
+    !boundedString(payload.content, contentCap) ||
     (payload.pluginPayload !== undefined &&
       (typeof payload.pluginPayload !== "object" || payload.pluginPayload === null)) ||
     !boundedString(payload.approvalToken, 1_024) ||
@@ -142,6 +152,7 @@ export class AgentWebSocketClient {
   private reconnectAttempt = 0;
   private activeExecutions = 0;
   private readonly consumedApprovalNonces = new Set<string>();
+  private readonly tunnelManager = new AgentTunnelManager();
 
   constructor(private readonly options: AgentClientOptions) {
     validateUrl(options.url);
@@ -167,6 +178,7 @@ export class AgentWebSocketClient {
     this.stopped = true;
     this.connectionGeneration += 1;
     this.clearTimers();
+    this.tunnelManager.closeAll();
     const socket = this.socket;
     this.socket = undefined;
     this.connecting = false;
@@ -203,7 +215,7 @@ export class AgentWebSocketClient {
           Authorization: `Bearer ${token}`,
           "X-MyShell-Device-Id": this.options.deviceId,
         },
-        maxPayload: 1_048_576,
+        maxPayload: 8_388_608,
         perMessageDeflate: false,
       });
       this.socket = socket;
@@ -266,10 +278,31 @@ export class AgentWebSocketClient {
 
   private async handleMessage(socket: WebSocket, raw: string): Promise<void> {
     if (this.socket !== socket || this.stopped) return;
-    let message: { type?: string; envelope?: ExecuteEnvelope };
+    let message: {
+      type?: string;
+      envelope?: ExecuteEnvelope;
+      tunnelId?: string;
+      streamId?: string;
+      chunkBase64?: string;
+      reason?: string;
+    };
     try {
       message = JSON.parse(raw) as typeof message;
     } catch {
+      return;
+    }
+    if (
+      (message.type === "tunnel_stream_open" ||
+        message.type === "tunnel_stream_data" ||
+        message.type === "tunnel_stream_close") &&
+      typeof message.tunnelId === "string" &&
+      typeof message.streamId === "string"
+    ) {
+      this.tunnelManager.handleStreamFrame(message as TunnelStreamInboundFrame, (outbound) => {
+        if (this.socket === socket && socket.readyState === WebSocket.OPEN && !this.stopped) {
+          socket.send(JSON.stringify(outbound), () => undefined);
+        }
+      });
       return;
     }
     if (message.type !== "execute" || !isValidExecuteEnvelope(message.envelope, this.options.deviceId)) {
@@ -299,35 +332,40 @@ export class AgentWebSocketClient {
     let response: LocalAgentExecutionOutput;
     try {
       const localPolicy = await this.options.getPolicy();
+      const agentToken = await this.readCredential();
       let verifiedApproval = false;
-      if (payload.approvalToken) {
-        const agentToken = await this.readCredential();
-        if (agentToken) {
-          const pluginAction = payload.toolName.startsWith("plugin.")
-            ? payload.toolName.slice("plugin.".length)
-            : undefined;
-          const check = verifyApprovalToken(
-            hashAgentTokenForApproval(agentToken),
-            payload.approvalToken,
-            {
-              deviceId: this.options.deviceId,
-              toolName: payload.toolName,
-              ...(payload.pluginPayload?.pluginId !== undefined
-                ? { pluginId: payload.pluginPayload.pluginId }
-                : {}),
-              ...(pluginAction !== undefined ? { pluginAction } : {}),
-              ...(payload.pluginPayload?.toolName !== undefined
-                ? { pluginToolName: payload.pluginPayload.toolName }
-                : {}),
-            },
-            this.consumedApprovalNonces,
-          );
-          verifiedApproval = check.valid;
-        }
+      if (payload.approvalToken && agentToken) {
+        const pluginAction = payload.toolName.startsWith("plugin.")
+          ? payload.toolName.slice("plugin.".length)
+          : undefined;
+        const check = verifyApprovalToken(
+          hashAgentTokenForApproval(agentToken),
+          payload.approvalToken,
+          {
+            deviceId: this.options.deviceId,
+            toolName: payload.toolName,
+            ...(payload.pluginPayload?.pluginId !== undefined
+              ? { pluginId: payload.pluginPayload.pluginId }
+              : {}),
+            ...(pluginAction !== undefined ? { pluginAction } : {}),
+            ...(payload.pluginPayload?.toolName !== undefined
+              ? { pluginToolName: payload.pluginPayload.toolName }
+              : {}),
+          },
+          this.consumedApprovalNonces,
+        );
+        verifiedApproval = check.valid;
       }
       const input: LocalAgentExecutionInput = {
         ...payload,
         policy: localPolicy,
+        tunnelManager: this.tunnelManager,
+        sendTunnelFrame: (outbound) => {
+          if (this.socket === socket && socket.readyState === WebSocket.OPEN && !this.stopped) {
+            socket.send(JSON.stringify(outbound), () => undefined);
+          }
+        },
+        ...(agentToken ? { agentFallbackKey: hashAgentTokenForApproval(agentToken) } : {}),
         // Never trust a bare boolean over the relay; require a valid HMAC-signed,
         // short-lived approval token bound to this device, tool, and plugin action.
         approvalGranted: verifiedApproval,
@@ -365,6 +403,7 @@ export class AgentWebSocketClient {
     this.socket = undefined;
     this.connecting = false;
     this.clearTimers();
+    this.tunnelManager.closeAll();
     if (this.stopped) return;
     this.options.onState?.("disconnected");
     this.scheduleReconnect();

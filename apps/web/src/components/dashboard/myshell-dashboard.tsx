@@ -8,6 +8,7 @@ import {
   ArrowRight,
   Boxes,
   Blocks,
+  CalendarClock,
   Check,
   Copy,
   Cpu,
@@ -69,9 +70,11 @@ import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
 import { ServiceConnectionsSection } from "./service-connections-section";
+import { McpToolSuiteSection } from "./mcp-tool-suite-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
+import { SchedulesSection } from "./schedules-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
 import { CommandPalette } from "./command-palette";
@@ -83,6 +86,7 @@ export type NavTab =
   | "deviceDetail"
   | "mcpConnections"
   | "vault"
+  | "schedules"
   | "env"
   | "audit"
   | "users";
@@ -93,6 +97,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   telemetry: "/telemetry",
   mcpConnections: "/mcp-connections",
   vault: "/vault",
+  schedules: "/schedules",
   env: "/env",
   audit: "/audit",
   users: "/accounts",
@@ -118,6 +123,7 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/devices") return { tab: "devices" };
   if (pathname === "/telemetry") return { tab: "telemetry" };
   if (pathname === "/vault") return { tab: "vault" };
+  if (pathname === "/schedules") return { tab: "schedules" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
   if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
@@ -661,6 +667,7 @@ export function MyShellDashboard() {
       groupLabel: t.navGroups.securityAndConfig,
       items: [
         { id: "vault", label: t.nav.vault, icon: Lock },
+        { id: "schedules", label: locale === "ar" ? "الجداول" : "Schedules", icon: CalendarClock },
         { id: "env", label: t.nav.env, icon: SlidersHorizontal },
         { id: "audit", label: t.nav.audit, icon: FileCheck2 },
       ],
@@ -703,6 +710,13 @@ export function MyShellDashboard() {
       desc: locale === "ar" ? "إدارة خوادم MCP التي أضفتها يدوياً واكتشاف أدواتها والتحكم في صلاحياتها." : "Manage manually configured MCP endpoints, discover their tools, and control each connection allow-list.",
     },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
+    schedules: {
+      title: locale === "ar" ? "الجداول المجدولة" : "Schedules",
+      desc:
+        locale === "ar"
+          ? "مهام مجدولة تبدأ متوقفة حتى يؤكدها المالك وتُحقن أسرارها وقت التنفيذ فقط."
+          : "Scheduled tasks paused until confirmed by a human owner, with vault refs injected at runtime.",
+    },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
     users: {
@@ -730,7 +744,11 @@ export function MyShellDashboard() {
               const badgeCount =
                 item.id === "audit" && overview && overview.pendingApprovals > 0
                   ? overview.pendingApprovals
-                  : 0;
+                  : item.id === "vault" && overview && (overview.pendingSecretRequests ?? 0) > 0
+                    ? overview.pendingSecretRequests ?? 0
+                    : item.id === "schedules" && overview && (overview.schedulesAwaitingConfirmation ?? 0) > 0
+                      ? overview.schedulesAwaitingConfirmation ?? 0
+                      : 0;
               return (
                 <button
                   key={item.id}
@@ -782,7 +800,11 @@ export function MyShellDashboard() {
         const badgeCount =
           item.id === "audit" && overview && overview.pendingApprovals > 0
             ? overview.pendingApprovals
-            : 0;
+            : item.id === "vault" && overview && (overview.pendingSecretRequests ?? 0) > 0
+              ? overview.pendingSecretRequests ?? 0
+              : item.id === "schedules" && overview && (overview.schedulesAwaitingConfirmation ?? 0) > 0
+                ? overview.schedulesAwaitingConfirmation ?? 0
+                : 0;
         return (
           <Tooltip key={item.id}>
             <TooltipTrigger asChild>
@@ -1638,6 +1660,7 @@ export function MyShellDashboard() {
                     onSelectDevice={handleSelectDevice}
                     onNavigate={navigateTab}
                     onOpenPairing={() => setPairingOpen(true)}
+                    onUpdated={fetchOverview}
                   />
                 )}
                 {activeTab === "devices" && (
@@ -1650,7 +1673,10 @@ export function MyShellDashboard() {
                   />
                 )}
                 {activeTab === "mcpConnections" && (
-                  <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                  <>
+                    <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                    <McpToolSuiteSection devices={overview.devices} />
+                  </>
                 )}
                 {activeTab === "telemetry" && (
                   <TelemetrySection
@@ -1664,6 +1690,7 @@ export function MyShellDashboard() {
                     device={detailDevice}
                     devices={overview.devices}
                     subPage={deviceSubPage}
+                    workspaceTrustLevel={overview.workspaceTrustLevel ?? 2}
                     loadingDevice={detailDeviceLoading}
                     onUpdated={refreshDetailAndOverview}
                     onOpenPairing={() => setPairingOpen(true)}
@@ -1671,19 +1698,28 @@ export function MyShellDashboard() {
                 )}
 
                 {activeTab === "vault" && (
-                  <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
+                  <React.Suspense fallback={null}>
+                    <VaultSection devices={overview.devices} onUpdated={fetchOverview} />
+                  </React.Suspense>
+                )}
+                {activeTab === "schedules" && (
+                  <React.Suspense fallback={null}>
+                    <SchedulesSection devices={overview.devices} onUpdated={fetchOverview} />
+                  </React.Suspense>
                 )}
                 {activeTab === "env" && (
                   <EnvSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "audit" && (
-                  <AuditSection
-                    events={overview.recentAuditEvents}
-                    approvals={overview.approvalRequests}
-                    jobs={overview.jobs}
-                    devices={overview.devices}
-                    onUpdated={fetchOverview}
-                  />
+                  <React.Suspense fallback={null}>
+                    <AuditSection
+                      events={overview.recentAuditEvents}
+                      approvals={overview.approvalRequests}
+                      jobs={overview.jobs}
+                      devices={overview.devices}
+                      onUpdated={fetchOverview}
+                    />
+                  </React.Suspense>
                 )}
                 {activeTab === "users" && (
                   <div className="space-y-6">

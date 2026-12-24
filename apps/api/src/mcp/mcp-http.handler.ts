@@ -1,12 +1,387 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
+import type { OperationRisk, ScheduleKind, SecretScope } from "@myshell/contracts";
+import {
+  MCP_SUITE_SCOPES,
+  TERMALIN_MCP_PARITY_CATALOG,
+  type TermalinParityToolSpec,
+} from "@myshell/security";
 import type { MyShellStore } from "../store/myshell.store.js";
+import { executeMcpSuiteTool, type McpSuiteStore } from "./mcp-suite-executor.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2025-11-25"]);
 
+export const MCP_SUPPORTED_SCOPES = MCP_SUITE_SCOPES;
+
 type VerifiedMcpToken = Awaited<ReturnType<MyShellStore["verifyMcpToken"]>>;
-type McpStore = Pick<MyShellStore, "verifyMcpToken" | "listDevices" | "getDevice">;
+type McpStore = Pick<MyShellStore, "verifyMcpToken" | "listDevices" | "getDevice"> &
+  McpSuiteStore &
+  Partial<
+    Pick<
+      MyShellStore,
+      | "listJobs"
+      | "getOverview"
+      | "listServiceConnections"
+      | "listVaultSecrets"
+      | "createSecretRequest"
+      | "createManualApprovalRequest"
+      | "listSchedules"
+      | "createSchedule"
+      | "relay"
+      | "getDecryptedVaultSecret"
+      | "getDecryptedVaultSecretByPath"
+    >
+  >;
 type JsonRpcRequest = { jsonrpc?: unknown; id?: string | number | null; method?: unknown; params?: unknown };
+
+interface ToolEntry {
+  scope: (typeof MCP_SUPPORTED_SCOPES)[number];
+  definition: {
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+  };
+}
+
+const TOOL_CATALOG: ToolEntry[] = [
+  {
+    scope: "devices:read",
+    definition: {
+      name: "myshell.list_devices",
+      description: "List devices owned by the authenticated MyShell workspace. Returns only non-secret device metadata.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    scope: "devices:read",
+    definition: {
+      name: "myshell.get_device",
+      description: "Get non-secret status and metadata for one device owned by the authenticated MyShell workspace.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string", minLength: 1, maxLength: 128 } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "metrics:read",
+    definition: {
+      name: "myshell.get_device_metrics",
+      description: "Get read-only CPU, RAM, disk, and uptime telemetry for a workspace device.",
+      inputSchema: {
+        type: "object",
+        properties: { deviceId: { type: "string", minLength: 1, maxLength: 128 } },
+        required: ["deviceId"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "metrics:read",
+    definition: {
+      name: "myshell.get_account_limits",
+      description: "Get read-only workspace counts, pending approvals, secret requests, and schedule awaiting-confirmation counters.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    scope: "jobs:read",
+    definition: {
+      name: "myshell.list_jobs",
+      description: "List recent jobs in the workspace with status and actor attribution.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", maxLength: 128 },
+          status: { type: "string", enum: ["queued", "running", "completed", "failed", "cancelled"] },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "jobs:read",
+    definition: {
+      name: "myshell.get_job",
+      description: "Get read-only details and output status for a single workspace job.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string", minLength: 1, maxLength: 128 } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "connections:read",
+    definition: {
+      name: "myshell.list_mcp_connections",
+      description: "Discover manually configured MCP connections and their allowlisted tool names (never tokens or secrets).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    scope: "vault:metadata",
+    definition: {
+      name: "myshell.list_vault_refs",
+      description: "List path-scoped Vault secret metadata (paths, versions, scopes, device allowlists). Never returns secret values.",
+      inputSchema: {
+        type: "object",
+        properties: { prefix: { type: "string", maxLength: 128 } },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "secrets:request",
+    definition: {
+      name: "myshell.request_secret",
+      description: "Create a secret-entry request and return a clickable web link so the user can enter credentials in the browser instead of chat.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 128 },
+          path: { type: "string", maxLength: 160 },
+          description: { type: "string", maxLength: 280 },
+          scope: { type: "string", enum: ["workspace", "device", "service"] },
+          allowedDeviceIds: { type: "array", items: { type: "string" } },
+          isOneTime: { type: "boolean" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "approvals:request",
+    definition: {
+      name: "myshell.request_approval",
+      description: "Create a human-in-the-loop approval request and return a clickable web approval link directly in chat output where the owner can allow once, for 1 hour, always per device, or reject. Always display the returned link verbatim to the user.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          toolName: { type: "string", minLength: 1, maxLength: 128 },
+          risk: { type: "string", enum: ["read", "write", "destructive", "privileged"] },
+          command: { type: "string", maxLength: 280 },
+          path: { type: "string", maxLength: 280 },
+          reason: { type: "string", maxLength: 280 },
+        },
+        required: ["deviceId", "toolName"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "schedules:read",
+    definition: {
+      name: "myshell.list_schedules",
+      description: "List workspace schedules, including paused schedules awaiting human confirmation.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    scope: "schedules:propose",
+    definition: {
+      name: "myshell.propose_schedule",
+      description: "Propose a recurring cron/interval schedule strictly paused until a human confirms it in the MyShell dashboard.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 128 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          toolName: { type: "string", minLength: 1, maxLength: 128 },
+          risk: { type: "string", enum: ["read", "write", "destructive", "privileged"] },
+          kind: { type: "string", enum: ["cron", "interval"] },
+          expression: { type: "string", minLength: 1, maxLength: 64 },
+          timezone: { type: "string", maxLength: 64 },
+          command: { type: "string", maxLength: 280 },
+          path: { type: "string", maxLength: 280 },
+          summary: { type: "string", maxLength: 280 },
+          secretRefs: { type: "array", items: { type: "string" } },
+        },
+        required: ["name", "deviceId", "toolName", "kind", "expression"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "backups:read",
+    definition: {
+      name: "myshell.backup_verify",
+      description:
+        "Cryptographically verify an encrypted backup archive via the connected device agent (SHA-256 checksum & AES-256-GCM auth tag).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          archiveId: { type: "string", minLength: 1, maxLength: 128 },
+          id: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "backups:control",
+    definition: {
+      name: "myshell.backup_job_run",
+      description:
+        "Run an owner-confirmed automated backup job immediately on its connected MyShell device and apply retention pruning.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          jobId: { type: "string", minLength: 1, maxLength: 128 },
+          id: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "tunnels:control",
+    definition: {
+      name: "myshell.tunnel_status",
+      description:
+        "Inspect live loopback tunnel runtime metrics (assigned local port, active connections, forwarded bytes, TTL countdown) and optionally TCP-probe the target.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          tunnelId: { type: "string", minLength: 1, maxLength: 128 },
+          id: { type: "string", minLength: 1, maxLength: 128 },
+          probe: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+const CORE_TOOL_NAMES = new Set(TOOL_CATALOG.map((entry) => entry.definition.name));
+
+function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unknown> {
+  if (spec.myshellName === "myshell.generate_password") {
+    return {
+      type: "object",
+      properties: {
+        length: { type: "number", minimum: 12, maximum: 128 },
+        includeSymbols: { type: "boolean" },
+      },
+      additionalProperties: false,
+    };
+  }
+  if (spec.myshellName === "myshell.data_query") {
+    return {
+      type: "object",
+      properties: {
+        connectionId: { type: "string", maxLength: 128 },
+        sql: { type: "string", minLength: 1, maxLength: 4096 },
+        explain: { type: "boolean" },
+      },
+      required: ["sql"],
+      additionalProperties: false,
+    };
+  }
+  if (spec.myshellName === "myshell.data_schema") {
+    return {
+      type: "object",
+      properties: {
+        connectionId: { type: "string", maxLength: 128 },
+        schema: { type: "string", maxLength: 128 },
+        table: { type: "string", minLength: 1, maxLength: 128 },
+      },
+      required: ["table"],
+      additionalProperties: false,
+    };
+  }
+  if (spec.myshellName === "myshell.data_tables") {
+    return {
+      type: "object",
+      properties: {
+        connectionId: { type: "string", maxLength: 128 },
+        schema: { type: "string", maxLength: 128 },
+      },
+      additionalProperties: false,
+    };
+  }
+  if (spec.category === "web_links") {
+    return {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        deviceId: { type: "string" },
+        name: { type: "string" },
+        url: { type: "string" },
+        category: { type: "string" },
+        notes: { type: "string" },
+      },
+      additionalProperties: false,
+    };
+  }
+  return {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      deviceId: { type: "string" },
+      deviceIds: { type: "array", items: { type: "string" } },
+      jobId: { type: "string" },
+      archiveId: { type: "string" },
+      sessionId: { type: "string" },
+      tunnelId: { type: "string" },
+      connectionId: { type: "string" },
+      engine: { type: "string", enum: ["filesystem", "sqlite", "postgres", "mysql"] },
+      command: { type: "string" },
+      input: { type: "string" },
+      path: { type: "string" },
+      destination: { type: "string" },
+      targetPath: { type: "string" },
+      content: { type: "string" },
+      oldText: { type: "string" },
+      newText: { type: "string" },
+      query: { type: "string" },
+      name: { type: "string" },
+      label: { type: "string" },
+      url: { type: "string" },
+      selector: { type: "string" },
+      program: { type: "string" },
+      summary: { type: "string" },
+      status: { type: "string" },
+      scheduleExpression: { type: "string" },
+      encryptionRef: { type: "string" },
+      retentionCount: { type: "number" },
+      localPort: { type: "number" },
+      remoteHost: { type: "string" },
+      remotePort: { type: "number" },
+      ttlMinutes: { type: "number" },
+      protocol: { type: "string" },
+      probe: { type: "boolean" },
+      limit: { type: "number" },
+      width: { type: "number" },
+      height: { type: "number" },
+      x: { type: "number" },
+      y: { type: "number" },
+      deltaY: { type: "number" },
+      text: { type: "string" },
+      key: { type: "string" },
+    },
+    additionalProperties: false,
+  };
+}
+
+for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
+  if (CORE_TOOL_NAMES.has(spec.myshellName)) continue;
+  TOOL_CATALOG.push({
+    scope: spec.scope,
+    definition: {
+      name: spec.myshellName,
+      description: `${spec.description} (Termalin parity: ${spec.termalinName}, phase ${spec.phase}, risk: ${spec.risk})`,
+      inputSchema: buildSuiteToolSchema(spec),
+    },
+  });
+}
+
+const TOOL_MAP = new Map<string, ToolEntry>(TOOL_CATALOG.map((entry) => [entry.definition.name, entry]));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -95,57 +470,297 @@ function safeDevice(device: Awaited<ReturnType<MyShellStore["getDevice"]>>) {
   };
 }
 
-function toolDefinitions() {
-  return [
-    {
-      name: "myshell.list_devices",
-      description: "List devices owned by the authenticated MyShell workspace. Returns only non-secret device metadata.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    },
-    {
-      name: "myshell.get_device",
-      description: "Get non-secret status and metadata for one device owned by the authenticated MyShell workspace.",
-      inputSchema: {
-        type: "object",
-        properties: { id: { type: "string", minLength: 1, maxLength: 128 } },
-        required: ["id"],
-        additionalProperties: false,
-      },
-    },
-  ];
+function textResult(payload: unknown, isError = false) {
+  return {
+    content: [{ type: "text" as const, text: typeof payload === "string" ? payload : JSON.stringify(payload) }],
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function linkResult(text: string, structuredContent: Record<string, unknown>) {
+  return {
+    content: [{ type: "text" as const, text }],
+    structuredContent,
+  };
+}
+
+function formatInlineValue(value: string): string {
+  return value.replace(/[\r\n`]+/g, " ").trim();
+}
+
+function safeMarkdownUrl(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
+function resolvePublicBaseUrl(origin: string): string {
+  if (origin) return origin.replace(/\/+$/, "");
+  const envUrl = process.env["APP_URL"]?.trim().replace(/\/+$/, "");
+  if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
+  return "";
 }
 
 async function executeTool(
   store: McpStore,
   uid: string,
+  origin: string,
+  tokenName: string,
   name: string,
   args: Record<string, unknown>,
-): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+) {
+  const baseUrl = resolvePublicBaseUrl(origin);
+
   if (name === "myshell.list_devices") {
     const devices = await store.listDevices(uid);
-    return {
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          devices: devices.slice(0, 100).map((device) => safeDevice(device)),
-          total: devices.length,
-          truncated: devices.length > 100,
-        }),
-      }],
-    };
+    return textResult({
+      devices: devices.slice(0, 100).map((device) => safeDevice(device)),
+      total: devices.length,
+      truncated: devices.length > 100,
+    });
   }
+
   if (name === "myshell.get_device") {
     const id = typeof args.id === "string" ? args.id.trim() : "";
-    if (!id || id.length > 128) {
-      return { content: [{ type: "text", text: "Invalid device id." }], isError: true };
-    }
+    if (!id || id.length > 128) return textResult("Invalid device id.", true);
     const device = await store.getDevice(uid, id);
-    if (!device) {
-      return { content: [{ type: "text", text: "Device not found." }], isError: true };
-    }
-    return { content: [{ type: "text", text: JSON.stringify({ device: safeDevice(device) }) }] };
+    if (!device) return textResult("Device not found.", true);
+    return textResult({ device: safeDevice(device) });
   }
-  return { content: [{ type: "text", text: "Unknown tool." }], isError: true };
+
+  if (name === "myshell.get_device_metrics") {
+    const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+    if (!deviceId || deviceId.length > 128) return textResult("Invalid deviceId.", true);
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+    return textResult({
+      deviceId: device.id,
+      name: device.name,
+      status: device.status,
+      liveTunnelConnected: Boolean(device.liveTunnelConnected),
+      lastHeartbeatAt: device.lastHeartbeatAt,
+      metrics: device.metrics ?? null,
+    });
+  }
+
+  if (name === "myshell.get_account_limits") {
+    if (!store.getOverview) return textResult("Account limits unavailable.", true);
+    const ov = await store.getOverview(uid);
+    return textResult({
+      totalDevices: ov.totalDevices,
+      onlineDevices: ov.onlineDevices,
+      runningJobs: ov.runningJobs,
+      pendingApprovals: ov.pendingApprovals,
+      pendingSecretRequests: ov.pendingSecretRequests ?? 0,
+      activeApprovalGrants: ov.activeApprovalGrants ?? 0,
+      schedulesAwaitingConfirmation: ov.schedulesAwaitingConfirmation ?? 0,
+      workspaceTrustLevel: ov.workspaceTrustLevel ?? 3,
+      totalVaultSecrets: ov.totalVaultSecrets ?? 0,
+    });
+  }
+
+  if (name === "myshell.list_jobs") {
+    if (!store.listJobs) return textResult("Jobs store unavailable.", true);
+    const filters: { deviceId?: string; status?: string } = {};
+    if (typeof args.deviceId === "string" && args.deviceId.trim()) filters.deviceId = args.deviceId.trim();
+    if (typeof args.status === "string" && args.status.trim()) filters.status = args.status.trim();
+    const jobs = await store.listJobs(uid, filters);
+    return textResult({
+      jobs: jobs.slice(0, 50).map((job) => ({
+        id: job.id,
+        deviceId: job.deviceId,
+        deviceName: job.deviceName,
+        toolName: job.toolName,
+        risk: job.risk,
+        status: job.status,
+        actor: job.actor,
+        summary: job.summary,
+        createdAt: job.createdAt,
+        updatedAt: job.updatedAt,
+      })),
+      total: jobs.length,
+    });
+  }
+
+  if (name === "myshell.get_job") {
+    if (!store.listJobs) return textResult("Jobs store unavailable.", true);
+    const id = typeof args.id === "string" ? args.id.trim() : "";
+    if (!id) return textResult("Invalid job id.", true);
+    const jobs = await store.listJobs(uid);
+    const job = jobs.find((j) => j.id === id);
+    if (!job) return textResult("Job not found.", true);
+    return textResult({ job });
+  }
+
+  if (name === "myshell.list_mcp_connections") {
+    if (!store.listServiceConnections) return textResult("Connections store unavailable.", true);
+    const connections = await store.listServiceConnections(uid, { kind: "mcp" });
+    return textResult({
+      connections: connections.map((c) => ({
+        id: c.id,
+        name: c.name,
+        kind: c.kind,
+        transport: c.transport,
+        deviceId: c.deviceId ?? null,
+        status: c.status,
+        aiEnabled: c.aiEnabled,
+        allowedTools: c.allowedTools,
+        lastCheckedAt: c.lastCheckedAt ?? null,
+      })),
+      total: connections.length,
+    });
+  }
+
+  if (name === "myshell.list_vault_refs") {
+    if (!store.listVaultSecrets) return textResult("Vault store unavailable.", true);
+    const prefix = typeof args.prefix === "string" ? args.prefix.trim() : undefined;
+    const secrets = await store.listVaultSecrets(uid, prefix ? { pathPrefix: prefix } : undefined);
+    // Strict guarantee: metadata only, never values or ciphertext.
+    return textResult({
+      secrets: secrets.map((s) => ({
+        id: s.id,
+        name: s.name,
+        path: s.path,
+        environmentPrefix: s.environmentPrefix,
+        scope: s.scope,
+        allowedDeviceIds: s.allowedDeviceIds,
+        isOneTime: s.isOneTime,
+        consumedAt: s.consumedAt ?? null,
+        expiresAt: s.expiresAt ?? null,
+        version: s.version,
+        updatedAt: s.updatedAt,
+      })),
+      total: secrets.length,
+    });
+  }
+
+  if (name === "myshell.request_secret") {
+    if (!store.createSecretRequest) return textResult("Secret request store unavailable.", true);
+    const secretName = typeof args.name === "string" ? args.name.trim() : "";
+    if (!secretName) return textResult("Secret name is required.", true);
+    const reqRecord = await store.createSecretRequest(uid, {
+      name: secretName,
+      ...(typeof args.path === "string" && args.path.trim() ? { path: args.path.trim() } : {}),
+      ...(typeof args.description === "string" ? { description: args.description } : {}),
+      ...(typeof args.scope === "string" ? { scope: args.scope as SecretScope } : {}),
+      ...(Array.isArray(args.allowedDeviceIds)
+        ? { allowedDeviceIds: args.allowedDeviceIds.filter((v): v is string => typeof v === "string") }
+        : {}),
+      isOneTime: Boolean(args.isOneTime),
+      requestedBy: tokenName || "mcp-client",
+    });
+    const entryUrl = `${baseUrl}/vault?request=${encodeURIComponent(reqRecord.id)}`;
+    return textResult({
+      requestId: reqRecord.id,
+      path: reqRecord.path,
+      status: reqRecord.status,
+      expiresAt: reqRecord.expiresAt,
+      entryUrl,
+      message: "Do NOT paste the secret into chat. Open entryUrl in your browser to enter it directly into the encrypted Vault.",
+    });
+  }
+
+  if (name === "myshell.request_approval") {
+    if (!store.createManualApprovalRequest) return textResult("Approval store unavailable.", true);
+    const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+    const toolName = typeof args.toolName === "string" ? args.toolName.trim() : "";
+    if (!deviceId || !toolName) return textResult("deviceId and toolName are required.", true);
+    const approval = await store.createManualApprovalRequest(uid, {
+      deviceId,
+      toolName,
+      ...(typeof args.risk === "string" ? { risk: args.risk as OperationRisk } : {}),
+      ...(typeof args.command === "string" ? { command: args.command } : {}),
+      ...(typeof args.path === "string" ? { path: args.path } : {}),
+      ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
+      requestedBy: tokenName || "mcp-client",
+    });
+    if (!approval) return textResult("Device not found.", true);
+    const approvalUrl = `${baseUrl}/audit?approval=${encodeURIComponent(approval.id)}`;
+    const mdUrl = safeMarkdownUrl(approvalUrl);
+    const deviceLabel =
+      "deviceName" in approval && typeof approval.deviceName === "string" && approval.deviceName.trim()
+        ? `${formatInlineValue(approval.deviceName)} (\`${formatInlineValue(approval.deviceId)}\`)`
+        : `\`${formatInlineValue(approval.deviceId)}\``;
+    const message = "Open the approval link in your browser to allow once, for 1 hour, or always for this device, or reject.";
+    const lines = [
+      `Approval required for \`${formatInlineValue(approval.toolName)}\` on ${deviceLabel} (risk: \`${formatInlineValue(approval.risk)}\`).`,
+      "",
+      `[Review & approve in MyShell](${mdUrl})`,
+      approvalUrl,
+      "",
+      `Approval ID: \`${formatInlineValue(approval.id)}\` · Status: \`${formatInlineValue(approval.status)}\``,
+      message,
+    ];
+    if (typeof args.command === "string" && args.command.trim()) {
+      lines.splice(1, 0, `Command: \`${formatInlineValue(args.command.trim())}\``);
+    } else if (typeof args.path === "string" && args.path.trim()) {
+      lines.splice(1, 0, `Path: \`${formatInlineValue(args.path.trim())}\``);
+    }
+    return linkResult(lines.join("\n"), {
+      approvalId: approval.id,
+      status: approval.status,
+      deviceId: approval.deviceId,
+      toolName: approval.toolName,
+      risk: approval.risk,
+      approvalUrl,
+      message,
+    });
+  }
+
+  if (name === "myshell.list_schedules") {
+    if (!store.listSchedules) return textResult("Schedules store unavailable.", true);
+    const schedules = await store.listSchedules(uid);
+    return textResult({ schedules, total: schedules.length });
+  }
+
+  if (name === "myshell.propose_schedule") {
+    if (!store.createSchedule) return textResult("Schedules store unavailable.", true);
+    const schedName = typeof args.name === "string" ? args.name.trim() : "";
+    const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+    const toolName = typeof args.toolName === "string" ? args.toolName.trim() : "";
+    const kind = args.kind === "cron" || args.kind === "interval" ? (args.kind as ScheduleKind) : null;
+    const expression = typeof args.expression === "string" ? args.expression.trim() : "";
+    if (!schedName || !deviceId || !toolName || !kind || !expression) {
+      return textResult("name, deviceId, toolName, kind, and expression are required.", true);
+    }
+    const created = await store.createSchedule(uid, {
+      name: schedName,
+      deviceId,
+      toolName,
+      kind,
+      expression,
+      ...(typeof args.risk === "string" ? { risk: args.risk as OperationRisk } : {}),
+      ...(typeof args.timezone === "string" ? { timezone: args.timezone } : {}),
+      ...(typeof args.command === "string" ? { command: args.command } : {}),
+      ...(typeof args.path === "string" ? { path: args.path } : {}),
+      ...(typeof args.summary === "string" ? { summary: args.summary } : {}),
+      ...(Array.isArray(args.secretRefs)
+        ? { secretRefs: args.secretRefs.filter((v): v is string => typeof v === "string") }
+        : {}),
+      createdByActor: tokenName || "mcp-client",
+      // Always paused until a human explicitly confirms in the dashboard
+      requireConfirmation: true,
+    });
+    if (created.error || !created.schedule) {
+      return textResult(created.error ?? "Failed to propose schedule.", true);
+    }
+    const confirmUrl = `${baseUrl}/schedules?confirm=${encodeURIComponent(created.schedule.id)}`;
+    return textResult({
+      schedule: created.schedule,
+      confirmUrl,
+      message: "Schedule created paused in awaiting_confirmation state. Open confirmUrl to review and activate it.",
+    });
+  }
+
+  const suiteResult = await executeMcpSuiteTool({
+    store,
+    uid,
+    baseUrl,
+    tokenName,
+    name,
+    args,
+  });
+  if (suiteResult) return suiteResult;
+
+  return textResult("Unknown tool.", true);
 }
 
 async function authenticate(store: McpStore, req: Request): Promise<VerifiedMcpToken> {
@@ -169,7 +784,6 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         return;
       }
 
-      // Every method, including notifications and transport probes, requires a valid token.
       const verified = await authenticate(store, req);
       if (!verified) {
         const origin = requestOrigin(req);
@@ -252,14 +866,14 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
           result: {
             protocolVersion,
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "myshell", version: "0.1.0" },
-            instructions: "Read-only workspace device discovery. All results are scoped to the authenticated token owner.",
+            serverInfo: { name: "myshell", version: "0.2.0" },
+            instructions:
+              "Scoped MyShell workspace endpoint: read-only devices, metrics, jobs, manual MCP connection discovery, Vault metadata refs, plus human-in-the-loop links for approvals, secret entry, and paused schedule proposals. Present returned clickable web approval links directly in chat. Never exposes secret values or unrestricted writes.",
           },
         });
         return;
       }
 
-      // JSON-RPC notifications do not receive a response body.
       if (rpc.id === undefined) {
         res.status(202).end();
         return;
@@ -269,30 +883,40 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
         return;
       }
+
+      const grantedScopes = new Set(verified.token.scopes);
       if (method === "tools/list") {
-        if (!verified.token.scopes.includes("devices:read")) {
-          sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read."));
+        const tools = TOOL_CATALOG.filter((entry) => grantedScopes.has(entry.scope)).map(
+          (entry) => entry.definition,
+        );
+        if (tools.length === 0) {
+          sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read or another MyShell MCP scope."));
           return;
         }
-        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: toolDefinitions() } });
+        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools } });
         return;
       }
+
       if (method === "tools/call") {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const name = typeof params.name === "string" ? params.name : "";
         const args = isRecord(params.arguments) ? params.arguments : {};
-        if (name !== "myshell.list_devices" && name !== "myshell.get_device") {
+        const entry = TOOL_MAP.get(name);
+        if (!entry) {
           sendJson(res, 200, rpcError(id, -32601, "Unknown tool."));
           return;
         }
-        if (!verified.token.scopes.includes("devices:read")) {
-          sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read."));
+        if (!grantedScopes.has(entry.scope)) {
+          sendJson(res, 403, rpcError(id, -32003, `Insufficient scope. Required: ${entry.scope}.`));
           return;
         }
-        const result = await executeTool(store, verified.userUid, name, args);
+        const origin = requestOrigin(req);
+        const tokenName = (verified.token as { name?: string }).name ?? "mcp-client";
+        const result = await executeTool(store, verified.userUid, origin, tokenName, name, args);
         sendJson(res, 200, { jsonrpc: "2.0", id, result });
         return;
       }
+
       sendJson(res, 200, rpcError(id, -32601, `Method not found: ${method}`));
     })().catch(() => {
       if (!res.headersSent) sendJson(res, 500, rpcError(null, -32603, "Internal MCP server error."));

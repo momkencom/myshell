@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { executeToolkitTool, isToolkitTool, listToolkitTools } from "./index.js";
 
 describe("@myshell/mcp-toolkit", () => {
-  it("exposes 14 well-formed tool definitions with strict schemas", () => {
+  it("exposes 18 well-formed tool definitions with strict schemas", () => {
     const tools = listToolkitTools();
-    expect(tools).toHaveLength(14);
+    expect(tools).toHaveLength(18);
     for (const tool of tools) {
       expect(isToolkitTool(tool.name)).toBe(true);
       expect(tool.inputSchema.type).toBe("object");
@@ -161,5 +161,131 @@ describe("@myshell/mcp-toolkit", () => {
     const bad = await executeToolkitTool("util_uuid_generate", { extraParam: true });
     expect(bad?.ok).toBe(false);
     expect(bad?.isError).toBe(true);
+  });
+
+  describe("operations tools (backups & ephemeral tunnels)", () => {
+    const prevEnv = {
+      url: process.env["MYSHELL_API_URL"],
+      apiTok: process.env["MYSHELL_API_TOKEN"],
+      mcpTok: process.env["MYSHELL_MCP_TOKEN"],
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      if (prevEnv.url === undefined) delete process.env["MYSHELL_API_URL"];
+      else process.env["MYSHELL_API_URL"] = prevEnv.url;
+      if (prevEnv.apiTok === undefined) delete process.env["MYSHELL_API_TOKEN"];
+      else process.env["MYSHELL_API_TOKEN"] = prevEnv.apiTok;
+      if (prevEnv.mcpTok === undefined) delete process.env["MYSHELL_MCP_TOKEN"];
+      else process.env["MYSHELL_MCP_TOKEN"] = prevEnv.mcpTok;
+    });
+
+    it("rejects invalid engines, ports, TTLs, and missing targets before calling API", async () => {
+      const badEngine = await executeToolkitTool("backup_database_create", {
+        deviceId: "dev_host",
+        engine: "oracle",
+        connectionId: "workspace-sqlite-ro",
+      });
+      expect(badEngine?.ok).toBe(false);
+
+      const missingTarget = await executeToolkitTool("backup_database_create", {
+        deviceId: "dev_host",
+        engine: "sqlite",
+      });
+      expect(missingTarget?.ok).toBe(false);
+
+      const badLocalPort = await executeToolkitTool("tunnel_forward_open", {
+        deviceId: "dev_host",
+        localPort: 80,
+        remotePort: 3000,
+      });
+      expect(badLocalPort?.ok).toBe(false);
+
+      const badRemoteZero = await executeToolkitTool("tunnel_forward_open", {
+        deviceId: "dev_host",
+        localPort: 0,
+        remotePort: 0,
+      });
+      expect(badRemoteZero?.ok).toBe(false);
+
+      const badTtl = await executeToolkitTool("tunnel_forward_open", {
+        deviceId: "dev_host",
+        localPort: 0,
+        remotePort: 3000,
+        ttlMinutes: 999,
+      });
+      expect(badTtl?.ok).toBe(false);
+    });
+
+    it("blocks cloud metadata hosts in MYSHELL_API_URL and requires a token", async () => {
+      process.env["MYSHELL_API_URL"] = "http://169.254.169.254";
+      process.env["MYSHELL_API_TOKEN"] = "msh_tok_test";
+      const metaBlocked = await executeToolkitTool("tunnel_forward_close", { tunnelId: "tun_1" });
+      expect(metaBlocked?.ok).toBe(false);
+      expect(metaBlocked?.text).toContain("Blocked metadata host");
+
+      process.env["MYSHELL_API_URL"] = "http://127.0.0.1:3000";
+      delete process.env["MYSHELL_API_TOKEN"];
+      delete process.env["MYSHELL_MCP_TOKEN"];
+      const noToken = await executeToolkitTool("tunnel_forward_close", { tunnelId: "tun_1" });
+      expect(noToken?.ok).toBe(false);
+      expect(noToken?.text).toContain("MYSHELL_API_TOKEN");
+    });
+
+    it("forwards valid backup and tunnel calls to /mcp JSON-RPC endpoint", async () => {
+      process.env["MYSHELL_API_URL"] = "http://127.0.0.1:3000";
+      process.env["MYSHELL_API_TOKEN"] = "msh_tok_sample_123";
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          method: string;
+          params: { name: string; arguments: Record<string, unknown> };
+        };
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "1",
+            result: {
+              isError: false,
+              content: [{ type: "text", text: JSON.stringify({ echoedTool: body.params.name, args: body.params.arguments }) }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const bkp = await executeToolkitTool("backup_database_create", {
+        deviceId: "dev_host",
+        engine: "sqlite",
+        connectionId: "workspace-sqlite-ro",
+        retentionCount: 5,
+      });
+      expect(bkp?.ok).toBe(true);
+      expect(JSON.parse(bkp!.text).echoedTool).toBe("myshell.backup_create");
+
+      const sched = await executeToolkitTool("backup_job_schedule", {
+        deviceId: "dev_host",
+        name: "Nightly DB",
+        engine: "postgres",
+        connectionId: "pg_1",
+        scheduleExpression: "0 3 * * *",
+      });
+      expect(sched?.ok).toBe(true);
+      expect(JSON.parse(sched!.text).echoedTool).toBe("myshell.backup_job_create");
+
+      const tunOpen = await executeToolkitTool("tunnel_forward_open", {
+        deviceId: "dev_host",
+        localPort: 0,
+        remotePort: 5432,
+        ttlMinutes: 30,
+      });
+      expect(tunOpen?.ok).toBe(true);
+      expect(JSON.parse(tunOpen!.text).echoedTool).toBe("myshell.tunnel_open");
+
+      const tunClose = await executeToolkitTool("tunnel_forward_close", { tunnelId: "tun_42" });
+      expect(tunClose?.ok).toBe(true);
+      expect(JSON.parse(tunClose!.text).echoedTool).toBe("myshell.tunnel_close");
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
   });
 });

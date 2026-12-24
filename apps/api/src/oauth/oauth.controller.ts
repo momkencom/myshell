@@ -15,7 +15,9 @@ import type { Request, Response } from "express";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
-const ALL_SCOPES = ["devices:read"];
+import { MCP_SUPPORTED_SCOPES } from "../mcp/mcp-http.handler.js";
+
+const ALL_SCOPES = [...MCP_SUPPORTED_SCOPES];
 
 function resolveOrigin(req: Request): string {
   const protoHeader = req.headers["x-forwarded-proto"];
@@ -167,8 +169,9 @@ export class OAuthController {
     if (!isAllowedRedirectUri(body.redirectUri)) {
       throw new BadRequestException({ error: "invalid-redirect-uri" });
     }
+    const allowedScopeSet = new Set<string>(ALL_SCOPES);
     const requestedScopes = Array.isArray(body.scopes) ? body.scopes : [...ALL_SCOPES];
-    const scopes = requestedScopes.filter((scope) => ALL_SCOPES.includes(scope));
+    const scopes = requestedScopes.filter((scope) => allowedScopeSet.has(scope));
     if (scopes.length === 0) {
       throw new BadRequestException({ error: "unsupported-scope" });
     }

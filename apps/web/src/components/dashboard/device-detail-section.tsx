@@ -7,6 +7,7 @@ import type {
   DeviceMode,
   DeviceRecord,
   OperationRisk,
+  TrustLevel,
 } from "@myshell/contracts";
 import {
   Activity,
@@ -55,11 +56,13 @@ import {
   getDeviceSubPageMeta,
 } from "./device-subpage-nav";
 import { SemanticStatus } from "./status-label";
+import { TrustSlider } from "./trust-slider";
 
 interface DeviceDetailSectionProps {
   device: DeviceRecord | null;
   devices: DeviceRecord[];
   subPage: DeviceSubPage;
+  workspaceTrustLevel?: TrustLevel;
   loadingDevice?: boolean;
   onUpdated: () => Promise<void>;
   onOpenPairing: () => void;
@@ -88,6 +91,7 @@ export function DeviceDetailSection({
   device,
   devices,
   subPage,
+  workspaceTrustLevel = 2,
   loadingDevice = false,
   onUpdated,
   onOpenPairing,
@@ -115,6 +119,7 @@ export function DeviceDetailSection({
     "privileged",
   ]);
   const [savingPolicy, setSavingPolicy] = React.useState(false);
+  const [savingTrust, setSavingTrust] = React.useState(false);
 
   // Policy evaluator state
   const [simRisk, setSimRisk] = React.useState<OperationRisk>("write");
@@ -482,6 +487,32 @@ export function DeviceDetailSection({
       toast.error(t.empty.error);
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const handleSaveTrustLevel = async (nextLevel: TrustLevel | null) => {
+    setSavingTrust(true);
+    try {
+      const res = await authFetch(`/v1/policies/${encodeURIComponent(device.id)}/trust`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trustLevel: nextLevel }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      await onUpdated();
+      toast.success(
+        nextLevel === null
+          ? ar
+            ? "تمت استعادة مستوى الثقة الافتراضي لمساحة العمل."
+            : "Device trust reverted to workspace default."
+          : ar
+            ? `تم تحديث مستوى الثقة إلى L${nextLevel}.`
+            : `Device trust updated to L${nextLevel}.`,
+      );
+    } catch {
+      toast.error(t.empty.error);
+    } finally {
+      setSavingTrust(false);
     }
   };
 
@@ -1188,6 +1219,26 @@ export function DeviceDetailSection({
 
       {/* SUB-PAGE: POLICY */}
       {subPage === "policy" && (
+        <div className="space-y-4">
+          <Card className="py-5 shadow-none">
+            <CardContent className="px-5">
+              <TrustSlider
+                value={device.trustLevel ?? null}
+                inheritedLevel={workspaceTrustLevel}
+                allowInherit
+                disabled={isRevoked}
+                saving={savingTrust}
+                title={ar ? "مستوى ثقة الذكاء الاصطناعي لهذا الجهاز" : "Device AI Trust Level"}
+                description={
+                  ar
+                    ? "يتجاوز إعداد مساحة العمل لهذا الجهاز فقط عند اختيار مستوى مخصص."
+                    : "Overrides the workspace default for this device only when a custom level is selected."
+                }
+                onChange={(next) => void handleSaveTrustLevel(next)}
+              />
+            </CardContent>
+          </Card>
+
         <div className="grid gap-4 lg:grid-cols-2 items-stretch">
           <Card className="gap-4 py-5 shadow-none">
             <CardHeader className="px-5 pb-0">
@@ -1415,6 +1466,7 @@ export function DeviceDetailSection({
               )}
             </CardContent>
           </Card>
+        </div>
         </div>
       )}
 

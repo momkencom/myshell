@@ -26,7 +26,6 @@ export function OnboardingChecklist({
 
   const [dismissed, setDismissed] = React.useState(true);
   const [loaded, setLoaded] = React.useState(false);
-  const [appAccountsCount, setAppAccountsCount] = React.useState(0);
   const [mcpTokensCount, setMcpTokensCount] = React.useState(0);
   const [passkeysCount, setPasskeysCount] = React.useState(0);
 
@@ -45,21 +44,16 @@ export function OnboardingChecklist({
 
     let active = true;
     void Promise.all([
-      authFetch("/v1/apps/accounts", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : { accounts: [] }))
-        .catch(() => ({ accounts: [] })),
       authFetch("/v1/tokens", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { tokens: [] }))
         .catch(() => ({ tokens: [] })),
       authFetch("/v1/auth/passkeys", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { passkeys: [] }))
         .catch(() => ({ passkeys: [] })),
-    ]).then(([accountsData, tokensData, passkeysData]) => {
+    ]).then(([tokensData, passkeysData]) => {
       if (!active) return;
-      const accounts = (accountsData as { accounts?: unknown[] }).accounts;
       const tokens = (tokensData as { tokens?: unknown[] }).tokens;
       const passkeys = (passkeysData as { passkeys?: unknown[] }).passkeys;
-      setAppAccountsCount(Array.isArray(accounts) ? accounts.length : 0);
       setMcpTokensCount(Array.isArray(tokens) ? tokens.length : 0);
       setPasskeysCount(Array.isArray(passkeys) ? passkeys.length : 0);
       setLoaded(true);
@@ -92,11 +86,11 @@ export function OnboardingChecklist({
     },
     {
       id: "app",
-      done: appAccountsCount > 0 || totalServices > 0,
-      title: isAr ? "ربط تطبيق أو واجهة API" : "Connect an app or custom API",
-      desc: isAr ? "ثبّت تطبيقاً رسمياً أو أضف API مخصّص." : "Install an official app or add a custom endpoint.",
-      cta: isAr ? "فتح المتجر" : "Open Apps",
-      onAction: () => router.push("/apps"),
+      done: totalServices > 0,
+      title: isAr ? "إضافة اتصال MCP أو خدمة" : "Add an MCP connection or service",
+      desc: isAr ? "أضف نقطة نهاية MCP أو خدمة محلية وتحكم بصلاحياتها." : "Configure a manual MCP endpoint or local service connection.",
+      cta: isAr ? "فتح الاتصالات" : "Connections",
+      onAction: () => router.push("/mcp-connections"),
     },
     {
       id: "mcp",
@@ -104,7 +98,7 @@ export function OnboardingChecklist({
       title: isAr ? "إعداد وصول MCP" : "Configure MCP access",
       desc: isAr ? "أنشئ رمز بوابة MCP لعملاء الذكاء الاصطناعي." : "Create an MCP token for authorized AI clients.",
       cta: isAr ? "إعداد MCP" : "Open MCP",
-      onAction: () => router.push("/mcp"),
+      onAction: () => router.push("/mcp-connections"),
     },
     {
       id: "passkey",

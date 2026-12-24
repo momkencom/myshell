@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
+  ApprovalDuration,
   ApprovalExecutionPayload,
+  ApprovalGrantRecord,
   ApprovalRequestRecord,
   AuditEventRecord,
   DeviceMetricsRecord,
@@ -20,28 +22,34 @@ import type {
   PairingSessionRecord,
   Platform,
   PlatformOverviewResponse,
+  ScheduleKind,
+  ScheduleRecord,
+  SecretRequestRecord,
   SecretScope,
   SecretVaultRecord,
+  SecretVaultVersionRecord,
   ServiceAuthType,
   ServiceConnectionKind,
   ServiceConnectionRecord,
   ServiceTransport,
-  SshAuthType,
-  SshConnectionRecord,
+  TrustLevel,
 } from "@myshell/contracts";
 import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
-import {
-  SshValidationError,
-  validateSshHost,
-  validateSshPort,
-  validateSshUsername,
-} from "../ssh/ssh-validation.js";
 import { RelayCoordinator } from "@myshell/relay";
 import {
+  applyTrustLevelToPolicy,
+  canDeviceAccessSecret,
+  computeApprovalGrantExpiry,
+  computeNextScheduleRun,
   evaluateDevicePolicy,
+  evaluateScheduleTick,
   inferToolRisk,
+  isApprovalGrantActive,
+  normalizeVaultPath,
+  parseSecretRef,
   redactSensitiveOutput,
   signApprovalToken,
+  validateScheduleExpression,
   type PolicyDecision,
 } from "@myshell/security";
 import {
@@ -174,6 +182,10 @@ export class MyShellStore {
       services,
       vaultSecrets,
       envVars,
+      secretRequests,
+      approvalGrants,
+      schedules,
+      workspaceTrustLevel,
     ] = await Promise.all([
       this.repo.listDevices(userUid),
       this.repo.listPairingSessions(userUid),
@@ -187,6 +199,10 @@ export class MyShellStore {
       this.repo.listServiceConnections(userUid),
       this.repo.listVaultSecrets(userUid),
       this.repo.listEnvVariables(userUid),
+      this.repo.listSecretRequests(userUid, "pending"),
+      this.repo.listApprovalGrants(userUid),
+      this.repo.listSchedules(userUid),
+      this.repo.getWorkspaceTrustLevel(userUid),
     ]);
 
     return {
@@ -202,6 +218,10 @@ export class MyShellStore {
       healthyServices: services.filter((s) => s.status === "healthy").length,
       totalVaultSecrets: vaultSecrets.length,
       totalEnvVars: envVars.length,
+      pendingSecretRequests: secretRequests.length,
+      activeApprovalGrants: approvalGrants.filter((g) => g.status === "active").length,
+      schedulesAwaitingConfirmation: schedules.filter((s) => s.status === "awaiting_confirmation").length,
+      workspaceTrustLevel,
       devices: devices.map((d) => this.withLiveFlag(d)),
       pairingSessions,
       recentAuditEvents,
@@ -637,6 +657,18 @@ export class MyShellStore {
     }
     if (request.approvalGranted !== undefined) {
       policyInput.approvalGranted = request.approvalGranted;
+    }
+
+    const activeGrants = await this.repo.listApprovalGrants(userUid, device.id);
+    const matchingGrant = activeGrants.some((grant) =>
+      isApprovalGrantActive(grant, {
+        deviceId: device.id,
+        toolName: request.action ?? (policyInput.command ? "terminal.simulate_exec" : "files.simulate_access"),
+        risk: request.risk,
+      }),
+    );
+    if (matchingGrant && policyInput.approvalGranted === undefined) {
+      policyInput.approvalGranted = true;
     }
 
     const decision: PolicyDecision =
@@ -1250,15 +1282,92 @@ export class MyShellStore {
     return this.repo.listApprovalRequests(userUid, status);
   }
 
+  async listApprovalGrants(userUid: string, deviceId?: string): Promise<ApprovalGrantRecord[]> {
+    return this.repo.listApprovalGrants(userUid, deviceId);
+  }
+
+  async revokeApprovalGrant(userUid: string, id: string): Promise<ApprovalGrantRecord | undefined> {
+    const revoked = await this.repo.revokeApprovalGrant(userUid, id);
+    if (revoked) {
+      await this.appendAudit(userUid, {
+        deviceId: revoked.deviceId,
+        deviceName: revoked.deviceName,
+        toolGroup: "security",
+        action: "approval.grant_revoke",
+        risk: revoked.risk,
+        decision: "permitted",
+        reason: `revoked-grant:${revoked.id}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return revoked;
+  }
+
+  async createManualApprovalRequest(
+    userUid: string,
+    input: {
+      deviceId: string;
+      toolName: string;
+      risk?: OperationRisk;
+      reason?: string;
+      command?: string;
+      path?: string;
+      requestedBy: string;
+    },
+  ): Promise<ApprovalRequestRecord | undefined> {
+    const device = await this.repo.getDevice(userUid, input.deviceId);
+    if (!device) return undefined;
+    const reqRecord: ApprovalRequestRecord = {
+      id: `apr-${Date.now().toString().slice(-5)}-${crypto.randomInt(10, 99)}`,
+      createdAt: new Date().toISOString(),
+      deviceId: device.id,
+      deviceName: device.name,
+      toolName: input.toolName.trim(),
+      risk: inferToolRisk(input.toolName, input.risk),
+      requestedBy: input.requestedBy.trim() || "mcp-client",
+      status: "pending",
+      reason: input.reason?.trim() || "approval-required",
+      ...(input.command?.trim() ? { command: input.command.trim() } : {}),
+      ...(input.path?.trim() ? { path: input.path.trim() } : {}),
+      payload: {
+        source: "mcp",
+        ...(input.command?.trim() ? { command: input.command.trim() } : {}),
+        ...(input.path?.trim() ? { path: input.path.trim() } : {}),
+      },
+    };
+    await this.repo.insertApprovalRequest(userUid, reqRecord);
+    return reqRecord;
+  }
+
   async resolveApproval(
     userUid: string,
     id: string,
     resolution: "approved" | "rejected",
-  ): Promise<{ approval?: ApprovalRequestRecord; job?: JobRecord }> {
+    duration: ApprovalDuration = "once",
+  ): Promise<{ approval?: ApprovalRequestRecord; job?: JobRecord; grant?: ApprovalGrantRecord }> {
     const existing = await this.repo.getApprovalRequest(userUid, id);
     if (!existing) return {};
-    const resolved = await this.repo.resolveApprovalRequest(userUid, id, resolution);
+    const expiresAt =
+      resolution === "approved" ? computeApprovalGrantExpiry(duration) : undefined;
+    const resolved = await this.repo.resolveApprovalRequest(userUid, id, resolution, {
+      ...(resolution === "approved" ? { duration } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+    });
     if (!resolved) return {};
+
+    let grant: ApprovalGrantRecord | undefined;
+    if (resolution === "approved" && (duration === "for_1h" || duration === "always")) {
+      grant = await this.repo.createApprovalGrant(userUid, {
+        deviceId: resolved.deviceId,
+        deviceName: resolved.deviceName,
+        toolName: resolved.toolName,
+        risk: resolved.risk,
+        duration,
+        grantedBy: "workspace-owner",
+        ...(expiresAt ? { expiresAt } : {}),
+      });
+    }
 
     const auditPayload: Omit<AuditEventRecord, "id" | "timestamp"> = {
       deviceId: resolved.deviceId,
@@ -1267,7 +1376,10 @@ export class MyShellStore {
       action: resolution === "approved" ? "approval.grant" : "approval.reject",
       risk: resolved.risk,
       decision: resolution === "approved" ? "permitted" : "denied",
-      reason: resolution === "approved" ? "owner-approved" : "owner-rejected",
+      reason:
+        resolution === "approved"
+          ? `owner-approved:${duration}`
+          : "owner-rejected",
       actor: "workspace-owner",
       lifecycleState: resolution === "approved" ? "completed" : "rejected",
     };
@@ -1359,7 +1471,11 @@ export class MyShellStore {
       }
     }
 
-    return job ? { approval: resolved, job } : { approval: resolved };
+    return {
+      approval: resolved,
+      ...(job ? { job } : {}),
+      ...(grant ? { grant } : {}),
+    };
   }
 
   async listMcpTokens(userUid: string): Promise<McpClientTokenRecord[]> {
@@ -1489,24 +1605,35 @@ export class MyShellStore {
     };
   }
 
-  // --- Secrets Vault ---
+  // --- Secrets Vault (Path-scoped, versioned, ephemeral, write-only) ---
 
-  async listVaultSecrets(userUid: string): Promise<SecretVaultRecord[]> {
-    return this.repo.listVaultSecrets(userUid);
+  async listVaultSecrets(
+    userUid: string,
+    filters?: { pathPrefix?: string },
+  ): Promise<SecretVaultRecord[]> {
+    return this.repo.listVaultSecrets(userUid, filters);
   }
 
   async createVaultSecret(
     userUid: string,
     input: {
       name: string;
+      path?: string;
       description?: string;
       scope: SecretScope;
       deviceId?: string;
+      allowedDeviceIds?: string[];
       serviceId?: string;
+      isOneTime?: boolean;
+      createdByActor?: string;
       plaintextValue: string;
     },
   ): Promise<SecretVaultRecord> {
-    const created = await this.repo.createVaultSecret(userUid, input);
+    const normalizedPath = normalizeVaultPath(input.path, input.name);
+    const created = await this.repo.createVaultSecret(userUid, {
+      ...input,
+      path: normalizedPath,
+    });
     await this.appendAudit(userUid, {
       deviceId: input.deviceId?.trim() || "vault-store",
       deviceName: "secrets-vault",
@@ -1514,8 +1641,8 @@ export class MyShellStore {
       action: "vault.secret_create",
       risk: "privileged",
       decision: "permitted",
-      reason: `stored-write-only:${created.name}`,
-      actor: "workspace-owner",
+      reason: `stored-write-only:${created.path}`,
+      actor: input.createdByActor || "workspace-owner",
       lifecycleState: "completed",
     });
     return created;
@@ -1525,8 +1652,12 @@ export class MyShellStore {
     userUid: string,
     id: string,
     plaintextValue: string,
+    note?: string,
   ): Promise<SecretVaultRecord | undefined> {
-    const rotated = await this.repo.rotateVaultSecret(userUid, id, plaintextValue);
+    const rotated = await this.repo.rotateVaultSecret(userUid, id, plaintextValue, {
+      actor: "workspace-owner",
+      ...(note ? { note } : {}),
+    });
     if (!rotated) return undefined;
     await this.appendAudit(userUid, {
       deviceId: rotated.deviceId ?? "vault-store",
@@ -1535,11 +1666,129 @@ export class MyShellStore {
       action: "vault.secret_rotate",
       risk: "privileged",
       decision: "permitted",
-      reason: `rotated:${rotated.name}:v${rotated.version}`,
+      reason: `rotated:${rotated.path}:v${rotated.version}`,
       actor: "workspace-owner",
       lifecycleState: "completed",
     });
     return rotated;
+  }
+
+  async listVaultSecretVersions(
+    userUid: string,
+    secretId: string,
+  ): Promise<SecretVaultVersionRecord[]> {
+    return this.repo.listVaultSecretVersions(userUid, secretId);
+  }
+
+  async rollbackVaultSecret(
+    userUid: string,
+    secretId: string,
+    targetVersion: number,
+  ): Promise<SecretVaultRecord | undefined> {
+    const restored = await this.repo.rollbackVaultSecret(
+      userUid,
+      secretId,
+      targetVersion,
+      "workspace-owner",
+    );
+    if (!restored) return undefined;
+    await this.appendAudit(userUid, {
+      deviceId: restored.deviceId ?? "vault-store",
+      deviceName: "secrets-vault",
+      toolGroup: "security",
+      action: "vault.secret_rollback",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `rollback:${restored.path}:to-v${targetVersion}:now-v${restored.version}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return restored;
+  }
+
+  async resolveSecretRefsForDevice(
+    userUid: string,
+    deviceId: string,
+    refs: string[],
+  ): Promise<{ ok: true; resolvedCount: number; env: Record<string, string> } | { ok: false; error: string }> {
+    const env: Record<string, string> = {};
+    for (const rawRef of refs) {
+      const parsed = parseSecretRef(rawRef);
+      if (!parsed) return { ok: false, error: `invalid-secret-ref:${rawRef}` };
+      const match = await this.repo.resolveVaultSecretByPath(userUid, parsed.path, {
+        consumeIfOneTime: false,
+      });
+      if (!match) return { ok: false, error: `secret-not-found:${parsed.path}` };
+      const access = canDeviceAccessSecret(match.secret, deviceId);
+      if (!access.allowed) return { ok: false, error: `${access.reason}:${parsed.path}` };
+      if (match.secret.isOneTime) {
+        await this.repo.resolveVaultSecretByPath(userUid, parsed.path, { consumeIfOneTime: true });
+      }
+      const key = parsed.path.split("/").filter(Boolean).pop()?.toUpperCase().replace(/[^A-Z0-9_]/g, "_") || "SECRET";
+      env[key] = match.value;
+    }
+    return { ok: true, resolvedCount: Object.keys(env).length, env };
+  }
+
+  async listSecretRequests(userUid: string, status?: string): Promise<SecretRequestRecord[]> {
+    return this.repo.listSecretRequests(userUid, status);
+  }
+
+  async createSecretRequest(
+    userUid: string,
+    input: {
+      name: string;
+      path?: string;
+      description?: string;
+      scope?: SecretScope;
+      allowedDeviceIds?: string[];
+      isOneTime?: boolean;
+      requestedBy: string;
+    },
+  ): Promise<SecretRequestRecord> {
+    const normalizedPath = normalizeVaultPath(input.path, input.name);
+    const req = await this.repo.createSecretRequest(userUid, {
+      ...input,
+      path: normalizedPath,
+    });
+    await this.appendAudit(userUid, {
+      deviceId: "vault-store",
+      deviceName: "secrets-vault",
+      toolGroup: "security",
+      action: "vault.secret_requested",
+      risk: "read",
+      decision: "permitted",
+      reason: `secret-entry-link:${req.path}`,
+      actor: input.requestedBy,
+      lifecycleState: "completed",
+    });
+    return req;
+  }
+
+  async fulfillSecretRequest(
+    userUid: string,
+    requestId: string,
+    plaintextValue: string,
+  ): Promise<{ request?: SecretRequestRecord; secret?: SecretVaultRecord; error?: string }> {
+    const existing = await this.repo.getSecretRequest(userUid, requestId);
+    if (!existing) return { error: "secret-request-not-found" };
+    if (existing.status !== "pending") return { error: `secret-request-${existing.status}` };
+    const secret = await this.createVaultSecret(userUid, {
+      name: existing.name,
+      path: existing.path,
+      description: existing.description,
+      scope: existing.scope,
+      allowedDeviceIds: existing.allowedDeviceIds,
+      isOneTime: existing.isOneTime,
+      createdByActor: `request:${existing.requestedBy}`,
+      plaintextValue,
+    });
+    const fulfilled = await this.repo.fulfillSecretRequest(userUid, requestId, secret.id);
+    return { ...(fulfilled ? { request: fulfilled } : {}), secret };
+  }
+
+  async cancelSecretRequest(userUid: string, requestId: string): Promise<boolean> {
+    return this.repo.cancelSecretRequest(userUid, requestId);
   }
 
   async deleteVaultSecret(userUid: string, id: string): Promise<boolean> {
@@ -1558,6 +1807,283 @@ export class MyShellStore {
       });
     }
     return deleted;
+  }
+
+  // --- 5-Level Trust Slider ---
+
+  async getWorkspaceTrustLevel(userUid: string): Promise<TrustLevel> {
+    return this.repo.getWorkspaceTrustLevel(userUid);
+  }
+
+  async setWorkspaceTrustLevel(userUid: string, level: TrustLevel): Promise<TrustLevel> {
+    const saved = await this.repo.setWorkspaceTrustLevel(userUid, level);
+    await this.appendAudit(userUid, {
+      deviceId: "workspace",
+      deviceName: "workspace-policy",
+      toolGroup: "security",
+      action: "trust.workspace_update",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `workspace-trust-level=${saved}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return saved;
+  }
+
+  async updateDeviceTrustLevel(
+    userUid: string,
+    deviceId: string,
+    level: TrustLevel | null,
+  ): Promise<DeviceRecord | undefined> {
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) return undefined;
+    const workspaceDefault = await this.repo.getWorkspaceTrustLevel(userUid);
+    const effectiveLevel = level ?? workspaceDefault;
+    const nextPolicy = applyTrustLevelToPolicy(effectiveLevel, device.policy);
+    const updated = await this.repo.updateDeviceTrustLevel(userUid, deviceId, level, nextPolicy);
+    if (!updated) return undefined;
+    await this.appendAudit(userUid, {
+      deviceId: updated.id,
+      deviceName: updated.name,
+      toolGroup: "security",
+      action: "trust.device_update",
+      risk: "privileged",
+      decision: "permitted",
+      reason: level === null ? `inherit-workspace=${workspaceDefault}` : `override=${level}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return this.withLiveFlag(updated);
+  }
+
+  // --- Human-Confirmed Schedules ---
+
+  async listSchedules(userUid: string, status?: string): Promise<ScheduleRecord[]> {
+    return this.repo.listSchedules(userUid, status);
+  }
+
+  async getSchedule(userUid: string, id: string): Promise<ScheduleRecord | undefined> {
+    return this.repo.getSchedule(userUid, id);
+  }
+
+  async createSchedule(
+    userUid: string,
+    input: {
+      name: string;
+      deviceId: string;
+      toolName: string;
+      risk?: OperationRisk;
+      command?: string;
+      path?: string;
+      summary?: string;
+      secretRefs?: string[];
+      kind: ScheduleKind;
+      expression: string;
+      timezone?: string;
+      createdByActor: string;
+      requireConfirmation?: boolean;
+    },
+  ): Promise<{ schedule?: ScheduleRecord; error?: string }> {
+    const device = await this.repo.getDevice(userUid, input.deviceId);
+    if (!device) return { error: "device-not-found" };
+    const timezone = input.timezone?.trim() || "UTC";
+    const validation = validateScheduleExpression(input.kind, input.expression, timezone);
+    if (!validation.valid) return { error: validation.reason ?? "invalid-schedule-expression" };
+
+    const secretRefs = (input.secretRefs ?? []).map((r) => r.trim()).filter(Boolean);
+    for (const ref of secretRefs) {
+      if (!parseSecretRef(ref)) return { error: `invalid-secret-ref:${ref}` };
+    }
+
+    const paused = input.requireConfirmation !== false;
+    const nextRunAt = paused
+      ? null
+      : computeNextScheduleRun(input.kind, input.expression.trim(), timezone);
+
+    const schedule = await this.repo.insertSchedule(userUid, {
+      name: input.name.trim(),
+      deviceId: device.id,
+      deviceName: device.name,
+      toolName: input.toolName.trim(),
+      risk: inferToolRisk(input.toolName, input.risk),
+      ...(input.command?.trim() ? { command: input.command.trim() } : {}),
+      ...(input.path?.trim() ? { path: input.path.trim() } : {}),
+      summary: input.summary?.trim() || `${input.toolName.trim()} on ${device.name}`,
+      secretRefs,
+      kind: input.kind,
+      expression: input.expression.trim(),
+      timezone,
+      status: paused ? "awaiting_confirmation" : "active",
+      createdByActor: input.createdByActor.trim() || "workspace-owner",
+      nextRunAt,
+      confirmedAt: paused ? null : new Date().toISOString(),
+      confirmedByUid: paused ? null : userUid,
+    });
+
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "schedules",
+      action: paused ? "schedule.propose" : "schedule.create",
+      risk: schedule.risk,
+      decision: "permitted",
+      reason: paused ? "awaiting-human-confirmation" : "owner-created",
+      actor: schedule.createdByActor,
+      lifecycleState: "completed",
+    });
+
+    return { schedule };
+  }
+
+  async confirmSchedule(userUid: string, id: string): Promise<ScheduleRecord | undefined> {
+    const existing = await this.repo.getSchedule(userUid, id);
+    if (!existing) return undefined;
+    const nextRunAt = computeNextScheduleRun(existing.kind, existing.expression, existing.timezone);
+    const updated = await this.repo.updateSchedule(userUid, id, {
+      status: "active",
+      confirmedAt: new Date().toISOString(),
+      confirmedByUid: userUid,
+      nextRunAt,
+    });
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: updated.deviceId,
+        deviceName: updated.deviceName,
+        toolGroup: "schedules",
+        action: "schedule.confirm",
+        risk: updated.risk,
+        decision: "permitted",
+        reason: `human-confirmed:${updated.expression}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated;
+  }
+
+  async setScheduleStatus(
+    userUid: string,
+    id: string,
+    status: "active" | "paused",
+  ): Promise<ScheduleRecord | undefined> {
+    const existing = await this.repo.getSchedule(userUid, id);
+    if (!existing) return undefined;
+    if (status === "active" && existing.status === "awaiting_confirmation") {
+      return this.confirmSchedule(userUid, id);
+    }
+    const nextRunAt =
+      status === "active"
+        ? computeNextScheduleRun(existing.kind, existing.expression, existing.timezone)
+        : null;
+    return this.repo.updateSchedule(userUid, id, { status, nextRunAt });
+  }
+
+  async deleteSchedule(userUid: string, id: string): Promise<boolean> {
+    return this.repo.deleteSchedule(userUid, id);
+  }
+
+  async runScheduleNow(
+    userUid: string,
+    id: string,
+  ): Promise<{ schedule?: ScheduleRecord; job?: JobRecord; error?: string }> {
+    const schedule = await this.repo.getSchedule(userUid, id);
+    if (!schedule) return { error: "schedule-not-found" };
+    if (schedule.status === "awaiting_confirmation") {
+      return { error: "schedule-awaiting-confirmation" };
+    }
+
+    const jobs = await this.repo.listJobs(userUid, { deviceId: schedule.deviceId });
+    const hasOverlap =
+      Boolean(schedule.lastJobId) &&
+      jobs.some((j) => j.id === schedule.lastJobId && (j.status === "running" || j.status === "queued"));
+    if (hasOverlap) {
+      const updated = await this.repo.updateSchedule(userUid, id, {
+        lastOutcome: "skipped-overlap",
+      });
+      return { ...(updated ? { schedule: updated } : {}), error: "schedule-skipped-overlap" };
+    }
+
+    let secretNote = "";
+    if (schedule.secretRefs.length > 0) {
+      const resolvedSecrets = await this.resolveSecretRefsForDevice(
+        userUid,
+        schedule.deviceId,
+        schedule.secretRefs,
+      );
+      if (!resolvedSecrets.ok) {
+        const updated = await this.repo.updateSchedule(userUid, id, {
+          lastRunAt: new Date().toISOString(),
+          lastOutcome: "failed",
+        });
+        return { ...(updated ? { schedule: updated } : {}), error: resolvedSecrets.error };
+      }
+      secretNote = ` [secrets-injected:${resolvedSecrets.resolvedCount}]`;
+    }
+
+    const dispatchInput: Parameters<MyShellStore["dispatchMcpToolCall"]>[1] = {
+      deviceId: schedule.deviceId,
+      toolName: schedule.toolName,
+      toolGroup: "schedules",
+      risk: schedule.risk,
+      actor: `schedule:${schedule.id}`,
+      source: "internal",
+      createJob: true,
+      ...(schedule.command ? { command: schedule.command } : {}),
+      ...(schedule.path ? { path: schedule.path } : {}),
+    };
+    const res = await this.dispatchMcpToolCall(userUid, dispatchInput);
+    const nowIso = new Date().toISOString();
+    const job = res.jobId ? await this.repo.getJob(userUid, res.jobId) : undefined;
+    const outcome =
+      res.approvalRequestId
+        ? "awaiting-approval"
+        : res.allowed
+          ? "completed"
+          : "failed";
+    const updated = await this.repo.updateSchedule(userUid, id, {
+      lastRunAt: nowIso,
+      lastOutcome: outcome,
+      ...(res.jobId ? { lastJobId: res.jobId } : {}),
+    });
+    if (secretNote && job) {
+      await this.repo.updateJobStatus(userUid, job.id, job.status, `${job.output ?? ""}${secretNote}`.trim());
+    }
+    return { ...(updated ? { schedule: updated } : {}), ...(job ? { job } : {}) };
+  }
+
+  async processDueSchedules(nowMs = Date.now()): Promise<number> {
+    const due = await this.repo.listAllDueSchedules(new Date(nowMs).toISOString());
+    let processed = 0;
+    for (const { userUid, schedule } of due) {
+      const jobs = await this.repo.listJobs(userUid, { deviceId: schedule.deviceId });
+      const hasOverlap =
+        Boolean(schedule.lastJobId) &&
+        jobs.some((j) => j.id === schedule.lastJobId && (j.status === "running" || j.status === "queued"));
+      const tick = evaluateScheduleTick(schedule, nowMs, hasOverlap);
+      if (tick.action === "skip-inactive" || tick.action === "not-due") continue;
+      if (tick.action === "missed-cutoff") {
+        await this.repo.updateSchedule(userUid, schedule.id, {
+          nextRunAt: tick.nextRunAt,
+          lastOutcome: "skipped-missed",
+          missedCount: schedule.missedCount + 1,
+        });
+        processed++;
+        continue;
+      }
+      if (tick.action === "skipped-overlap") {
+        await this.repo.updateSchedule(userUid, schedule.id, {
+          nextRunAt: tick.nextRunAt,
+          lastOutcome: "skipped-overlap",
+        });
+        processed++;
+        continue;
+      }
+      await this.repo.updateSchedule(userUid, schedule.id, { nextRunAt: tick.nextRunAt });
+      await this.runScheduleNow(userUid, schedule.id);
+      processed++;
+    }
+    return processed;
   }
 
   // --- Environment Variables & Two-Way Sync ---
@@ -2215,6 +2741,11 @@ export class MyShellStore {
     return this.repo.resolveVaultSecretPlaintext(userUid, secretId);
   }
 
+  async getDecryptedVaultSecretByPath(userUid: string, secretPath: string): Promise<string | undefined> {
+    const resolved = await this.repo.resolveVaultSecretByPath(userUid, secretPath);
+    return resolved?.value;
+  }
+
   async createPluginApprovalRequest(
     userUid: string,
     input: {
@@ -2242,126 +2773,5 @@ export class MyShellStore {
     await this.repo.insertApprovalRequest(userUid, reqRecord);
     return reqRecord;
   }
-
-  async listSshConnections(userUid: string): Promise<SshConnectionRecord[]> {
-    return this.repo.listSshConnections(userUid);
-  }
-
-  async getSshConnection(userUid: string, id: string): Promise<SshConnectionRecord | undefined> {
-    return this.repo.getSshConnection(userUid, id);
-  }
-
-  async createSshConnection(
-    userUid: string,
-    input: {
-      name?: string;
-      host: string;
-      port?: number;
-      username: string;
-      authType: SshAuthType;
-      secret: string;
-      passphrase?: string;
-      deviceId?: string;
-      platform?: Platform;
-    },
-  ): Promise<SshConnectionRecord> {
-    const host = await validateSshHost(input.host);
-    const port = validateSshPort(input.port);
-    const username = validateSshUsername(input.username);
-    const authType: SshAuthType = input.authType === "private-key" ? "private-key" : "password";
-    const secret = input.secret.trim();
-    if (!secret) {
-      throw new SshValidationError(
-        "ssh-secret-required",
-        authType === "private-key" ? "SSH private key is required." : "SSH password is required.",
-      );
-    }
-    if (input.deviceId) {
-      const dev = await this.repo.getDevice(userUid, input.deviceId);
-      if (!dev) {
-        throw new SshValidationError("device-not-found", "Linked device not found in this workspace.");
-      }
-    }
-    const name = input.name?.trim() || `${username}@${host}`;
-    const platform: Platform =
-      input.platform === "darwin" || input.platform === "windows" ? input.platform : "linux";
-
-    return this.repo.createSshConnection(userUid, {
-      name: name.slice(0, 120),
-      host,
-      port,
-      username,
-      authType,
-      secret,
-      ...(input.passphrase?.trim() ? { passphrase: input.passphrase.trim() } : {}),
-      ...(input.deviceId?.trim() ? { deviceId: input.deviceId.trim() } : {}),
-      platform,
-    });
-  }
-
-  async updateSshConnection(
-    userUid: string,
-    id: string,
-    patch: {
-      name?: string;
-      host?: string;
-      port?: number;
-      username?: string;
-      authType?: SshAuthType;
-      secret?: string;
-      passphrase?: string | null;
-      deviceId?: string | null;
-      platform?: Platform;
-    },
-  ): Promise<SshConnectionRecord | undefined> {
-    const next: {
-      name?: string;
-      host?: string;
-      port?: number;
-      username?: string;
-      authType?: SshAuthType;
-      secret?: string;
-      passphrase?: string | null;
-      deviceId?: string | null;
-      platform?: Platform;
-    } = {};
-
-    if (patch.name !== undefined) next.name = patch.name.trim().slice(0, 120);
-    if (patch.host !== undefined) next.host = await validateSshHost(patch.host);
-    if (patch.port !== undefined) next.port = validateSshPort(patch.port);
-    if (patch.username !== undefined) next.username = validateSshUsername(patch.username);
-    if (patch.authType !== undefined) {
-      next.authType = patch.authType === "private-key" ? "private-key" : "password";
-    }
-    if (patch.secret !== undefined && patch.secret.trim()) {
-      next.secret = patch.secret.trim();
-    }
-    if (patch.passphrase === null) {
-      next.passphrase = null;
-    } else if (typeof patch.passphrase === "string" && patch.passphrase.trim()) {
-      next.passphrase = patch.passphrase.trim();
-    }
-    if (patch.deviceId === null || patch.deviceId === "") {
-      next.deviceId = null;
-    } else if (patch.deviceId !== undefined) {
-      const dev = await this.repo.getDevice(userUid, patch.deviceId);
-      if (!dev) {
-        throw new SshValidationError("device-not-found", "Linked device not found in this workspace.");
-      }
-      next.deviceId = patch.deviceId;
-    }
-    if (patch.platform !== undefined) {
-      next.platform =
-        patch.platform === "darwin" || patch.platform === "windows" ? patch.platform : "linux";
-    }
-
-    return this.repo.updateSshConnection(userUid, id, next);
-  }
-
-  async deleteSshConnection(userUid: string, id: string): Promise<boolean> {
-    return this.repo.deleteSshConnection(userUid, id);
-  }
-
-
 }
 

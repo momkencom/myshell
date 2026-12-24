@@ -92,3 +92,16 @@ export {
   parseMcpConfigJson,
   type McpConfigCandidate,
 } from "./local-discovery.js";
+export {
+  executeDeviceBackupCreate,
+  executeDeviceBackupPrune,
+  executeDeviceBackupVerify,
+  getAgentBackupRoot,
+  verifyEncryptedBackupBuffer,
+} from "./backup.js";
+export {
+  AgentTunnelManager,
+  probeLoopbackTcpPort,
+  type TunnelStreamInboundFrame,
+  type TunnelStreamOutboundFrame,
+} from "./tunnel.js";

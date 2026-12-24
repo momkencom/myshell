@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 import http from "node:http";
+import { db, users } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { createMcpHttpHandler } from "./mcp-http.handler.js";
 
@@ -18,7 +19,11 @@ const device: TestDevice = {
   liveTunnelConnected: true,
 } as unknown as TestDevice;
 
-function createServer(scopes = ["devices:read"]) {
+async function createServer(scopes = ["devices:read"]) {
+  await db
+    .insert(users)
+    .values({ uid: "user-a", email: "user-a@example.com" })
+    .onConflictDoNothing();
   const store = {
     verifyMcpToken: async (token: string) => token === "valid-token"
       ? { token: { scopes }, userUid: "user-a" }
@@ -234,5 +239,403 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "ping" }),
     });
     expect(response.status).toBe(400);
+  });
+
+  it("returns clickable secret-entry and approval links without exposing secret values", async () => {
+    const store = {
+      verifyMcpToken: async (token: string) => token === "valid-token"
+        ? { token: { name: "Claude Desktop", scopes: ["vault:metadata", "secrets:request", "approvals:request", "schedules:propose"] }, userUid: "user-a" }
+        : undefined,
+      listDevices: async () => [device],
+      getDevice: async (_u: string, id: string) => id === device.id ? device : undefined,
+      listVaultSecrets: async () => [
+        {
+          id: "sec-1",
+          name: "DB_PASS",
+          path: "/prod/db-pass",
+          environmentPrefix: "/prod",
+          scope: "workspace",
+          allowedDeviceIds: ["dev-owned"],
+          isOneTime: false,
+          version: 2,
+          maskedHint: "••••abcd",
+          value: "MUST_NEVER_LEAK",
+          updatedAt: "2026-12-23T00:00:00.000Z",
+        },
+      ],
+      createSecretRequest: async () => ({
+        id: "sreq-123",
+        path: "/prod/openai-key",
+        status: "pending",
+        expiresAt: "2026-12-24T00:00:00.000Z",
+      }),
+      createManualApprovalRequest: async () => ({
+        id: "apr-456",
+        status: "pending",
+        deviceId: device.id,
+        toolName: "terminal.exec",
+        risk: "privileged",
+      }),
+      createSchedule: async () => ({
+        schedule: {
+          id: "sch-789",
+          status: "awaiting_confirmation",
+          kind: "interval",
+          expression: "1h",
+        },
+      }),
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+
+    const vaultRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "myshell.list_vault_refs", arguments: { prefix: "/prod" } },
+      }),
+    });
+    const vaultBody = await vaultRes.text();
+    expect(vaultRes.status).toBe(200);
+    expect(vaultBody).toContain("/prod/db-pass");
+    expect(vaultBody).not.toContain("MUST_NEVER_LEAK");
+
+    const reqRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "myshell.request_secret", arguments: { name: "OPENAI_KEY", path: "/prod/openai-key" } },
+      }),
+    });
+    const reqJson = await reqRes.json() as { result?: { content?: Array<{ text: string }> } };
+    expect(reqJson.result?.content?.[0]?.text).toContain("/vault?request=sreq-123");
+
+    const aprRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "myshell.request_approval", arguments: { deviceId: "dev-owned", toolName: "terminal.exec", command: "systemctl restart nginx" } },
+      }),
+    });
+    const aprJson = await aprRes.json() as {
+      result?: {
+        content?: Array<{ text: string }>;
+        structuredContent?: Record<string, unknown>;
+      };
+    };
+    const expectedApprovalUrl = `${new URL(endpoint).origin}/audit?approval=apr-456`;
+    const aprText = aprJson.result?.content?.[0]?.text ?? "";
+    expect(aprText).toContain(`[Review & approve in MyShell](${expectedApprovalUrl})`);
+    expect(aprText).toContain(`\n${expectedApprovalUrl}\n`);
+    expect(aprText).toContain("Command: `systemctl restart nginx`");
+    expect(aprText).toContain("allow once, for 1 hour, or always for this device, or reject");
+    expect(aprJson.result?.structuredContent).toMatchObject({
+      approvalId: "apr-456",
+      status: "pending",
+      deviceId: "dev-owned",
+      toolName: "terminal.exec",
+      risk: "privileged",
+      approvalUrl: expectedApprovalUrl,
+    });
+
+    const schRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "myshell.propose_schedule", arguments: { name: "Disk check", deviceId: "dev-owned", toolName: "processes.snapshot", kind: "interval", expression: "1h" } },
+      }),
+    });
+    const schJson = await schRes.json() as { result?: { content?: Array<{ text: string }> } };
+    expect(schJson.result?.content?.[0]?.text).toContain("awaiting_confirmation");
+    expect(schJson.result?.content?.[0]?.text).toContain("/schedules?confirm=sch-789");
+  });
+
+  it("uses forwarded host and proto for clickable approval links in chat output", async () => {
+    const store = {
+      verifyMcpToken: async (token: string) => token === "valid-token"
+        ? { token: { name: "Chat Client", scopes: ["approvals:request"] }, userUid: "user-a" }
+        : undefined,
+      listDevices: async () => [device],
+      getDevice: async (_u: string, id: string) => id === device.id ? device : undefined,
+      createManualApprovalRequest: async () => ({
+        id: "apr-(999)",
+        status: "pending",
+        deviceId: device.id,
+        deviceName: "Production Node",
+        toolName: "terminal.exec",
+        risk: "destructive",
+      }),
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({
+        "MCP-Protocol-Version": "2025-11-25",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "shell.momken.com",
+      }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "myshell.request_approval", arguments: { deviceId: "dev-owned", toolName: "terminal.exec" } },
+      }),
+    });
+    const json = await res.json() as {
+      result?: {
+        content?: Array<{ text: string }>;
+        structuredContent?: Record<string, unknown>;
+      };
+    };
+    const expectedRawUrl = `https://shell.momken.com/audit?approval=${encodeURIComponent("apr-(999)")}`;
+    const expectedMdUrl = expectedRawUrl.replace(/\(/g, "%28").replace(/\)/g, "%29");
+    const text = json.result?.content?.[0]?.text ?? "";
+    expect(res.status).toBe(200);
+    expect(text).toContain("Production Node (`dev-owned`)");
+    expect(text).toContain(`[Review & approve in MyShell](${expectedMdUrl})`);
+    expect(json.result?.structuredContent?.approvalUrl).toBe(expectedRawUrl);
+  });
+
+  it("exposes all 71 Termalin parity tools when all suite scopes are granted and enforces safety guards", async () => {
+    const { MCP_SUITE_SCOPES, TERMALIN_MCP_PARITY_CATALOG } = await import("@myshell/security");
+    const store = {
+      verifyMcpToken: async (token: string) =>
+        token === "valid-token"
+          ? { token: { name: "Suite Tester", scopes: [...MCP_SUITE_SCOPES] }, userUid: "user-a" }
+          : undefined,
+      listDevices: async () => [device],
+      getDevice: async (_u: string, id: string) => (id === device.id ? device : undefined),
+      getWorkspaceTrustLevel: async () => 3,
+      createManualApprovalRequest: async (_u: string, input: { deviceId: string; toolName: string; risk?: string }) => ({
+        id: "apr-exec-1",
+        status: "pending",
+        deviceId: input.deviceId,
+        deviceName: device.name,
+        toolName: input.toolName,
+        risk: input.risk ?? "write",
+      }),
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return res.json() as Promise<{
+        result?: {
+          isError?: boolean;
+          content?: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+        };
+      }>;
+    };
+
+    // 1. Catalog completeness
+    const listRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 100, method: "tools/list" }),
+    });
+    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
+    const names = new Set((listJson.result?.tools ?? []).map((t) => t.name));
+    for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
+      expect(names.has(spec.myshellName)).toBe(true);
+    }
+
+    // 2. CSPRNG password generator
+    const pwJson = await callTool(101, "myshell.generate_password", { length: 28, includeSymbols: true });
+    const pwPayload = JSON.parse(pwJson.result?.content?.[0]?.text ?? "{}") as { password?: string };
+    expect(pwPayload.password?.length).toBe(28);
+
+    // 3. Trust-gated command returns clickable approval link
+    const execJson = await callTool(102, "myshell.device_exec", { deviceId: "dev-owned", command: "uptime" });
+    expect(execJson.result?.content?.[0]?.text).toContain("[Review & approve in MyShell]");
+    expect(execJson.result?.structuredContent?.requiresApproval).toBe(true);
+
+    // 4. Read-only SQL guard blocks writes
+    const sqlJson = await callTool(103, "myshell.data_query", { sql: "DELETE FROM monitoring_alerts" });
+    expect(sqlJson.result?.isError).toBe(true);
+    expect(sqlJson.result?.content?.[0]?.text).toContain("read-only-statement-required");
+
+    // 5. Internal web link rejects javascript:
+    const linkJson = await callTool(104, "myshell.web_link_create", {
+      name: "Bad",
+      url: "javascript:alert(1)",
+    });
+    expect(linkJson.result?.isError).toBe(true);
+    expect(linkJson.result?.content?.[0]?.text).toContain("unsupported-url-scheme");
+
+    // 6. Database list, tables, schema & restricted-table guards
+    const dbListJson = await callTool(105, "myshell.data_list", {});
+    const dbListPayload = JSON.parse(dbListJson.result?.content?.[0]?.text ?? "{}") as {
+      connections?: Array<{ id: string }>;
+    };
+    expect(dbListPayload.connections?.some((c) => c.id === "workspace-sqlite-ro")).toBe(true);
+
+    const dbTablesJson = await callTool(106, "myshell.data_tables", {
+      connectionId: "workspace-sqlite-ro",
+    });
+    const dbTablesPayload = JSON.parse(dbTablesJson.result?.content?.[0]?.text ?? "{}") as {
+      tables?: Array<{ name: string }>;
+    };
+    expect(dbTablesPayload.tables?.some((t) => t.name === "devices")).toBe(true);
+    expect(dbTablesPayload.tables?.some((t) => t.name === "auth_sessions")).toBe(false);
+
+    const dbSchemaBlocked = await callTool(107, "myshell.data_schema", {
+      connectionId: "workspace-sqlite-ro",
+      table: "auth_sessions",
+    });
+    expect(dbSchemaBlocked.result?.isError).toBe(true);
+    expect(dbSchemaBlocked.result?.content?.[0]?.text).toContain("restricted-table-blocked");
+
+    const dbSchemaJson = await callTool(108, "myshell.data_schema", {
+      connectionId: "workspace-sqlite-ro",
+      table: "devices",
+    });
+    expect(dbSchemaJson.result?.isError).toBeFalsy();
+    const dbSchemaPayload = JSON.parse(dbSchemaJson.result?.content?.[0]?.text ?? "{}") as {
+      columns?: Array<{ name: string; primaryKey?: boolean }>;
+      indexes?: unknown[];
+      foreignKeys?: Array<{ referencedTable: string }>;
+    };
+    expect(dbSchemaPayload.columns?.some((c) => c.name === "id" && c.primaryKey)).toBe(true);
+    expect(Array.isArray(dbSchemaPayload.indexes)).toBe(true);
+    expect(dbSchemaPayload.foreignKeys?.some((fk) => fk.referencedTable === "users")).toBe(true);
+
+    const dbSelectJson = await callTool(109, "myshell.data_query", {
+      connectionId: "workspace-sqlite-ro",
+      sql: "SELECT 1 AS ok",
+    });
+    expect(dbSelectJson.result?.isError).toBeFalsy();
+    const dbSelectPayload = JSON.parse(dbSelectJson.result?.content?.[0]?.text ?? "{}") as {
+      rows?: Array<{ ok: number }>;
+      columns?: string[];
+      durationMs?: number;
+    };
+    expect(dbSelectPayload.rows?.[0]?.ok).toBe(1);
+    expect(dbSelectPayload.columns).toEqual(["ok"]);
+    expect(typeof dbSelectPayload.durationMs).toBe("number");
+
+    const dbExplainJson = await callTool(110, "myshell.data_query", {
+      connectionId: "workspace-sqlite-ro",
+      sql: "SELECT id FROM devices LIMIT 1",
+      explain: true,
+    });
+    expect(dbExplainJson.result?.isError).toBeFalsy();
+    const dbExplainPayload = JSON.parse(dbExplainJson.result?.content?.[0]?.text ?? "{}") as {
+      rows?: unknown[];
+    };
+    expect((dbExplainPayload.rows?.length ?? 0) > 0).toBe(true);
+  });
+
+  it("exposes scoped backup and tunnel MCP tools, drafts paused backup jobs, and blocks unsafe tunnel ports", async () => {
+    const endpoint = await start([
+      "backups:read",
+      "backups:write",
+      "backups:control",
+      "tunnels:read",
+      "tunnels:control",
+    ]);
+
+    const listRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 200, method: "tools/list" }),
+    });
+    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
+    const names = new Set((listJson.result?.tools ?? []).map((t) => t.name));
+    expect(names.has("myshell.backup_list")).toBe(true);
+    expect(names.has("myshell.backup_verify")).toBe(true);
+    expect(names.has("myshell.backup_job_create")).toBe(true);
+    expect(names.has("myshell.backup_job_run")).toBe(true);
+    expect(names.has("myshell.tunnel_open")).toBe(true);
+    expect(names.has("myshell.tunnel_status")).toBe(true);
+    expect(names.has("myshell.tunnel_close")).toBe(true);
+
+    // Reject privileged tunnel port 22 fail-closed
+    const badTunnel = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 201,
+        method: "tools/call",
+        params: {
+          name: "myshell.tunnel_open",
+          arguments: { deviceId: "dev-owned", localPort: 0, remotePort: 22 },
+        },
+      }),
+    });
+    const badTunnelJson = (await badTunnel.json()) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    expect(badTunnelJson.result?.isError).toBe(true);
+    expect(badTunnelJson.result?.content?.[0]?.text).toContain("invalid-tunnel-port");
+
+    // Draft backup job against workspace-sqlite-ro stays paused awaiting_confirmation
+    const draftJob = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 202,
+        method: "tools/call",
+        params: {
+          name: "myshell.backup_job_create",
+          arguments: {
+            deviceId: "dev-owned",
+            name: "MCP Test SQLite Job",
+            engine: "sqlite",
+            connectionId: "workspace-sqlite-ro",
+            scheduleExpression: "@hourly",
+            retentionCount: 3,
+          },
+        },
+      }),
+    });
+    const draftJson = (await draftJob.json()) as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    expect(draftJson.result?.isError).toBeFalsy();
+    const draftPayload = JSON.parse(draftJson.result?.content?.[0]?.text ?? "{}") as {
+      backupJob?: { id: string; status: string; engine: string; connectionId: string };
+    };
+    expect(draftPayload.backupJob?.status).toBe("awaiting_confirmation");
+    expect(draftPayload.backupJob?.engine).toBe("sqlite");
+    expect(draftPayload.backupJob?.connectionId).toBe("workspace-sqlite-ro");
   });
 });
