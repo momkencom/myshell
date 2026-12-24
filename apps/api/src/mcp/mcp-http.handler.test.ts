@@ -488,11 +488,16 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(95);
-    expect(names.size).toBe(95);
+    expect(tools.length).toBe(100);
+    expect(names.size).toBe(100);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
+    expect(names.has("command_exec")).toBe(true);
+    expect(names.has("myshell.command_exec")).toBe(true);
+    expect(names.has("command_exec_many")).toBe(true);
+    expect(names.has("myshell.command_exec_many")).toBe(true);
+    expect(names.has("myshell.cli_exec")).toBe(true);
     expect(names.has("util_hash_digest")).toBe(true);
     expect(names.has("ops_cron_explain")).toBe(true);
     expect(names.has("net_dns_lookup")).toBe(true);
@@ -1070,15 +1075,22 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       };
     };
     const tools = listJson.result?.tools ?? [];
-    expect(tools.length).toBe(95);
+    expect(tools.length).toBe(100);
     const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
     const execTool = tools.find((t) => t.name === "myshell.device_exec");
     const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");
+    const cmdExecTool = tools.find((t) => t.name === "command_exec");
+    const cmdExecManyTool = tools.find((t) => t.name === "command_exec_many");
+    const cliExecTool = tools.find((t) => t.name === "myshell.cli_exec");
     expect(listDevicesTool?.annotations?.readOnlyHint).toBe(true);
     expect(execTool?.annotations?.readOnlyHint).toBe(false);
     expect(execTool?.annotations?.destructiveHint).toBe(false);
     expect(execManyTool?.annotations?.readOnlyHint).toBe(false);
     expect(execManyTool?.annotations?.destructiveHint).toBe(true);
+    expect(cmdExecTool?.annotations?.readOnlyHint).toBe(false);
+    expect(cmdExecTool?.annotations?.destructiveHint).toBe(false);
+    expect(cmdExecManyTool?.annotations?.destructiveHint).toBe(true);
+    expect(cliExecTool?.annotations?.destructiveHint).toBe(false);
 
     const execRes = await fetch(endpoint, {
       method: "POST",
@@ -1139,5 +1151,63 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     expect(escapeJson.result?.isError).toBe(true);
     expect(escapeJson.result?.content?.[0]?.text).toContain("path-outside-allowed-roots");
+
+    const cmdExecRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "command_exec",
+          arguments: {
+            deviceId: remoteDevice.id,
+            command: "uptime",
+            cwd: "/remote/only/workspace",
+          },
+        },
+      }),
+    });
+    const cmdExecJson = (await cmdExecRes.json()) as {
+      result?: { isError?: boolean; content?: Array<{ text: string }> };
+    };
+    expect(cmdExecJson.result?.isError).toBeFalsy();
+    expect(JSON.parse(cmdExecJson.result?.content?.[0]?.text ?? "{}")).toMatchObject({
+      exitCode: 0,
+      stdout: "up 4 days\n",
+    });
+    expect(dispatchMcpToolCall).toHaveBeenLastCalledWith(
+      "user-a",
+      expect.objectContaining({
+        deviceId: remoteDevice.id,
+        toolName: "command.exec",
+        command: "uptime",
+        path: "/remote/only/workspace",
+      }),
+    );
+
+    const badCwdRes = await fetch(endpoint, {
+      method: "POST",
+      headers: reqHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "command_exec",
+          arguments: {
+            deviceId: remoteDevice.id,
+            command: "uptime",
+            cwd: "/etc",
+          },
+        },
+      }),
+    });
+    const badCwdJson = (await badCwdRes.json()) as {
+      result?: { isError?: boolean; content?: Array<{ text: string }> };
+    };
+    expect(badCwdJson.result?.isError).toBe(true);
+    expect(badCwdJson.result?.content?.[0]?.text).toContain("path-outside-allowed-roots");
   });
 });

@@ -1,15 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { executeToolkitTool, isToolkitTool, listToolkitTools } from "./index.js";
+import {
+  executeToolkitTool,
+  isToolkitTool,
+  listToolkitTools,
+  STANDALONE_TOOLKIT_TOOL_DEFINITIONS,
+} from "./index.js";
 
 describe("@myshell/mcp-toolkit", () => {
-  it("exposes 18 well-formed tool definitions with strict schemas", () => {
+  it("exposes 36 well-formed tool definitions with strict schemas and keeps standalone list to 14 local utilities", () => {
     const tools = listToolkitTools();
-    expect(tools).toHaveLength(18);
+    expect(tools).toHaveLength(36);
+    expect(STANDALONE_TOOLKIT_TOOL_DEFINITIONS).toHaveLength(14);
     for (const tool of tools) {
       expect(isToolkitTool(tool.name)).toBe(true);
       expect(tool.inputSchema.type).toBe("object");
       expect(tool.inputSchema.additionalProperties).toBe(false);
     }
+    const standaloneNames = new Set(STANDALONE_TOOLKIT_TOOL_DEFINITIONS.map((t) => t.name));
+    expect(standaloneNames.has("command_exec")).toBe(false);
+    expect(standaloneNames.has("files_read")).toBe(false);
+    expect(standaloneNames.has("backup_database_create")).toBe(false);
   });
 
   it("computes SHA-256 and HMAC digests cleanly", async () => {
@@ -286,6 +296,102 @@ describe("@myshell/mcp-toolkit", () => {
       expect(tunClose?.ok).toBe(true);
       expect(JSON.parse(tunClose!.text).echoedTool).toBe("myshell.tunnel_close");
       expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it("validates and forwards command_exec and full-access CLI tools to /mcp", async () => {
+      process.env["MYSHELL_API_URL"] = "http://127.0.0.1:3000";
+      process.env["MYSHELL_MCP_TOKEN"] = "msh_tok_cli_123";
+
+      const badCmd = await executeToolkitTool("command_exec", {
+        deviceId: "dev_host",
+        command: "",
+      });
+      expect(badCmd?.ok).toBe(false);
+
+      const extraArg = await executeToolkitTool("command_exec", {
+        deviceId: "dev_host",
+        command: "ls -la",
+        unexpected: true,
+      });
+      expect(extraArg?.ok).toBe(false);
+
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          params: { name: string; arguments: Record<string, unknown> };
+        };
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "1",
+            result: {
+              isError: false,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    echoedTool: body.params.name,
+                    args: body.params.arguments,
+                  }),
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const cmdExec = await executeToolkitTool("command_exec", {
+        deviceId: "dev_host",
+        command: "pwd",
+        cwd: "/tmp/workspace",
+      });
+      expect(cmdExec?.ok).toBe(true);
+      expect(JSON.parse(cmdExec!.text)).toMatchObject({
+        echoedTool: "myshell.command_exec",
+        args: {
+          deviceId: "dev_host",
+          command: "pwd",
+          cwd: "/tmp/workspace",
+        },
+      });
+
+      const cmdMany = await executeToolkitTool("command_exec_many", {
+        deviceIds: ["dev_a", "dev_b"],
+        command: "uname -a",
+      });
+      expect(cmdMany?.ok).toBe(true);
+      expect(JSON.parse(cmdMany!.text).echoedTool).toBe("myshell.command_exec_many");
+
+      const cliExec = await executeToolkitTool("cli_exec", {
+        deviceId: "dev_host",
+        command: "git status",
+      });
+      expect(cliExec?.ok).toBe(true);
+      expect(JSON.parse(cliExec!.text).echoedTool).toBe("myshell.cli_exec");
+
+      const fileRead = await executeToolkitTool("files_read", {
+        deviceId: "dev_host",
+        path: "/tmp/workspace/README.md",
+      });
+      expect(fileRead?.ok).toBe(true);
+      expect(JSON.parse(fileRead!.text).echoedTool).toBe("myshell.files_read");
+
+      const sessionExec = await executeToolkitTool("session_exec", {
+        sessionId: "sess_1",
+        command: "ls",
+      });
+      expect(sessionExec?.ok).toBe(true);
+      expect(JSON.parse(sessionExec!.text).echoedTool).toBe("myshell.session_exec");
+
+      const jobStart = await executeToolkitTool("job_start", {
+        deviceId: "dev_host",
+        command: "npm test",
+        cwd: "/tmp/workspace",
+      });
+      expect(jobStart?.ok).toBe(true);
+      expect(JSON.parse(jobStart!.text).echoedTool).toBe("myshell.job_start");
+      expect(fetchMock).toHaveBeenCalledTimes(6);
     });
   });
 });

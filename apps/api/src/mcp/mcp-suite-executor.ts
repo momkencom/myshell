@@ -486,6 +486,11 @@ const NATIVE_SUITE_SPECS: Record<
   "myshell.backup_verify": { risk: "read", effect: "read" },
   "myshell.backup_job_run": { risk: "write", effect: "change" },
   "myshell.tunnel_status": { risk: "read", effect: "read" },
+  "command_exec": { risk: "write", effect: "change" },
+  "myshell.command_exec": { risk: "write", effect: "change" },
+  "command_exec_many": { risk: "destructive", effect: "change" },
+  "myshell.command_exec_many": { risk: "destructive", effect: "change" },
+  "myshell.cli_exec": { risk: "write", effect: "change" },
 };
 
 export async function executeMcpSuiteTool(params: {
@@ -513,13 +518,31 @@ export async function executeMcpSuiteTool(params: {
     });
   }
 
-  // ── Running Commands ─────────────────────────────────────────────────────
-  if (name === "myshell.device_exec" || name === "myshell.terminal_run") {
+  // ── Running Commands (command_exec, cli_exec, device_exec, terminal_run) ─
+  if (
+    name === "command_exec" ||
+    name === "myshell.command_exec" ||
+    name === "myshell.cli_exec" ||
+    name === "myshell.device_exec" ||
+    name === "myshell.terminal_run"
+  ) {
     const deviceId = strArg(args, "deviceId");
     const command = strArg(args, "command");
+    const cwd = strArg(args, "cwd");
     if (!deviceId || !command) return textResult("deviceId and command are required.", true);
     const device = await store.getDevice(uid, deviceId);
     if (!device) return textResult("Device not found.", true);
+
+    if (cwd) {
+      const rawRoots = getRawAllowedRoots(device);
+      const cwdCheck = resolveLexicalConfinedPath(cwd, rawRoots);
+      if (!cwdCheck.ok) {
+        return textResult(
+          { error: cwdCheck.reason, allowedRootsCount: rawRoots.length },
+          true,
+        );
+      }
+    }
 
     const gate = await checkTrustOrRequestApproval({
       store,
@@ -533,6 +556,7 @@ export async function executeMcpSuiteTool(params: {
       toolGroup: "terminal",
       risk: spec.risk,
       command,
+      ...(cwd ? { targetPath: cwd } : {}),
       reason: `MCP ${name} requested command execution`,
     });
     if (gate) return gate;
@@ -545,6 +569,7 @@ export async function executeMcpSuiteTool(params: {
       risk: spec.risk,
       actor: tokenName,
       command,
+      ...(cwd ? { path: cwd } : {}),
       approvalGranted: true,
       source: "mcp",
     });
@@ -553,6 +578,7 @@ export async function executeMcpSuiteTool(params: {
       deviceId: device.id,
       deviceName: device.name,
       command,
+      ...(cwd ? { cwd } : {}),
       allowed: res.allowed,
       reason: res.reason,
       lifecycleState: res.lifecycleState,
@@ -562,9 +588,15 @@ export async function executeMcpSuiteTool(params: {
     }, !res.allowed);
   }
 
-  if (name === "myshell.device_exec_many" || name === "myshell.terminal_run_many") {
+  if (
+    name === "command_exec_many" ||
+    name === "myshell.command_exec_many" ||
+    name === "myshell.device_exec_many" ||
+    name === "myshell.terminal_run_many"
+  ) {
     const deviceIds = asStringArray(args.deviceIds, MAX_MULTI_DEVICES);
     const command = strArg(args, "command");
+    const cwd = strArg(args, "cwd");
     if (deviceIds.length === 0 || !command) {
       return textResult("deviceIds (1-10) and command are required.", true);
     }
@@ -574,6 +606,14 @@ export async function executeMcpSuiteTool(params: {
       if (!device) {
         results.push({ deviceId, error: "device-not-found" });
         continue;
+      }
+      if (cwd) {
+        const rawRoots = getRawAllowedRoots(device);
+        const cwdCheck = resolveLexicalConfinedPath(cwd, rawRoots);
+        if (!cwdCheck.ok) {
+          results.push({ deviceId: device.id, error: cwdCheck.reason });
+          continue;
+        }
       }
       const gate = await checkTrustOrRequestApproval({
         store,
@@ -587,6 +627,7 @@ export async function executeMcpSuiteTool(params: {
         toolGroup: "terminal",
         risk: spec.risk,
         command,
+        ...(cwd ? { targetPath: cwd } : {}),
         reason: `MCP ${name} broadcast command`,
       });
       if (gate) {
@@ -609,6 +650,7 @@ export async function executeMcpSuiteTool(params: {
         risk: spec.risk,
         actor: tokenName,
         command,
+        ...(cwd ? { path: cwd } : {}),
         approvalGranted: true,
         source: "mcp",
       });
@@ -616,6 +658,7 @@ export async function executeMcpSuiteTool(params: {
       results.push({
         deviceId: device.id,
         deviceName: device.name,
+        ...(cwd ? { cwd } : {}),
         allowed: res.allowed,
         reason: res.reason,
         ...parsedOutput,
@@ -639,10 +682,22 @@ export async function executeMcpSuiteTool(params: {
   if (name === "myshell.job_start") {
     const deviceId = strArg(args, "deviceId");
     const command = strArg(args, "command");
+    const cwd = strArg(args, "cwd");
     const summary = strArg(args, "summary", `Background command: ${command.slice(0, 60)}`);
     if (!deviceId || !command) return textResult("deviceId and command are required.", true);
     const device = await store.getDevice(uid, deviceId);
     if (!device) return textResult("Device not found.", true);
+
+    if (cwd) {
+      const rawRoots = getRawAllowedRoots(device);
+      const cwdCheck = resolveLexicalConfinedPath(cwd, rawRoots);
+      if (!cwdCheck.ok) {
+        return textResult(
+          { error: cwdCheck.reason, allowedRootsCount: rawRoots.length },
+          true,
+        );
+      }
+    }
 
     const gate = await checkTrustOrRequestApproval({
       store,
@@ -656,6 +711,7 @@ export async function executeMcpSuiteTool(params: {
       toolGroup: "jobs",
       risk: spec.risk,
       command,
+      ...(cwd ? { targetPath: cwd } : {}),
       reason: "MCP job_start requested background execution",
     });
     if (gate) return gate;
@@ -666,6 +722,7 @@ export async function executeMcpSuiteTool(params: {
       toolName: "command.exec",
       risk: "write",
       command,
+      ...(cwd ? { path: cwd } : {}),
       summary,
       actor: tokenName,
       approvalGranted: true,

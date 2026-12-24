@@ -86,6 +86,29 @@ function hasFlag(shortFlag: string, longFlag: string): boolean {
   return argv.includes(shortFlag) || argv.includes(longFlag);
 }
 
+function getMultiArgs(longFlag: string): string[] {
+  const argv = process.argv;
+  const out: string[] = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === longFlag && typeof argv[i + 1] === "string") {
+      out.push(...argv[i + 1]!.split(",").map((s) => s.trim()).filter(Boolean));
+      i += 1;
+    } else if (arg?.startsWith(`${longFlag}=`)) {
+      out.push(...arg.slice(longFlag.length + 1).split(",").map((s) => s.trim()).filter(Boolean));
+    }
+  }
+  return out;
+}
+
+function parseBoolArg(raw: string | undefined): boolean | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  return undefined;
+}
+
 function detectPlatform(): Platform {
   if (process.platform === "win32") return "windows";
   if (process.platform === "darwin") return "darwin";
@@ -127,6 +150,36 @@ const DEFAULT_POLICY: DevicePolicyConfig = {
   requireApprovalFor: ["write", "destructive", "privileged"],
 };
 
+function defaultFullAccessPaths(): string[] {
+  const base = [process.cwd(), os.homedir()];
+  if (process.platform === "win32") {
+    return [...new Set([...base, "C:\\Users\\Public\\myshell-ro"])];
+  }
+  if (process.platform === "darwin") {
+    return [...new Set([...base, "/tmp", "/Users/shared/myshell-ro"])];
+  }
+  return [...new Set([...base, "/tmp", "/srv", "/var/log"])];
+}
+
+async function writePrivateJsonAtomic(filePath: string, data: unknown): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fs.mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(tmpPath, "wx", 0o600);
+    await handle.writeFile(`${JSON.stringify(data, null, 2)}\n`, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await fs.rename(tmpPath, filePath);
+    await fs.chmod(filePath, 0o600).catch(() => undefined);
+  } finally {
+    await handle?.close().catch(() => undefined);
+    await fs.unlink(tmpPath).catch(() => undefined);
+  }
+}
+
 async function ensureLocalPolicyFile(configDir: string): Promise<DevicePolicyConfig> {
   const policyPath = path.join(configDir, "policy.json");
   try {
@@ -134,13 +187,83 @@ async function ensureLocalPolicyFile(configDir: string): Promise<DevicePolicyCon
     return JSON.parse(raw) as DevicePolicyConfig;
   } catch {
     try {
-      await fs.mkdir(configDir, { recursive: true });
-      await fs.writeFile(policyPath, JSON.stringify(DEFAULT_POLICY, null, 2), "utf8");
+      await writePrivateJsonAtomic(policyPath, DEFAULT_POLICY);
     } catch {
       // Ignore write error on read-only environments
     }
     return DEFAULT_POLICY;
   }
+}
+
+async function applyCliPolicyOverrides(configDir: string): Promise<{ policy: DevicePolicyConfig; updated: boolean }> {
+  const fullAccess = hasFlag("--full-access", "--full-access");
+  const rawMode = getArg("--mode", "--mode")?.trim().toLowerCase();
+  const explicitPaths = getMultiArgs("--allow-path");
+  const explicitCmds = getMultiArgs("--allow-cmd");
+  const explicitBlocked = getMultiArgs("--blocked-cmd");
+  const explicitShell = parseBoolArg(getArg("--shell", "--shell"));
+
+  const hasChanges =
+    fullAccess ||
+    rawMode !== undefined ||
+    explicitPaths.length > 0 ||
+    explicitCmds.length > 0 ||
+    explicitBlocked.length > 0 ||
+    explicitShell !== undefined;
+
+  const existing = await ensureLocalPolicyFile(configDir);
+  if (!hasChanges) {
+    return { policy: existing, updated: false };
+  }
+
+  let nextMode: DevicePolicyConfig["mode"] = existing.mode;
+  if (fullAccess) {
+    nextMode = "full";
+  } else if (rawMode === "read-only" || rawMode === "restricted" || rawMode === "full") {
+    nextMode = rawMode;
+  } else if (rawMode !== undefined) {
+    throw new Error(`Invalid --mode "${rawMode}". Expected read-only, restricted, or full.`);
+  }
+
+  const nextShell =
+    nextMode === "read-only"
+      ? false
+      : explicitShell !== undefined
+        ? explicitShell
+        : fullAccess
+          ? true
+          : nextMode === "full"
+            ? true
+            : existing.shellEnabled;
+
+  const nextAllowedPaths =
+    explicitPaths.length > 0
+      ? explicitPaths.map((p) => path.resolve(p))
+      : fullAccess
+        ? [...new Set([...existing.allowedPaths, ...defaultFullAccessPaths()])]
+        : existing.allowedPaths;
+
+  const nextRequireApprovalFor: DevicePolicyConfig["requireApprovalFor"] = fullAccess
+    ? []
+    : nextMode === "read-only"
+      ? ["write", "destructive", "privileged"]
+      : existing.requireApprovalFor;
+
+  const nextPolicy: DevicePolicyConfig = {
+    mode: nextMode,
+    shellEnabled: nextShell,
+    allowedPaths: nextAllowedPaths,
+    blockedCommands: explicitBlocked.length > 0 ? explicitBlocked : existing.blockedCommands,
+    requireApprovalFor: nextRequireApprovalFor,
+    ...(explicitCmds.length > 0
+      ? { allowedCommands: explicitCmds }
+      : !fullAccess && existing.allowedCommands !== undefined
+        ? { allowedCommands: existing.allowedCommands }
+        : {}),
+  };
+
+  await writePrivateJsonAtomic(path.join(configDir, "policy.json"), nextPolicy);
+  return { policy: nextPolicy, updated: true };
 }
 
 async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePolicyConfig): Promise<DevicePolicyConfig> {
@@ -172,6 +295,12 @@ Options:
   --start-service        Start the installed background service
   --stop-service         Stop the installed background service
   --restart-service      Restart the installed background service
+  --full-access          Configure local policy ceiling for Full-Access CLI mode (mode=full, shell=true)
+  --mode <MODE>          Set local policy mode: "read-only", "restricted", or "full"
+  --allow-path <DIR>     Set allowed filesystem/cwd paths (repeatable or comma-separated)
+  --allow-cmd <CMD>      Restrict allowed command prefixes (repeatable or comma-separated)
+  --blocked-cmd <CMD>    Override blocked command prefixes (repeatable or comma-separated)
+  --apply-policy         Apply policy flags to ~/.myshell/policy.json and exit
   --status               Show enrollment credentials, local policy, and config directory
   --replace-token        Securely prompt for a rotated token and save it locally
   --reset                Remove saved credentials from the agent config directory
@@ -257,8 +386,18 @@ async function main(): Promise<void> {
     return;
   }
 
+  const policyUpdate = await applyCliPolicyOverrides(configDir);
+  if (policyUpdate.updated) {
+    console.log(
+      `[myshell-agent] Updated local policy: mode=${policyUpdate.policy.mode}, shellEnabled=${String(policyUpdate.policy.shellEnabled)}, allowedPaths=${policyUpdate.policy.allowedPaths.join(", ")}`,
+    );
+    if (hasFlag("--apply-policy", "--apply-policy") && !hasFlag("--status", "--status")) {
+      return;
+    }
+  }
+
   if (hasFlag("--status", "--status")) {
-    const policy = await ensureLocalPolicyFile(configDir);
+    const policy = policyUpdate.policy;
     const svc = await getAgentServiceStatus();
     if (!creds) {
       console.log("[myshell-agent] Status: Unpaired. Run with --code <CODE> to enroll this device.");
@@ -269,7 +408,9 @@ async function main(): Promise<void> {
     }
     console.log(`[myshell-agent] Platform: ${detectPlatform()}`);
     console.log(`[myshell-agent] Config dir: ${configDir}`);
-    console.log(`[myshell-agent] Local policy: mode=${policy.mode}, shellEnabled=${String(policy.shellEnabled)}`);
+    console.log(
+      `[myshell-agent] Local policy: mode=${policy.mode}, shellEnabled=${String(policy.shellEnabled)}, allowedPaths=${policy.allowedPaths.join(", ")}, blockedCommands=${policy.blockedCommands.join(",")}`,
+    );
     console.log(`[myshell-agent] Background service (${svc.manager}): ${svc.status} — ${svc.message}`);
     return;
   }

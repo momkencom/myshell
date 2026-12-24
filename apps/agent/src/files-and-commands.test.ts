@@ -62,6 +62,49 @@ describe("agent allowlist-gated commands and confined files", () => {
     expect(injected).toMatchObject({ allowed: false, reason: "blocked-command" });
   });
 
+  it("allows arbitrary non-blocked commands in full-access mode while preserving safety guards", async () => {
+    const fullPolicy: DevicePolicyConfig = {
+      mode: "full",
+      shellEnabled: true,
+      allowedPaths: [root],
+      blockedCommands: ["rm", "shutdown"],
+      requireApprovalFor: [],
+    };
+
+    const ok = await executeAllowlistedCommand({
+      command: "node -p 40+2",
+      risk: "write",
+      policy: fullPolicy,
+      cwd: root,
+    });
+    expect(ok.allowed).toBe(true);
+    const parsed = JSON.parse(ok.output ?? "{}") as { exitCode: number; stdout: string };
+    expect(parsed.exitCode).toBe(0);
+    expect(parsed.stdout.trim()).toBe("42");
+
+    const blocked = await executeAllowlistedCommand({
+      command: "rm -rf /tmp/x",
+      risk: "destructive",
+      policy: fullPolicy,
+    });
+    expect(blocked).toMatchObject({ allowed: false, reason: "blocked-command" });
+
+    const meta = await executeAllowlistedCommand({
+      command: "echo hi | cat",
+      risk: "read",
+      policy: fullPolicy,
+    });
+    expect(meta).toMatchObject({ allowed: false, reason: "blocked-command" });
+
+    const badCwd = await executeAllowlistedCommand({
+      command: "uname -s",
+      risk: "read",
+      policy: fullPolicy,
+      cwd: outside,
+    });
+    expect(badCwd).toMatchObject({ allowed: false, reason: "path-outside-allowlist" });
+  });
+
   it("supports confined write, read, exact edit, search, rename, and delete", async () => {
     const filePath = path.join(root, "notes.txt");
     const renamedPath = path.join(root, "notes-v2.txt");

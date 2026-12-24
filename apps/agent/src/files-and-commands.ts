@@ -148,9 +148,18 @@ export async function executeAllowlistedCommand(input: {
   approvalGranted?: boolean;
   cwd?: string;
 }): Promise<AgentOpResult> {
+  const { allowedCommands: configuredAllowlist, ...restPolicy } = input.policy;
+  const explicitAllowlist =
+    Array.isArray(configuredAllowlist) && configuredAllowlist.length > 0
+      ? configuredAllowlist
+      : undefined;
   const effectivePolicy: DevicePolicyConfig = {
-    ...input.policy,
-    allowedCommands: input.policy.allowedCommands ?? DEFAULT_ALLOWED_COMMANDS,
+    ...restPolicy,
+    ...(input.policy.mode === "full"
+      ? explicitAllowlist !== undefined
+        ? { allowedCommands: explicitAllowlist }
+        : {}
+      : { allowedCommands: explicitAllowlist ?? DEFAULT_ALLOWED_COMMANDS }),
   };
 
   const decision = evaluateDevicePolicy(effectivePolicy, {

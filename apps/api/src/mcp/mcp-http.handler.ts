@@ -75,6 +75,11 @@ const CORE_TOOL_META: Record<
   "myshell.backup_verify": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.backup_job_run": { effect: "change", risk: "write", idempotent: false, openWorld: false },
   "myshell.tunnel_status": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "command_exec": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.command_exec": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
+  "myshell.command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
+  "myshell.cli_exec": { effect: "change", risk: "write", idempotent: false, openWorld: false },
 };
 
 const IDEMPOTENT_CHANGE_TOOLS = new Set([
@@ -337,6 +342,106 @@ const TOOL_CATALOG: ToolEntry[] = [
       },
     },
   },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "command_exec",
+      description:
+        "Execute a CLI command on an enrolled MyShell device over its live WebSocket tunnel (enforces device policy, blockedCommands, allowedPaths cwd, and trust gates).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+        },
+        required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "myshell.command_exec",
+      description:
+        "Execute a CLI command on an enrolled MyShell device over its live WebSocket tunnel (enforces device policy, blockedCommands, allowedPaths cwd, and trust gates).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+        },
+        required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "command_exec_many",
+      description:
+        "Broadcast one CLI command across up to 10 enrolled MyShell devices with per-device policy, optional cwd, and trust checks.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceIds: {
+            type: "array",
+            items: { type: "string", minLength: 1, maxLength: 128 },
+            minItems: 1,
+            maxItems: 10,
+          },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+        },
+        required: ["deviceIds", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "myshell.command_exec_many",
+      description:
+        "Broadcast one CLI command across up to 10 enrolled MyShell devices with per-device policy, optional cwd, and trust checks.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceIds: {
+            type: "array",
+            items: { type: "string", minLength: 1, maxLength: 128 },
+            minItems: 1,
+            maxItems: 10,
+          },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+        },
+        required: ["deviceIds", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "myshell.cli_exec",
+      description:
+        "Execute a full-access or allowlist-gated CLI command on a connected MyShell device with optional cwd confinement.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          cwd: { type: "string", minLength: 1, maxLength: 512 },
+        },
+        required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 const CORE_TOOL_NAMES = new Set(TOOL_CATALOG.map((entry) => entry.definition.name));
@@ -366,6 +471,7 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
       {
         deviceId: { type: "string", minLength: 1, maxLength: 128 },
         command: { type: "string", minLength: 1, maxLength: 4096 },
+        cwd: { type: "string", minLength: 1, maxLength: 512 },
       },
       ["deviceId", "command"],
     );
@@ -380,6 +486,7 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
           maxItems: 10,
         },
         command: { type: "string", minLength: 1, maxLength: 4096 },
+        cwd: { type: "string", minLength: 1, maxLength: 512 },
       },
       ["deviceIds", "command"],
     );
@@ -391,6 +498,7 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
       {
         deviceId: { type: "string", minLength: 1, maxLength: 128 },
         command: { type: "string", minLength: 1, maxLength: 4096 },
+        cwd: { type: "string", minLength: 1, maxLength: 512 },
         summary: { type: "string", maxLength: 280 },
       },
       ["deviceId", "command"],

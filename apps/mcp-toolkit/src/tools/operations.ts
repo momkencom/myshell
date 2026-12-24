@@ -131,7 +131,7 @@ export function resolveToolkitControlPlaneConfig():
   return { ok: true, endpoint, token };
 }
 
-async function callMyShellMcpTool(
+export async function callMyShellMcpTool(
   toolName: string,
   toolArgs: Record<string, unknown>,
 ): Promise<ToolkitToolResult> {

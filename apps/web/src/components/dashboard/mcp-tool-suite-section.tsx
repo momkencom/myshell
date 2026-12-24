@@ -1433,7 +1433,7 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
                           }}
                           className="rounded border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
                         >
-                          {ar ? "الحزمة الكاملة (95)" : "Full 95-tool suite"}
+                          {ar ? "الحزمة الكاملة (100)" : "Full 100-tool suite"}
                         </button>
                       </>
                     )}

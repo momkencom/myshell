@@ -78,7 +78,7 @@ const READ_ONLY_PRESET = [
   "toolkit:read",
 ];
 
-const OPS_FILES_PRESET = [
+const FULL_ACCESS_CLI_PRESET = [
   ...READ_ONLY_PRESET,
   "commands:exec",
   "files:write",
@@ -89,6 +89,10 @@ const OPS_FILES_PRESET = [
 ];
 
 const MAIN_QUICK_TOOLS: Array<{ name: string; label: string; group: string }> = [
+  { name: "command_exec", label: "command_exec", group: "CLI" },
+  { name: "myshell.command_exec", label: "myshell.command_exec", group: "CLI" },
+  { name: "command_exec_many", label: "command_exec_many", group: "CLI" },
+  { name: "myshell.cli_exec", label: "cli_exec", group: "CLI" },
   { name: "myshell.list_devices", label: "list_devices", group: "Devices" },
   { name: "myshell.get_device_metrics", label: "get_device_metrics", group: "Devices" },
   { name: "myshell.device_exec", label: "device_exec", group: "Exec" },
@@ -137,10 +141,15 @@ function buildDefaultArgs(toolName: string, device: DeviceRecord | undefined, al
     case "myshell.metrics_history":
     case "myshell.account_server_metrics":
       return deviceId ? { deviceId } : {};
+    case "command_exec":
+    case "myshell.command_exec":
+    case "myshell.cli_exec":
     case "myshell.device_exec":
     case "myshell.terminal_run":
     case "myshell.job_start":
       return { deviceId, command: "uptime" };
+    case "command_exec_many":
+    case "myshell.command_exec_many":
     case "myshell.device_exec_many":
     case "myshell.terminal_run_many":
       return {
@@ -208,10 +217,10 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
   const { session, clearSession } = useLocalMcpOAuth();
 
   const [clientName, setClientName] = React.useState("MyShell Local MCP Client");
-  const [preset, setPreset] = React.useState<"full" | "ops" | "read">("full");
+  const [preset, setPreset] = React.useState<"full" | "cli" | "read">("full");
   const [connecting, setConnecting] = React.useState(false);
   const [allKnownScopes, setAllKnownScopes] = React.useState<string[]>([]);
-  const [totalServerTools, setTotalServerTools] = React.useState<number>(95);
+  const [totalServerTools, setTotalServerTools] = React.useState<number>(100);
 
   const [showDiscovery, setShowDiscovery] = React.useState(false);
   const [discoveryMeta, setDiscoveryMeta] = React.useState<Record<string, unknown> | null>(null);
@@ -230,7 +239,8 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
 
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string>("");
   const [quickCommand, setQuickCommand] = React.useState("uptime");
-  const [activeToolName, setActiveToolName] = React.useState("myshell.device_exec");
+  const [quickCwd, setQuickCwd] = React.useState("");
+  const [activeToolName, setActiveToolName] = React.useState("command_exec");
   const [argsJsonText, setArgsJsonText] = React.useState("{}");
   const [executing, setExecuting] = React.useState(false);
   const [execResult, setExecResult] = React.useState<RpcExecutionResult | null>(null);
@@ -243,7 +253,7 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
         devices[0];
       if (preferred) {
         setSelectedDeviceId(preferred.id);
-        setArgsJsonText(JSON.stringify(buildDefaultArgs("myshell.device_exec", preferred, devices), null, 2));
+        setArgsJsonText(JSON.stringify(buildDefaultArgs("command_exec", preferred, devices), null, 2));
       }
     }
   }, [devices, selectedDeviceId]);
@@ -393,8 +403,8 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
       const scopes =
         preset === "read"
           ? READ_ONLY_PRESET
-          : preset === "ops"
-            ? OPS_FILES_PRESET
+          : preset === "cli"
+            ? FULL_ACCESS_CLI_PRESET
             : allKnownScopes.length > 0
               ? allKnownScopes
               : undefined;
@@ -495,7 +505,9 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
     await executeMcpTool(activeToolName.trim(), parsedArgs);
   };
 
-  const handleRunQuickCommand = async (toolName: "myshell.device_exec" | "myshell.terminal_run") => {
+  const handleRunQuickCommand = async (
+    toolName: "command_exec" | "myshell.device_exec" | "myshell.terminal_run",
+  ) => {
     if (!selectedDevice?.id) {
       toast.error(ar ? "اختر جهازاً أولاً" : "Select a target device first");
       return;
@@ -504,7 +516,12 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
       toast.error(ar ? "أدخل الأمر أولاً" : "Enter a command first");
       return;
     }
-    const args = { deviceId: selectedDevice.id, command: quickCommand.trim() };
+    const cwd = quickCwd.trim();
+    const args: Record<string, unknown> = {
+      deviceId: selectedDevice.id,
+      command: quickCommand.trim(),
+      ...(cwd ? { cwd } : {}),
+    };
     setActiveToolName(toolName);
     setArgsJsonText(JSON.stringify(args, null, 2));
     await executeMcpTool(toolName, args);
@@ -615,7 +632,7 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
               </label>
               <select
                 value={preset}
-                onChange={(e) => setPreset(e.target.value as "full" | "ops" | "read")}
+                onChange={(e) => setPreset(e.target.value as "full" | "cli" | "read")}
                 className="h-9 w-full rounded-md border bg-background px-2.5 text-xs"
               >
                 <option value="full">
@@ -623,8 +640,8 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
                     ? `الحزمة الكاملة (${totalServerTools} أداة · ${allKnownScopes.length || 25} صلاحية)`
                     : `Full Suite (${totalServerTools} tools · ${allKnownScopes.length || 25} scopes)`}
                 </option>
-                <option value="ops">
-                  {ar ? "العمليات والملفات المقيدة (20 صلاحية)" : "Ops & Confined Files (20 scopes)"}
+                <option value="cli">
+                  {ar ? "سطر الأوامر الكامل والملفات (20 صلاحية)" : "Full-Access CLI & Files (20 scopes)"}
                 </option>
                 <option value="read">
                   {ar ? "قراءة فقط (14 صلاحية)" : "Read-Only Inspector (14 scopes)"}
@@ -857,12 +874,12 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
                 <span className="flex items-center gap-1.5">
                   <Terminal className="size-3.5" />
                   <span>
-                    {ar ? "تنفيذ أمر مباشر على الجهاز عبر النفق" : "Quick Allowlist Command Execution"}
+                    {ar ? "تنفيذ أمر CLI مباشر على الجهاز عبر النفق" : "Quick CLI Command Execution"}
                   </span>
                 </span>
                 {selectedDevice && (
                   <span className="font-mono text-[10px]">
-                    trust {selectedDevice.trustLevel ?? 3} ·{" "}
+                    {selectedDevice.policy?.mode ?? "restricted"} · trust {selectedDevice.trustLevel ?? 3} ·{" "}
                     {selectedDevice.liveTunnelConnected ? "live tunnel" : selectedDevice.status}
                   </span>
                 )}
@@ -872,18 +889,35 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
                   dir="ltr"
                   value={quickCommand}
                   onChange={(e) => setQuickCommand(e.target.value)}
-                  placeholder="uptime | uname | df | ps | git status"
+                  placeholder="uptime | uname -a | node -v | git status"
                   className="h-9 flex-1 rounded-md border bg-background px-3 font-mono text-xs"
+                />
+                <input
+                  dir="ltr"
+                  value={quickCwd}
+                  onChange={(e) => setQuickCwd(e.target.value)}
+                  placeholder={ar ? "cwd اختياري (ضمن allowedPaths)" : "optional cwd"}
+                  className="h-9 sm:w-40 rounded-md border bg-background px-2.5 font-mono text-xs"
                 />
                 <div className="flex gap-1.5">
                   <Button
                     type="button"
                     size="sm"
                     disabled={executing || !selectedDevice}
-                    onClick={() => void handleRunQuickCommand("myshell.device_exec")}
+                    onClick={() => void handleRunQuickCommand("command_exec")}
                     className="h-9 text-xs"
                   >
                     <Play className="size-3.5" />
+                    <span>command_exec</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={executing || !selectedDevice}
+                    onClick={() => void handleRunQuickCommand("myshell.device_exec")}
+                    className="h-9 text-xs"
+                  >
                     <span>device_exec</span>
                   </Button>
                   <Button
