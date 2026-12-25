@@ -160,6 +160,8 @@ export function refreshDiscoveredMcpTools(userUid: string, serverId: string, too
         outputSchema: tool.outputSchema,
         version: tool.version,
         status: "available",
+        enabled: existing?.enabled ?? false,
+        risk: existing?.risk ?? "unknown",
         permissions: tool.permissions,
         executionTimeoutMs: tool.executionTimeoutMs,
         createdAt: existing?.createdAt ?? now,
@@ -225,6 +227,53 @@ export function recordMcpToolExecution(input: {
     durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
     startedAt: input.startedAt ?? new Date().toISOString(),
     completedAt: input.completedAt ?? null,
+  }).onConflictDoUpdate({
+    target: mcpToolExecutions.id,
+    set: {
+      status: input.status,
+      argumentsRedacted: input.argumentsRedacted,
+      resultRedacted: input.resultRedacted ?? null,
+      errorCode: input.errorCode?.slice(0, 128) ?? null,
+      durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
+      completedAt: input.completedAt ?? null,
+    },
   }).run();
   return id;
+}
+
+export function setDiscoveredMcpToolPolicy(input: {
+  userUid: string;
+  serverId: string;
+  toolId: string;
+  enabled: boolean;
+  risk: "unknown" | "read" | "write" | "destructive";
+}) {
+  if (input.enabled && input.risk !== "read") throw new Error("remote-write-tools-require-approval-workflow");
+  const rows = db.update(mcpDiscoveredTools).set({
+    enabled: input.enabled,
+    risk: input.risk,
+    updatedAt: new Date().toISOString(),
+  }).where(and(
+    eq(mcpDiscoveredTools.userUid, input.userUid),
+    eq(mcpDiscoveredTools.serverId, input.serverId),
+    eq(mcpDiscoveredTools.id, input.toolId),
+  )).returning();
+  return rows[0] ?? null;
+}
+
+export function getDiscoveredMcpToolForExecution(userUid: string, serverId: string, toolId: string) {
+  return db.select({ tool: mcpDiscoveredTools, server: mcpServers })
+    .from(mcpDiscoveredTools).innerJoin(mcpServers, eq(mcpDiscoveredTools.serverId, mcpServers.id))
+    .where(and(
+      eq(mcpDiscoveredTools.userUid, userUid),
+      eq(mcpDiscoveredTools.serverId, serverId),
+      eq(mcpDiscoveredTools.id, toolId),
+      eq(mcpServers.userUid, userUid),
+    )).get();
+}
+
+export function listMcpToolExecutions(userUid: string, serverId: string, limit = 50) {
+  return db.select().from(mcpToolExecutions)
+    .where(and(eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId)))
+    .orderBy(desc(mcpToolExecutions.startedAt)).limit(Math.max(1, Math.min(100, Math.floor(limit)))).all();
 }
