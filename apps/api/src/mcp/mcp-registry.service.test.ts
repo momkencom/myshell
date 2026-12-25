@@ -60,6 +60,30 @@ describe("remote MCP discovery service", () => {
     expect(fetchDirectServiceMock).toHaveBeenCalledTimes(6);
   });
 
+  it("resolves Vault credentials and sends bearer auth on every Streamable HTTP request", async () => {
+    const authorizationHeaders: string[] = [];
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; headers: Record<string, string> }) => {
+      authorizationHeaders.push(input.headers.authorization ?? "");
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "vault-session" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({ userUid: uid, name: "vault-auth-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/auth" })!;
+    const resolver = vi.fn(async (owner: string, ref: string) => owner === uid && ref === "vault:/mcp/auth" ? "test-secret-token" : undefined);
+    const result = await refreshRemoteMcpServer(uid, server.id, resolver);
+    expect(result.discoveredToolsCount).toBe(0);
+    expect(resolver).toHaveBeenCalledWith(uid, "vault:/mcp/auth");
+    expect(authorizationHeaders).toEqual(["Bearer test-secret-token", "Bearer test-secret-token", "Bearer test-secret-token"]);
+  });
+
+  it("does not send a request when the Vault credential cannot be resolved", async () => {
+    const server = registerMcpServer({ userUid: uid, name: "missing-vault-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/missing" })!;
+    await expect(refreshRemoteMcpServer(uid, server.id, async () => undefined)).rejects.toThrow("mcp-credential-not-found");
+    expect(fetchDirectServiceMock).not.toHaveBeenCalled();
+  });
+
   it("fails closed for unsupported transport and credential references", async () => {
     const sse = registerMcpServer({ userUid: uid, name: "sse-test", transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
     await expect(refreshRemoteMcpServer(uid, sse.id)).rejects.toThrow("mcp-transport-not-implemented");

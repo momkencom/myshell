@@ -30,6 +30,7 @@ async function requestMcp(
   params?: Record<string, unknown>,
   protocolVersion?: string,
   sessionId?: string,
+  bearerToken?: string,
 ): Promise<{ result?: Record<string, unknown>; sessionId?: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(new Error("mcp-request-timeout")), REQUEST_TIMEOUT_MS);
@@ -46,6 +47,7 @@ async function requestMcp(
     };
     if (protocolVersion) headers["MCP-Protocol-Version"] = protocolVersion;
     if (sessionId) headers["MCP-Session-Id"] = sessionId;
+    if (bearerToken) headers.authorization = `Bearer ${bearerToken}`;
     const { response, truncated } = await fetchDirectService(endpoint, {
       method: "POST",
       headers,
@@ -77,14 +79,24 @@ async function requestMcp(
   }
 }
 
-/** Connects to a registered public Streamable HTTP server and persists its actual tools/list snapshot. */
-export async function refreshRemoteMcpServer(userUid: string, serverId: string) {
+export type McpCredentialResolver = (userUid: string, credentialRef: string) => Promise<string | undefined>;
+
+async function resolveServerBearerToken(userUid: string, credentialRef: string | null, resolver?: McpCredentialResolver) {
+  if (!credentialRef) return undefined;
+  if (!resolver) throw new Error("mcp-credential-resolver-unavailable");
+  const value = await resolver(userUid, credentialRef);
+  if (!value || !value.trim() || value.length > 16_384) throw new Error("mcp-credential-not-found");
+  return value.trim();
+}
+
+/** Connects to a registered Streamable HTTP server and persists its actual tools/list snapshot. */
+export async function refreshRemoteMcpServer(userUid: string, serverId: string, resolveCredential?: McpCredentialResolver) {
   const server = db.select().from(mcpServers)
     .where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();
   if (!server) throw new Error("mcp-server-not-found");
   if (!server.enabled || server.status === "disabled") throw new Error("mcp-server-disabled");
   if (server.transport !== "streamable-http") throw new Error("mcp-transport-not-implemented");
-  if (server.credentialRef) throw new Error("mcp-credential-resolver-unavailable");
+  const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
 
   setMcpServerStatus(userUid, serverId, "connecting");
   try {
@@ -92,11 +104,11 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string) 
       protocolVersion: "2025-11-25",
       capabilities: {},
       clientInfo: { name: "MyShell", version: "0.1.0" },
-    });
+    }, undefined, undefined, bearerToken);
     const protocolVersion = String(init.result?.protocolVersion ?? "");
     if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
     let sessionId = init.sessionId;
-    const initialized = await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, sessionId);
+    const initialized = await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, sessionId, bearerToken);
     sessionId = initialized.sessionId ?? sessionId;
 
     const discovered: DiscoveredMcpTool[] = [];
@@ -110,6 +122,7 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string) 
         cursor ? { cursor } : {},
         protocolVersion,
         sessionId,
+        bearerToken,
       );
       const tools = response.result?.tools;
       if (!Array.isArray(tools)) throw new Error("mcp-tools-list-invalid");
@@ -213,6 +226,7 @@ export async function executeRemoteReadOnlyMcpTool(
   serverId: string,
   toolId: string,
   args: Record<string, unknown>,
+  resolveCredential?: McpCredentialResolver,
 ) {
   const record = getDiscoveredMcpToolForExecution(userUid, serverId, toolId);
   if (!record) throw new Error("mcp-tool-not-found");
@@ -222,6 +236,7 @@ export async function executeRemoteReadOnlyMcpTool(
     throw new Error("mcp-tool-not-enabled-for-read-only-execution");
   }
   validateRemoteToolArguments(tool.inputSchema, args);
+  const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
   const startedAt = new Date().toISOString();
   const started = Date.now();
   const safeArgs = redactMcpValue(args) as Record<string, unknown>;
@@ -232,11 +247,11 @@ export async function executeRemoteReadOnlyMcpTool(
   try {
     const init = await requestMcp(server.endpoint, 1, "initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
-    });
+    }, undefined, undefined, bearerToken);
     const protocolVersion = String(init.result?.protocolVersion ?? "");
     if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
-    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId);
-    const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId);
+    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
+    const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken);
     const result = response.result ?? {};
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;

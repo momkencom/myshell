@@ -2193,7 +2193,10 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
             return;
           }
           try {
-            const result = await executeRemoteReadOnlyMcpTool(verified.userUid, remoteMatch[1]!, remoteMatch[2]!, args);
+            const result = await executeRemoteReadOnlyMcpTool(verified.userUid, remoteMatch[1]!, remoteMatch[2]!, args, async (uid, ref) =>
+              ref.startsWith("vault:/")
+                ? store.getDecryptedVaultSecretByPath?.(uid, ref)
+                : store.getDecryptedVaultSecret?.(uid, ref));
             sendJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result } });
           } catch (error) {
             const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";

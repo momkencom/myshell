@@ -19,12 +19,19 @@ import {
   listMcpToolExecutions,
 } from "@myshell/database";
 import { AdminSessionGuard, CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
 import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 @UseGuards(LocalSessionGuard)
 @Controller("v1/mcp/servers")
 export class McpRegistryController {
+  constructor(private readonly store: MyShellStore) {}
+
+  private resolveCredential = async (uid: string, ref: string) =>
+    ref.startsWith("vault:/")
+      ? this.store.getDecryptedVaultSecretByPath(uid, ref)
+      : this.store.getDecryptedVaultSecret(uid, ref);
   @Get()
   list(@CurrentUid() uid: string) {
     return { servers: listMcpServers(uid) };
@@ -64,7 +71,7 @@ export class McpRegistryController {
   @Post(":id/refresh")
   async refresh(@CurrentUid() uid: string, @Param("id") id: string) {
     try {
-      return await refreshRemoteMcpServer(uid, id);
+      return await refreshRemoteMcpServer(uid, id, this.resolveCredential);
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-refresh-failed";
       if (message === "mcp-server-not-found") throw new NotFoundException({ error: message });
@@ -115,7 +122,7 @@ export class McpRegistryController {
       throw new BadRequestException({ error: "mcp-tool-arguments-must-be-object" });
     }
     try {
-      return await executeRemoteReadOnlyMcpTool(uid, id, toolId, args);
+      return await executeRemoteReadOnlyMcpTool(uid, id, toolId, args, this.resolveCredential);
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
       if (message === "mcp-tool-not-found") throw new NotFoundException({ error: message });
