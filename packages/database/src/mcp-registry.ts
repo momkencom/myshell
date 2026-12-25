@@ -249,7 +249,7 @@ export function setDiscoveredMcpToolPolicy(input: {
   risk: "unknown" | "read" | "write" | "destructive";
 }) {
   if (input.enabled && input.risk !== "read") throw new Error("remote-write-tools-require-approval-workflow");
-  const rows = db.update(mcpDiscoveredTools).set({
+  const updated = db.update(mcpDiscoveredTools).set({
     enabled: input.enabled,
     risk: input.risk,
     updatedAt: new Date().toISOString(),
@@ -257,8 +257,13 @@ export function setDiscoveredMcpToolPolicy(input: {
     eq(mcpDiscoveredTools.userUid, input.userUid),
     eq(mcpDiscoveredTools.serverId, input.serverId),
     eq(mcpDiscoveredTools.id, input.toolId),
-  )).returning();
-  return rows[0] ?? null;
+  )).run();
+  if (updated.changes !== 1) return null;
+  return db.select().from(mcpDiscoveredTools).where(and(
+    eq(mcpDiscoveredTools.userUid, input.userUid),
+    eq(mcpDiscoveredTools.serverId, input.serverId),
+    eq(mcpDiscoveredTools.id, input.toolId),
+  )).get() ?? null;
 }
 
 export function getDiscoveredMcpToolForExecution(userUid: string, serverId: string, toolId: string) {
