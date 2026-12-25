@@ -3,6 +3,9 @@ import { db, users } from "./index.js";
 import {
   listDiscoveredMcpTools,
   listMcpServers,
+  listMcpToolExecutions,
+  getDiscoveredMcpToolForExecution,
+  setDiscoveredMcpToolPolicy,
   recordMcpToolExecution,
   refreshDiscoveredMcpTools,
   registerMcpServer,
@@ -44,6 +47,31 @@ describe("persistent MCP registry", () => {
     expect(refreshDiscoveredMcpTools(uid, server.id, [])).toHaveLength(1);
     expect(listDiscoveredMcpTools(uid, server.id)[0]?.status).toBe("unavailable");
     expect(setMcpServerStatus(uid, server.id, "disabled")).toBe(true);
+  });
+
+  it("denies discovered tools by default and only enables explicitly classified read-only tools", () => {
+    const server = registerMcpServer({ userUid: uid, name: "policy-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
+    expect(tool?.enabled).toBe(false);
+    expect(tool?.risk).toBe("unknown");
+    expect(() => setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" })).toThrow("remote-write-tools-require-approval-workflow");
+    const enabled = setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "read" });
+    expect(enabled?.enabled).toBe(true);
+    expect(enabled?.risk).toBe("read");
+    expect(getDiscoveredMcpToolForExecution(uid, server.id, tool!.id)?.tool.enabled).toBe(true);
+    const refreshed = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
+    expect(refreshed[0]?.enabled).toBe(true);
+    expect(refreshed[0]?.risk).toBe("read");
+  });
+
+  it("updates the same execution record from running to completed", () => {
+    const server = registerMcpServer({ userUid: uid, name: "execution-upsert-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "read", inputSchema: { type: "object" } }]);
+    const executionId = recordMcpToolExecution({ userUid: uid, serverId: server.id, toolId: tool!.id, status: "running", argumentsRedacted: {} });
+    recordMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, toolId: tool!.id, status: "completed", argumentsRedacted: {}, resultRedacted: { ok: true }, durationMs: 2, completedAt: new Date().toISOString() });
+    const rows = listMcpToolExecutions(uid, server.id);
+    expect(rows.filter((row) => row.id === executionId)).toHaveLength(1);
+    expect(rows.find((row) => row.id === executionId)?.status).toBe("completed");
   });
 
   it("rejects duplicate tool names and records tenant-scoped execution history", () => {
