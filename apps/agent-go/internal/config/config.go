@@ -166,9 +166,14 @@ func NormalizePairingCode(code string) string {
 		}
 	}
 	alnum := buf.String()
-	core := strings.TrimPrefix(alnum, "MSH")
-	if len(core) == 8 {
-		return fmt.Sprintf("MSH-%s-%s", core[:4], core[4:])
+	if strings.HasPrefix(alnum, "MSH") && len(alnum) >= 11 {
+		core := alnum[3:]
+		if len(core) == 8 || len(core) == 9 {
+			return fmt.Sprintf("MSH-%s-%s", core[:4], core[4:])
+		}
+	}
+	if len(alnum) == 8 || len(alnum) == 9 {
+		return fmt.Sprintf("%s-%s", alnum[:4], alnum[4:])
 	}
 	return trimmed
 }

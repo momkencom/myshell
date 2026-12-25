@@ -30,11 +30,17 @@ export class PairingController {
     body: {
       label?: string;
       targetPlatform?: Platform;
+      repairDeviceId?: string;
     },
   ) {
+    const repairDeviceId =
+      typeof body?.repairDeviceId === "string" && body.repairDeviceId.trim()
+        ? body.repairDeviceId.trim()
+        : undefined;
     const session = await this.store.createPairingSession(uid, {
       label: body?.label ?? "new-managed-device",
       targetPlatform: body?.targetPlatform ?? "linux",
+      ...(repairDeviceId ? { repairDeviceId } : {}),
     });
     return { pairingSession: session };
   }

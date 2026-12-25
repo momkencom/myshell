@@ -62,7 +62,7 @@ set -eu
 # Usage:
 #   curl -fsSL ${safeServerUrl}/install/remote-linux.sh | sh
 #   curl -fsSL ${safeServerUrl}/install/remote-linux.sh | sh -s -- --verify-device --qr
-#   curl -fsSL ${safeServerUrl}/install/remote-linux.sh | sh -s -- --code MSH-XXXX-XXXX --service
+#   curl -fsSL ${safeServerUrl}/install/remote-linux.sh | sh -s -- --code 2HYD-3DJD3 --service
 #   curl -fsSL ${safeServerUrl}/install/remote-linux.sh | sh -s -- --setup-key msh_setup_... --service
 
 DEFAULT_SERVER_URL="${safeServerUrl}"
@@ -233,8 +233,10 @@ if [ -z "$INSTALLED_FROM" ]; then
 fi
 
 TARGET_BIN="\${INSTALL_DIR}/myshell-agent"
+CLI_LINK="\${INSTALL_DIR}/myshell"
 mv "$BIN_PATH" "$TARGET_BIN"
-echo "Installed myshell-agent to \${TARGET_BIN} [\${INSTALLED_FROM}]"
+ln -sf "$TARGET_BIN" "$CLI_LINK"
+echo "Installed myshell-agent (and 'myshell' CLI alias) to \${TARGET_BIN} [\${INSTALLED_FROM}]"
 
 if [ "$DO_VERIFY_DEVICE" -eq 1 ]; then
   set -- verify-device --server "$SERVER_URL"
@@ -264,10 +266,11 @@ fi
 if [ "$DO_VERIFY_DEVICE" -eq 0 ] && [ -z "$PAIR_CODE" ] && [ -z "$SETUP_KEY" ] && [ -z "$AGENT_TOKEN" ]; then
   echo ""
   echo "Next steps:"
-  echo "  \${TARGET_BIN} verify-device --server \${SERVER_URL} --qr"
-  echo "  \${TARGET_BIN} enroll --server \${SERVER_URL} --code MSH-XXXX-XXXX"
-  echo "  \${TARGET_BIN} enroll --server \${SERVER_URL} --setup-key msh_setup_..."
-  echo "  \${TARGET_BIN} service install && \${TARGET_BIN} service start"
+  echo "  myshell pair --server \${SERVER_URL} --code 2HYD-3DJD3"
+  echo "  myshell repair --server \${SERVER_URL} --code 2HYD-3DJD3"
+  echo "  myshell pair --server \${SERVER_URL} --web --qr"
+  echo "  myshell update --server \${SERVER_URL}"
+  echo "  myshell service install && myshell service start"
 fi
 `;
 }

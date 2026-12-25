@@ -60,7 +60,7 @@ describe("DeviceVerificationController", () => {
       publicKey: kp.publicKeyBase64,
       verificationMethod: "qr_code",
     });
-    expect(started.userCode).toMatch(/^MSH-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(started.userCode).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4,5}$/);
     expect(started.verificationUrl).toContain(encodeURIComponent(started.userCode));
     expect(started.publicKeyFingerprint).toMatch(/^SHA256:/);
 
@@ -214,5 +214,45 @@ describe("DeviceVerificationController", () => {
         signature: kp.signNonce(ch.challengeNonce!),
       }),
     ).rejects.toThrow();
+  });
+
+  it("pairs and re-pairs a device using 9-character codes like 2HYD-3DJD3", async () => {
+    const pairSession = await store.createPairingSession(testUid, {
+      label: "code-paired-node",
+      targetPlatform: "linux",
+    });
+    expect(pairSession.code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{5}$/);
+
+    const compact = pairSession.code.replace(/-/g, "").toLowerCase();
+    const enrolled = await store.enrollAgent({
+      code: compact,
+      name: "code-paired-node",
+      hostname: "node.internal",
+      platform: "linux",
+    });
+    expect(enrolled.error).toBeUndefined();
+    expect(enrolled.repaired).toBeFalsy();
+    expect(enrolled.device?.id).toBeTruthy();
+    const firstToken = enrolled.agentToken;
+    const deviceId = enrolled.device!.id;
+
+    const repairSession = await store.createPairingSession(testUid, {
+      label: enrolled.device!.name,
+      targetPlatform: enrolled.device!.platform,
+      repairDeviceId: deviceId,
+    });
+    expect(repairSession.code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{5}$/);
+    expect(repairSession.repairDeviceId).toBe(deviceId);
+
+    const repaired = await store.enrollAgent({
+      code: repairSession.code.replace(/-/g, "").toLowerCase(),
+      hostname: "node.internal",
+      platform: "linux",
+    });
+    expect(repaired.error).toBeUndefined();
+    expect(repaired.repaired).toBe(true);
+    expect(repaired.device?.id).toBe(deviceId);
+    expect(repaired.agentToken).toBeTruthy();
+    expect(repaired.agentToken).not.toBe(firstToken);
   });
 });

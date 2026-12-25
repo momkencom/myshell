@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type {
   DeviceSetupKeyRecord,
@@ -20,19 +20,23 @@ export function hashVerificationSecret(raw: string): string {
 }
 
 export function generateUserCode(): string {
-  const bytes = randomBytes(8);
   let chars = "";
-  for (let i = 0; i < 8; i += 1) {
-    chars += USER_CODE_ALPHABET[bytes[i]! % USER_CODE_ALPHABET.length]!;
+  for (let i = 0; i < 9; i += 1) {
+    chars += USER_CODE_ALPHABET[randomInt(USER_CODE_ALPHABET.length)]!;
   }
-  return `MSH-${chars.slice(0, 4)}-${chars.slice(4)}`;
+  return `${chars.slice(0, 4)}-${chars.slice(4)}`;
 }
 
 export function normalizeUserCode(raw: string): string {
   const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const core = cleaned.startsWith("MSH") ? cleaned.slice(3) : cleaned;
-  if (core.length === 8) {
-    return `MSH-${core.slice(0, 4)}-${core.slice(4)}`;
+  if (cleaned.startsWith("MSH") && cleaned.length >= 11) {
+    const core = cleaned.slice(3);
+    if (core.length === 8 || core.length === 9) {
+      return `MSH-${core.slice(0, 4)}-${core.slice(4)}`;
+    }
+  }
+  if (cleaned.length === 8 || cleaned.length === 9) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
   }
   return raw.trim().toUpperCase();
 }

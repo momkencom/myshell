@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ type EnrollResult struct {
 	AgentToken string `json:"agentToken"`
 	ServerURL  string `json:"serverUrl"`
 	Verified   bool   `json:"verified"`
+	Repaired   bool   `json:"repaired"`
 }
 
 type ChallengeResult struct {
@@ -235,4 +237,66 @@ func (c *Client) PerformEd25519KeyChallenge(deviceID string, identity config.Ide
 		"signature":   sig,
 	}, &res)
 	return res, err
+}
+
+// WaitForApproval polls /v1/devices/verify/poll until the server approves, denies,
+// expires, or consumes the verification request, or until ctx is done. When the
+// server returns challenge_required, it signs the challenge nonce with identity
+// and immediately completes the proof-of-possession poll.
+func (c *Client) WaitForApproval(
+	ctx context.Context,
+	deviceCode string,
+	interval time.Duration,
+	identity *config.Identity,
+	onTick func(),
+) (PollResult, error) {
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return PollResult{}, errors.New("timed out waiting for device approval")
+			}
+			return PollResult{}, ctx.Err()
+		case <-timer.C:
+			if onTick != nil {
+				onTick()
+			}
+			poll, err := c.PollWebVerification(deviceCode, "")
+			if err != nil {
+				// Retry transient polling errors until ctx deadline/cancel.
+				timer.Reset(interval)
+				continue
+			}
+			if poll.Status == "challenge_required" && poll.ChallengeNonce != "" {
+				if identity == nil {
+					return PollResult{}, errors.New("ed25519-identity-required-for-challenge")
+				}
+				sig, err := identity.SignBase64(poll.ChallengeNonce)
+				if err != nil {
+					return PollResult{}, err
+				}
+				poll, err = c.PollWebVerification(deviceCode, sig)
+				if err != nil {
+					return PollResult{}, err
+				}
+			}
+			switch poll.Status {
+			case "approved":
+				return poll, nil
+			case "denied":
+				return PollResult{}, errors.New("device verification was denied in the dashboard")
+			case "expired":
+				return PollResult{}, errors.New("device verification code expired; run 'myshell-agent verify-device' again")
+			case "consumed":
+				return PollResult{}, errors.New("device verification code has already been consumed")
+			}
+			timer.Reset(interval)
+		}
+	}
 }

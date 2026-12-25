@@ -108,7 +108,7 @@ func Control(action string) (string, error) {
 		case "start", "stop", "restart", "status":
 			args = append(args, action, serviceName)
 		case "uninstall":
-			_ = Control("stop")
+			_, _ = Control("stop")
 			_ = os.Remove(target)
 			if isSystem {
 				_ = exec.Command("systemctl", "daemon-reload").Run()

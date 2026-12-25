@@ -124,6 +124,22 @@ export class DevicesController {
   }
 
   @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/repair-code")
+  async createRepairCode(@CurrentUid() uid: string, @Param("id") id: string) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    if (device.status === "revoked") {
+      throw new BadRequestException({ error: "device-revoked", id });
+    }
+    const pairingSession = await this.store.createPairingSession(uid, {
+      label: device.name,
+      targetPlatform: device.platform,
+      repairDeviceId: device.id,
+    });
+    return { pairingSession, deviceId: device.id };
+  }
+
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/revoke")
   async revokeDevice(@CurrentUid() uid: string, @Param("id") id: string) {
     const device = await this.store.revokeDevice(uid, id);
@@ -350,7 +366,11 @@ export class DevicesController {
     if (result.error) {
       throw new BadRequestException({ error: result.error });
     }
-    return { device: result.device, agentToken: result.agentToken };
+    return {
+      device: result.device,
+      agentToken: result.agentToken,
+      ...(result.repaired ? { repaired: true } : {}),
+    };
   }
 
   @Post("agents/heartbeat")

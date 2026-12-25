@@ -452,17 +452,23 @@ export class MyShellStore {
 
   async createPairingSession(
     userUid: string,
-    input: { label: string; targetPlatform: Platform },
+    input: { label: string; targetPlatform: Platform; repairDeviceId?: string },
   ): Promise<PairingSessionRecord> {
-    const seg1 = crypto.randomInt(1000, 10_000);
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let seg2 = "";
-    for (let i = 0; i < 10; i++) {
-      seg2 += chars[crypto.randomInt(chars.length)] ?? "X";
+    if (input.repairDeviceId) {
+      const target = await this.repo.getDevice(userUid, input.repairDeviceId);
+      if (!target || target.status === "revoked") {
+        throw new Error("device-not-found-or-revoked");
+      }
     }
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let rawCode = "";
+    for (let i = 0; i < 9; i++) {
+      rawCode += chars[crypto.randomInt(chars.length)] ?? "X";
+    }
+    const code = `${rawCode.slice(0, 4)}-${rawCode.slice(4)}`;
     const session: PairingSessionRecord = {
       id: `pair-${crypto.randomUUID()}`,
-      code: `MSH-${seg1}-${seg2}`,
+      code,
       label: input.label.trim() || "new-managed-device",
       targetPlatform: input.targetPlatform,
       defaultMode: "read-only",
@@ -470,6 +476,7 @@ export class MyShellStore {
       status: "pending",
       createdAt: new Date().toISOString(),
       expiresAt: minutesFromNow(10),
+      ...(input.repairDeviceId ? { repairDeviceId: input.repairDeviceId } : {}),
     };
     await this.repo.insertPairingSession(userUid, session);
     return session;
@@ -486,13 +493,18 @@ export class MyShellStore {
   async enrollAgent(
     input: { code: string; name?: string; hostname?: string; platform?: Platform },
     expectedUserUid?: string,
-  ): Promise<{ device?: DeviceRecord; agentToken?: string; error?: string }> {
+  ): Promise<{ device?: DeviceRecord; agentToken?: string; repaired?: boolean; error?: string }> {
     const raw = (input.code ?? "").trim();
     let match = await this.repo.getPairingByCode(raw.toUpperCase());
     if (!match) {
       const alphanumeric = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
-      const core = alphanumeric.startsWith("MSH") ? alphanumeric.slice(3) : alphanumeric;
-      if (core.length >= 8) {
+      if (alphanumeric.length === 8 || alphanumeric.length === 9) {
+        match = await this.repo.getPairingByCode(
+          `${alphanumeric.slice(0, 4)}-${alphanumeric.slice(4)}`,
+        );
+      }
+      if (!match && alphanumeric.startsWith("MSH") && alphanumeric.length >= 11) {
+        const core = alphanumeric.slice(3);
         const seg1 = core.slice(0, 4);
         const seg2 = core.slice(4);
         match = await this.repo.getPairingByCode(`MSH-${seg1}-${seg2}`);
@@ -519,6 +531,29 @@ export class MyShellStore {
         ? "pairing-code-expired"
         : "pairing-code-already-used" };
     }
+
+    if (session.repairDeviceId) {
+      const existing = await this.repo.getDevice(userUid, session.repairDeviceId);
+      if (!existing || existing.status === "revoked") {
+        return { error: "device-not-found-or-revoked" };
+      }
+      const agentToken = `msh_dev_${crypto.randomBytes(24).toString("base64url")}`;
+      await this.repo.saveDeviceCredential(userUid, existing.id, hashMcpToken(agentToken));
+      const updated = (await this.repo.recordHeartbeat(userUid, existing.id, now)) ?? existing;
+      await this.appendAudit(userUid, {
+        deviceId: existing.id,
+        deviceName: existing.name,
+        toolGroup: "devices",
+        action: "agent.repair",
+        risk: "write",
+        decision: "permitted",
+        reason: "repaired-with-short-code",
+        actor: "device-agent",
+        lifecycleState: "completed",
+      });
+      return { device: this.withLiveFlag(updated), agentToken, repaired: true };
+    }
+
     const platform = input.platform ?? session.targetPlatform;
     const workspaceAllowedRoots = await this.getWorkspaceAllowedRoots(userUid);
     const defaultPaths =
@@ -535,7 +570,7 @@ export class MyShellStore {
       hostname: input.hostname?.trim() || `${session.label}.local`,
       platform,
       status: "online",
-      agentVersion: "0.4.2",
+      agentVersion: "1.0.0-go",
       region: "me-central-1",
       lastHeartbeatAt: now,
       enrolledAt: now,

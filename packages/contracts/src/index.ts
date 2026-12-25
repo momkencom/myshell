@@ -84,6 +84,7 @@ export interface PairingSessionRecord {
   status: PairingStatus;
   createdAt: string;
   expiresAt: string;
+  repairDeviceId?: string | null;
 }
 
 export interface DeviceVerificationRecord {

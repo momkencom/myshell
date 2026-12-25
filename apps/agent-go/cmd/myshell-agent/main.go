@@ -16,6 +16,7 @@ import (
 	"myshell/agent-go/internal/relay"
 	"myshell/agent-go/internal/runtime"
 	"myshell/agent-go/internal/service"
+	"myshell/agent-go/internal/updater"
 	"myshell/agent-go/internal/verify"
 )
 
@@ -34,6 +35,12 @@ func main() {
 	switch cmd {
 	case "version", "--version", "-v":
 		fmt.Printf("myshell-agent %s (%s/%s)\n", agentVersion, config.DetectPlatform(), config.DetectArch())
+	case "pair":
+		err = cmdEnroll(args)
+	case "repair":
+		err = cmdRepair(args)
+	case "update", "upgrade":
+		err = cmdUpdate(args)
 	case "verify-device":
 		err = cmdVerifyDevice(args)
 	case "enroll":
@@ -67,11 +74,15 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`MyShell Go Connector Agent CLI
+	fmt.Println(`MyShell CLI (myshell / myshell-agent)
 
 Commands:
+  pair            Pair this device via --code (2HYD-3DJD3), --web, --qr, --setup-key, or --token
+  repair          Re-pair an existing device and rotate its credential using --code (2HYD-3DJD3)
+  update          Download, verify (SHA-256), and install the latest agent binary
+  upgrade         Alias for update
   verify-device   Verify this device via code, web URL, optional QR code, and Ed25519 key
-  enroll          Enroll via --code, --setup-key, --token, or --verify-device
+  enroll          Alias for pair
   key-verify      Run an Ed25519 public-key challenge verification against the server
   run             Connect outbound WSS relay and execute policy-gated MCP tools
   status          Display stored device credentials, key fingerprint, and policy mode
@@ -165,65 +176,50 @@ func cmdVerifyDevice(args []string) error {
 		deadline = time.Now().Add(10 * time.Minute)
 	}
 
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ctx, cancelDeadline := context.WithDeadline(ctx, deadline)
+	defer cancelDeadline()
+
 	fmt.Print("Waiting for approval")
-	for time.Now().Before(deadline) {
-		time.Sleep(interval)
+	poll, err := client.WaitForApproval(ctx, started.DeviceCode, interval, &identity, func() {
 		fmt.Print(".")
-		poll, err := client.PollWebVerification(started.DeviceCode, "")
-		if err != nil {
-			continue
-		}
-		if poll.Status == "challenge_required" && poll.ChallengeNonce != "" {
-			sig, err := identity.SignBase64(poll.ChallengeNonce)
-			if err != nil {
-				return err
-			}
-			poll, err = client.PollWebVerification(started.DeviceCode, sig)
-			if err != nil {
-				return err
-			}
-		}
-		switch poll.Status {
-		case "approved":
-			fmt.Println("\nDevice approved and verified!")
-			creds := config.Credentials{
-				ServerURL:            config.NormalizeServerURL(*serverURL),
-				DeviceID:             poll.DeviceID,
-				AgentToken:           poll.AgentToken,
-				PublicKeyBase64:      identity.PublicKeyBase64(),
-				PublicKeyFingerprint: config.Fingerprint(identity.PublicKey),
-				VerificationMethod:   poll.VerificationMethod,
-			}
-			if err := config.SaveCredentials(creds); err != nil {
-				return err
-			}
-			if err := saveSelectedPolicy(*fullAccess, *readOnly, *allowedPaths); err != nil {
-				return err
-			}
-			fmt.Printf("Device ID : %s\n", creds.DeviceID)
-			fmt.Printf("Method    : %s\n", creds.VerificationMethod)
-			fmt.Println("Run 'myshell-agent run' or 'myshell-agent service install && myshell-agent service start'.")
-			return nil
-		case "denied":
-			fmt.Println()
-			return fmt.Errorf("device verification was denied in the dashboard")
-		case "expired":
-			fmt.Println()
-			return fmt.Errorf("device verification code expired; run 'myshell-agent verify-device' again")
-		}
-	}
+	})
 	fmt.Println()
-	return fmt.Errorf("timed out waiting for device approval")
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("Device approved and verified!")
+	creds := config.Credentials{
+		ServerURL:            config.NormalizeServerURL(*serverURL),
+		DeviceID:             poll.DeviceID,
+		AgentToken:           poll.AgentToken,
+		PublicKeyBase64:      identity.PublicKeyBase64(),
+		PublicKeyFingerprint: config.Fingerprint(identity.PublicKey),
+		VerificationMethod:   poll.VerificationMethod,
+	}
+	if err := config.SaveCredentials(creds); err != nil {
+		return err
+	}
+	if err := saveSelectedPolicy(*fullAccess, *readOnly, *allowedPaths); err != nil {
+		return err
+	}
+	fmt.Printf("Device ID : %s\n", creds.DeviceID)
+	fmt.Printf("Method    : %s\n", creds.VerificationMethod)
+	fmt.Println("Run 'myshell-agent run' or 'myshell-agent service install && myshell-agent service start'.")
+	return nil
 }
 
 func cmdEnroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 	serverURL := fs.String("server", "https://shell.momken.com", "MyShell server URL")
-	code := fs.String("code", "", "Pairing code (MSH-XXXX-XXXX)")
+	code := fs.String("code", "", "Pairing code (e.g. 2HYD-3DJD3)")
 	setupKey := fs.String("setup-key", "", "Workspace setup key (msh_setup_...)")
 	token := fs.String("token", "", "Existing headless agent token (msh_dev_...)")
 	name := fs.String("name", "", "Device display name")
 	useWebVerify := fs.Bool("verify-device", false, "Use interactive web URL verification")
+	useWebAlias := fs.Bool("web", false, "Alias for --verify-device")
 	useQR := fs.Bool("qr", false, "Show QR code during web verification")
 	useKey := fs.Bool("key-challenge", true, "Bind and verify device Ed25519 key")
 	fullAccess := fs.Bool("full-access", false, "Enable full access local policy")
@@ -231,7 +227,7 @@ func cmdEnroll(args []string) error {
 	allowedPaths := fs.String("allowed-paths", "", "Comma-separated allowed root directories")
 	_ = fs.Parse(args)
 
-	if *useWebVerify || (*code == "" && *setupKey == "" && *token == "") {
+	if *useWebVerify || *useWebAlias || (*code == "" && *setupKey == "" && *token == "") {
 		forward := []string{"--server", *serverURL}
 		if *name != "" {
 			forward = append(forward, "--name", *name)
@@ -295,8 +291,79 @@ func cmdEnroll(args []string) error {
 	if err := saveSelectedPolicy(*fullAccess, *readOnly, *allowedPaths); err != nil {
 		return err
 	}
-	fmt.Printf("Enrolled device %s (%s) via %s\n", creds.DeviceID, res.Device.Name, method)
+	if res.Repaired {
+		fmt.Printf("Re-paired device %s (%s) via %s\n", creds.DeviceID, res.Device.Name, method)
+	} else {
+		fmt.Printf("Enrolled device %s (%s) via %s\n", creds.DeviceID, res.Device.Name, method)
+	}
 	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
+	return nil
+}
+
+func defaultServerURL() string {
+	if creds, err := config.LoadCredentials(); err == nil && strings.TrimSpace(creds.ServerURL) != "" {
+		return creds.ServerURL
+	}
+	return "https://shell.momken.com"
+}
+
+func cmdRepair(args []string) error {
+	fs := flag.NewFlagSet("repair", flag.ExitOnError)
+	serverURL := fs.String("server", defaultServerURL(), "MyShell server URL")
+	code := fs.String("code", "", "One-time re-pair code (e.g. 2HYD-3DJD3)")
+	name := fs.String("name", "", "Optional device display name")
+	useKey := fs.Bool("key-challenge", true, "Bind and verify device Ed25519 key")
+	_ = fs.Parse(args)
+
+	if strings.TrimSpace(*code) == "" {
+		return fmt.Errorf("usage: myshell repair --code <2HYD-3DJD3> [--server URL]")
+	}
+
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		return err
+	}
+	var idPtr *config.Identity
+	if *useKey {
+		idPtr = &identity
+	}
+	client := verify.NewClient(*serverURL)
+	res, err := client.EnrollWithPairingCode(*code, *name, idPtr)
+	if err != nil {
+		return err
+	}
+
+	creds := config.Credentials{
+		ServerURL:            config.NormalizeServerURL(*serverURL),
+		DeviceID:             res.Device.ID,
+		AgentToken:           res.AgentToken,
+		PublicKeyBase64:      identity.PublicKeyBase64(),
+		PublicKeyFingerprint: config.Fingerprint(identity.PublicKey),
+		VerificationMethod:   "pairing_code",
+	}
+	if err := config.SaveCredentials(creds); err != nil {
+		return err
+	}
+	fmt.Printf("Re-paired device %s (%s)\n", creds.DeviceID, res.Device.Name)
+	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
+	fmt.Println("Run 'myshell service restart' to reconnect with the rotated credential.")
+	return nil
+}
+
+func cmdUpdate(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	serverURL := fs.String("server", defaultServerURL(), "MyShell server URL")
+	fromSource := fs.Bool("from-source", false, "Build from hosted Go source tarball instead of prebuilt binary")
+	_ = fs.Parse(args)
+
+	res, err := updater.SelfUpdate(*serverURL, "", *fromSource)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Updated %s\n", res.TargetPath)
+	fmt.Printf("Artifact : %s\n", res.Artifact)
+	fmt.Printf("Source   : %s\n", res.Source)
+	fmt.Printf("SHA-256  : %s\n", res.SHA256)
 	return nil
 }
 

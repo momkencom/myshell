@@ -127,6 +127,7 @@ function mapPairingRow(row: typeof pairingSessions.$inferSelect): PairingSession
     status: row.status as PairingStatus,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
+    ...(row.repairDeviceId ? { repairDeviceId: row.repairDeviceId } : {}),
   };
 }
 
@@ -623,6 +624,7 @@ export class MyShellSqliteRepository {
         status: session.status,
         createdAt: session.createdAt,
         expiresAt: session.expiresAt,
+        repairDeviceId: session.repairDeviceId ?? null,
       });
     } catch (error) {
       throwDbError("insertPairingSession failed", error);

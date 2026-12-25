@@ -7,6 +7,7 @@ import type {
   DeviceMode,
   DeviceRecord,
   OperationRisk,
+  PairingSessionRecord,
   TrustLevel,
 } from "@myshell/contracts";
 import {
@@ -15,6 +16,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Boxes,
+  Check,
   CheckCircle2,
   Copy,
   Cpu,
@@ -150,14 +152,14 @@ export function DeviceDetailSection({
   const [deleting, setDeleting] = React.useState(false);
   const [rotatingAgent, setRotatingAgent] = React.useState(false);
   const [confirmingAgentRepair, setConfirmingAgentRepair] = React.useState(false);
-  const [rotatedAgentToken, setRotatedAgentToken] = React.useState<string | null>(null);
-  const [copiedAgentToken, setCopiedAgentToken] = React.useState(false);
+  const [repairSession, setRepairSession] = React.useState<PairingSessionRecord | null>(null);
+  const [copiedRepairCode, setCopiedRepairCode] = React.useState(false);
 
   const serverLatencySig = (device?.tunnelLatencyHistory ?? []).join(",");
 
   React.useEffect(() => {
-    setRotatedAgentToken(null);
-    setCopiedAgentToken(false);
+    setRepairSession(null);
+    setCopiedRepairCode(false);
     setConfirmingAgentRepair(false);
     setPingResult(null);
     setLatencySamples(device?.tunnelLatencyHistory ?? []);
@@ -573,32 +575,42 @@ export function DeviceDetailSection({
     }
     setConfirmingAgentRepair(false);
     setRotatingAgent(true);
-    setRotatedAgentToken(null);
-    setCopiedAgentToken(false);
+    setRepairSession(null);
+    setCopiedRepairCode(false);
     try {
-      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/rotate-token`, {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/repair-code`, {
         method: "POST",
       });
-      const payload = (await res.json()) as { agentToken?: string; error?: string };
-      if (!res.ok || !payload.agentToken) throw new Error(payload.error || "agent-credential-rotation-failed");
-      setRotatedAgentToken(payload.agentToken);
-      toast.success(ar ? "تم إصدار اعتماد جديد. حدّث الوكيل على الجهاز لإعادة الاتصال." : "New credential issued. Update the agent on the device to reconnect.");
+      const payload = (await res.json()) as {
+        pairingSession?: PairingSessionRecord;
+        error?: string;
+      };
+      if (!res.ok || !payload.pairingSession) {
+        throw new Error(payload.error || "repair-code-generation-failed");
+      }
+      setRepairSession(payload.pairingSession);
+      toast.success(
+        ar
+          ? "تم إنشاء رمز إعادة الإقران. شغّل myshell repair على الجهاز."
+          : "Re-pair code created. Run myshell repair on the device.",
+      );
       await onUpdated();
     } catch {
-      toast.error(ar ? "تعذرت إعادة إقران الوكيل." : "Could not re-pair the agent.");
+      toast.error(ar ? "تعذر إنشاء رمز إعادة الإقران." : "Could not create re-pair code.");
     } finally {
       setRotatingAgent(false);
     }
   };
 
-  const handleCopyAgentToken = async () => {
-    if (!rotatedAgentToken) return;
+  const handleCopyRepairCode = async () => {
+    if (!repairSession?.code) return;
     try {
-      await navigator.clipboard.writeText(rotatedAgentToken);
-      setCopiedAgentToken(true);
+      await navigator.clipboard.writeText(repairSession.code);
+      setCopiedRepairCode(true);
       toast.success(t.actions.copied);
+      setTimeout(() => setCopiedRepairCode(false), 1800);
     } catch {
-      toast.error(ar ? "تعذر نسخ الاعتماد." : "Could not copy credential.");
+      toast.error(ar ? "تعذر نسخ رمز إعادة الإقران." : "Could not copy re-pair code.");
     }
   };
 
@@ -771,38 +783,54 @@ export function DeviceDetailSection({
           </div>
         </div>
 
-        {rotatedAgentToken && (
+        {repairSession && (
           <Card className="border-primary/40">
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">{ar ? "اعتماد Agent الجديد" : "New Agent credential"}</CardTitle>
+              <CardTitle className="text-base">
+                {ar ? "رمز إعادة إقران الجهاز" : "Device re-pair code"}
+              </CardTitle>
               <p className="text-sm text-muted-foreground">
                 {ar
-                  ? "تم إبطال الاعتماد السابق. انسخ الاعتماد الجديد إلى الجهاز المستهدف باستخدام خيار --replace-token، ثم أعد تشغيل خدمة myshell-agent."
-                  : "The previous credential has been revoked. Apply this new credential on the target device with --replace-token, then restart the myshell-agent service."}
+                  ? "استخدم هذا الرمز لمرة واحدة لإعادة إقران الجهاز وتدوير اعتماده تلقائياً."
+                  : "Use this one-time code to re-pair the device and automatically rotate its credential."}
               </p>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input readOnly value={rotatedAgentToken} type="password" className="font-mono" aria-label={ar ? "اعتماد Agent الجديد" : "New Agent credential"} />
-                <Button type="button" variant="outline" onClick={() => void handleCopyAgentToken()} className="shrink-0">
-                  <Copy className="size-4" aria-hidden="true" />
-                  {copiedAgentToken ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الاعتماد" : "Copy credential")}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-4 py-3">
+                <code
+                  dir="ltr"
+                  className="font-mono text-2xl font-bold tracking-wider text-foreground tabular-nums select-all"
+                >
+                  {repairSession.code}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleCopyRepairCode()}
+                  className="shrink-0"
+                >
+                  {copiedRepairCode ? (
+                    <Check className="size-4 text-emerald-500" aria-hidden="true" />
+                  ) : (
+                    <Copy className="size-4" aria-hidden="true" />
+                  )}
+                  <span>{copiedRepairCode ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الرمز" : "Copy code")}</span>
                 </Button>
               </div>
               <div className="rounded-md border border-dashed bg-muted/40 p-2.5 space-y-1">
                 <p className="text-xs font-medium text-foreground">
-                  {ar ? "أمر تحديث الاعتماد على الجهاز:" : "Run on the device:"}
+                  {ar ? "شغّل هذا الأمر على الجهاز:" : "Run on the device:"}
                 </p>
-                <code dir="ltr" className="block break-all text-xs font-mono text-muted-foreground">
-                  {typeof window !== "undefined"
-                    ? `mkdir -p ~/.myshell && curl -fsSL ${window.location.origin}/agent.mjs -o ~/.myshell/agent.mjs && chmod 700 ~/.myshell/agent.mjs && node ~/.myshell/agent.mjs --replace-token`
-                    : "node ~/.myshell/agent.mjs --replace-token"}
+                <code dir="ltr" className="block break-all text-xs font-mono text-muted-foreground select-all">
+                  {`myshell repair --server ${typeof window !== "undefined" ? window.location.origin : "https://shell.momken.com"} --code ${repairSession.code}`}
                 </code>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {ar
-                  ? "مهم: لا تغلق هذه النافذة قبل نقل الاعتماد. لا تشارك الاعتماد أو تضعه في سجل الأوامر."
-                  : "Important: keep this panel open until the credential is transferred. Do not share it or put it in shell command history."}
+              <p className="text-xs text-muted-foreground tabular-nums">
+                {t.pairingDialog.expiresAtLabel}:{" "}
+                {new Intl.DateTimeFormat(ar ? "ar" : "en", {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                }).format(new Date(repairSession.expiresAt))}
               </p>
             </CardContent>
           </Card>

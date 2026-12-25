@@ -94,6 +94,7 @@ export const pairingSessions = sqliteTable("pairing_sessions", {
   status: text("status").notNull(),
   createdAt: text("created_at").notNull(),
   expiresAt: text("expires_at").notNull(),
+  repairDeviceId: text("repair_device_id"),
 });
 
 export const auditEvents = sqliteTable("audit_events", {

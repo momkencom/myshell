@@ -8,7 +8,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Copy,
   Fingerprint,
   Globe,
   KeyRound,
@@ -58,6 +60,19 @@ function VerifyDeviceContent() {
   const [error, setError] = React.useState("");
   const [submitting, setSubmitting] = React.useState<"approve" | "deny" | null>(null);
   const [approvedDeviceId, setApprovedDeviceId] = React.useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = React.useState(false);
+
+  const handleCopyCode = async () => {
+    if (!verification?.userCode) return;
+    try {
+      await navigator.clipboard.writeText(verification.userCode);
+      setCopiedCode(true);
+      toast.success(ar ? "تم نسخ رمز التحقق." : "Verification code copied.");
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      toast.error(ar ? "تعذر نسخ رمز التحقق." : "Could not copy verification code.");
+    }
+  };
 
   const lookupCode = React.useCallback(async (raw: string) => {
     const cleaned = raw.trim();
@@ -251,7 +266,7 @@ function VerifyDeviceContent() {
                     dir="ltr"
                     value={codeInput}
                     onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-                    placeholder="MSH-XXXX-XXXX"
+                    placeholder="2HYD-3DJD3"
                     className="font-mono tabular-nums min-h-[42px] flex-1"
                     autoComplete="off"
                     spellCheck={false}
@@ -317,11 +332,28 @@ function VerifyDeviceContent() {
                     </div>
 
                     <div className="rounded-lg border bg-muted/30 p-4 space-y-2.5">
-                      <div
-                        dir="ltr"
-                        className="font-mono text-lg font-semibold tracking-wider text-foreground tabular-nums"
-                      >
-                        {verification.userCode}
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <div
+                          dir="ltr"
+                          className="font-mono text-lg font-semibold tracking-wider text-foreground tabular-nums select-all"
+                        >
+                          {verification.userCode}
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleCopyCode()}
+                          className="min-h-[34px] whitespace-nowrap shrink-0"
+                          aria-label={ar ? "نسخ رمز التحقق" : "Copy verification code"}
+                        >
+                          {copiedCode ? (
+                            <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                          ) : (
+                            <Copy className="size-3.5" aria-hidden="true" />
+                          )}
+                          <span>{copiedCode ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الرمز" : "Copy code")}</span>
+                        </Button>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                         <span dir="ltr" className="font-mono text-foreground">{verification.hostname}</span>
