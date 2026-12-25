@@ -1,0 +1,56 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
+vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
+
+import { db, users, listDiscoveredMcpTools, listMcpServers, registerMcpServer } from "@myshell/database";
+import { refreshRemoteMcpServer } from "./mcp-registry.service.js";
+
+const uid = "mcp-api-registry-user";
+beforeEach(() => {
+  fetchDirectServiceMock.mockReset();
+  db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
+});
+
+describe("remote MCP discovery service", () => {
+  it("initializes a Streamable HTTP server, lists tools and persists discovered schemas", async () => {
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") {
+        return { response: new Response(JSON.stringify({
+          jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "test", version: "1" } },
+        }), { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "session-test" } }), truncated: false };
+      }
+      if (rpc.method === "notifications/initialized") {
+        return { response: new Response(null, { status: 202 }), truncated: false };
+      }
+      if (rpc.method === "tools/list") {
+        return { response: new Response(JSON.stringify({
+          jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", description: "Look up data", inputSchema: { type: "object", properties: { q: { type: "string" } } }] },
+        }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      }
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({ userUid: uid, name: "remote-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const result = await refreshRemoteMcpServer(uid, server.id);
+    expect(result.discoveredToolsCount).toBe(1);
+    expect(listDiscoveredMcpTools(uid, server.id)[0]?.name).toBe("lookup");
+    expect(listMcpServers(uid)[0]?.status).toBe("ready");
+    expect(fetchDirectServiceMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails closed for unsupported transport and credential references", async () => {
+    const sse = registerMcpServer({ userUid: uid, name: "sse-test", transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    await expect(refreshRemoteMcpServer(uid, sse.id)).rejects.toThrow("mcp-transport-not-implemented");
+    const auth = registerMcpServer({ userUid: uid, name: "auth-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/auth" })!;
+    await expect(refreshRemoteMcpServer(uid, auth.id)).rejects.toThrow("mcp-credential-resolver-unavailable");
+    expect(fetchDirectServiceMock).not.toHaveBeenCalled();
+  });
+
+  it("marks a provider degraded when the real HTTP call fails", async () => {
+    fetchDirectServiceMock.mockRejectedValue(new Error("upstream-dns-resolution-failed"));
+    const server = registerMcpServer({ userUid: uid, name: "failed-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    await expect(refreshRemoteMcpServer(uid, server.id)).rejects.toThrow("upstream-dns-resolution-failed");
+    expect(listMcpServers(uid).find((item) => item.id === server.id)?.status).toBe("degraded");
+  });
+});
