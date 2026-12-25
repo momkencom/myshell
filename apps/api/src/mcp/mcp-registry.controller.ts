@@ -21,7 +21,7 @@ import {
 import { AdminSessionGuard, CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
-import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { executeRemoteMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 @UseGuards(LocalSessionGuard)
 @Controller("v1/mcp/servers")
@@ -38,7 +38,7 @@ export class McpRegistryController {
   }
 
   @Post()
-  register(
+  async register(
     @CurrentUid() uid: string,
     @Body() body: { name?: string; transport?: string; endpoint?: string; connectorId?: string; deviceId?: string; credentialRef?: string },
   ) {
@@ -46,6 +46,13 @@ export class McpRegistryController {
     if (!name) throw new BadRequestException({ error: "mcp-server-name-required" });
     if (body.transport !== "streamable-http" && body.transport !== "sse") {
       throw new BadRequestException({ error: "unsupported-mcp-transport" });
+    }
+    const deviceId = typeof body.deviceId === "string" ? body.deviceId.trim() : "";
+    if (body.deviceId !== undefined && typeof body.deviceId !== "string") {
+      throw new BadRequestException({ error: "invalid-mcp-server-device-id" });
+    }
+    if (deviceId && !(await this.store.getDevice(uid, deviceId))) {
+      throw new NotFoundException({ error: "mcp-server-device-not-found" });
     }
     const validated = validateServiceEndpointUrl(body.endpoint ?? "", "direct-http");
     if (!validated.ok) throw new BadRequestException({ error: validated.error });
@@ -59,7 +66,7 @@ export class McpRegistryController {
         transport: body.transport,
         endpoint: validated.url.toString(),
         ...(body.connectorId ? { connectorId: body.connectorId } : {}),
-        ...(body.deviceId ? { deviceId: body.deviceId } : {}),
+        ...(deviceId ? { deviceId } : {}),
         ...(body.credentialRef ? { credentialRef: body.credentialRef } : {}),
       });
       return { server };
@@ -122,7 +129,11 @@ export class McpRegistryController {
       throw new BadRequestException({ error: "mcp-tool-arguments-must-be-object" });
     }
     try {
-      return await executeRemoteReadOnlyMcpTool(uid, id, toolId, args, this.resolveCredential);
+      return await executeRemoteMcpTool(uid, id, toolId, args, this.resolveCredential, {
+        approvalStore: this.store,
+        ...(process.env["APP_URL"]?.trim() ? { approvalBaseUrl: process.env["APP_URL"].trim() } : {}),
+        requestedBy: "dashboard",
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
       if (message === "mcp-tool-not-found") throw new NotFoundException({ error: message });

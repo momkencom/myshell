@@ -249,6 +249,7 @@ const READ_ONLY_PRESET = [
   "metrics:read",
   "jobs:read",
   "connections:read",
+  "connections:execute",
   "vault:metadata",
   "schedules:read",
   "monitoring:read",

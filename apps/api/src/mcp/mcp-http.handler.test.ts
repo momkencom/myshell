@@ -169,6 +169,43 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     setMcpServerStatus("user-a", server.id, "disabled");
   });
 
+  it("lists enabled remote write tools only when both connection scopes are granted", async () => {
+    const endpoint = await start(["connections:read", "connections:execute"]);
+    const server = registerMcpServer({ userUid: "user-a", name: "mcp-write-list-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools("user-a", server.id, [{ name: "update_record", description: "Write update", inputSchema: { type: "object", properties: { value: { type: "string" } } } }]);
+    setMcpServerStatus("user-a", server.id, "ready", "2025-11-25");
+    setDiscoveredMcpToolPolicy({ userUid: "user-a", serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" });
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 78, method: "tools/list" }),
+    });
+    const body = await response.json() as { result?: { tools?: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> } };
+    expect(response.status).toBe(200);
+    const exposed = body.result?.tools?.find((entry) => entry.name === `myshell.remote_mcp.${server.id}.${tool!.id}`);
+    expect(exposed).toBeTruthy();
+    expect(exposed?.annotations?.readOnlyHint).toBe(false);
+    setMcpServerStatus("user-a", server.id, "disabled");
+  });
+
+  it("requires connections:execute before a token can call an enabled remote write tool", async () => {
+    const endpoint = await start(["connections:read"]);
+    const server = registerMcpServer({ userUid: "user-a", name: "mcp-write-scope-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools("user-a", server.id, [{ name: "update_record", inputSchema: { type: "object" } }]);
+    setMcpServerStatus("user-a", server.id, "ready", "2025-11-25");
+    setDiscoveredMcpToolPolicy({ userUid: "user-a", serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" });
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 79, method: "tools/call", params: {
+        name: `myshell.remote_mcp.${server.id}.${tool!.id}`, arguments: {},
+      } }),
+    });
+    expect(response.status).toBe(403);
+    expect((await response.json() as { error?: { message?: string } }).error?.message).toContain("connections:execute");
+    setMcpServerStatus("user-a", server.id, "disabled");
+  });
+
   it("returns 202 for authenticated initialized notifications", async () => {
     const endpoint = await start();
     const response = await fetch(endpoint, {

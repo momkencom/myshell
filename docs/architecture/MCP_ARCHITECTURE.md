@@ -62,8 +62,8 @@ The first remote-provider slice is implemented in `apps/api/src/mcp/mcp-registry
 
 - Workspace-scoped server registration/list/disable and manual refresh are available under `/v1/mcp/servers`.
 - Streamable HTTP initialization negotiates a supported protocol version and persists paginated `tools/list` snapshots plus schema versions. SSRF protection is applied at registration and again by the DNS-pinned direct transport on each request.
-- Discovered tools default to `enabled=false`, `risk=unknown`. Only an authenticated administrator can classify and enable a tool as `read`; enabling `write` or `destructive` is rejected until the approval workflow is connected.
-- Enabled read-only tools are exposed by the primary MCP HTTP endpoint only to tokens with `connections:read`, using namespaced identifiers `myshell.remote_mcp.<server-id>.<tool-id>`. Calls are dispatched to the registered server and execution history is persisted.
+- Discovered tools default to `enabled=false`, `risk=unknown`. An authenticated administrator explicitly classifies and enables tools as `read`, `write` or `destructive`. Write/destructive approval requires a workspace-owned device linked to the registered server.
+- Read tools require `connections:read`; write/destructive tools require both `connections:read` and `connections:execute`. The latter create owner approval requests and execute only after approval, or use an exact server/tool/schema-version grant. Destructive approvals are one-shot.
 - Provider output and audit payloads are bounded and passed through field-based and pattern-based secret redaction.
 
-This is not yet a general remote tool execution engine: SSE, authenticated credential resolution, remote write approvals, cancellation/streaming and durable async execution are not implemented. The current call adapter is synchronous and restricted to explicitly classified read-only tools.
+This is not yet a general remote tool execution engine: SSE, cancellation/streaming and durable asynchronous execution are not implemented. The current Streamable HTTP call adapter is synchronous; it validates the discovered schema, redacts output, resolves Vault credentials at request time and records execution history.

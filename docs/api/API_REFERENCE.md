@@ -30,12 +30,12 @@ All routes below require `LocalSessionGuard` unless noted. Data is scoped to the
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/v1/mcp/servers` | List registered MCP servers (credential references are not returned). |
-| POST | `/v1/mcp/servers` | Register a `streamable-http` or `sse` endpoint; registration validates the URL, but SSE refresh is currently unavailable. |
+| POST | `/v1/mcp/servers` | Register a `streamable-http` or `sse` endpoint; optional `deviceId` must belong to the current workspace and binds write/destructive approvals. Registration validates the URL; SSE refresh is currently unavailable. |
 | POST | `/v1/mcp/servers/:id/refresh` | Initialize a Streamable HTTP server and refresh its discovered tool/schema snapshot. |
 | GET | `/v1/mcp/servers/:id/tools` | List discovered tools and their policy/status metadata. |
-| PATCH | `/v1/mcp/servers/:id/tools/:toolId/policy` | Admin-only (`AdminSessionGuard`): set enabled/risk. Enabling is currently permitted only for `risk=read`. |
-| POST | `/v1/mcp/servers/:id/tools/:toolId/call` | Execute an enabled read-only remote tool and persist an execution record. |
+| PATCH | `/v1/mcp/servers/:id/tools/:toolId/policy` | Admin-only (`AdminSessionGuard`): set enabled/risk. Write/destructive classifications are executable only through the owner-approval workflow. |
+| POST | `/v1/mcp/servers/:id/tools/:toolId/call` | Execute an enabled remote tool; write/destructive calls create owner approval requests or require an exact-tool grant. Persist an execution record. |
 | GET | `/v1/mcp/servers/:id/executions` | List recent execution records for a server. |
 | DELETE | `/v1/mcp/servers/:id` | Disable a registered server. |
 
-The primary MCP Streamable HTTP endpoint also lists enabled remote read-only tools for tokens with `connections:read`; names are `myshell.remote_mcp.<server-id>.<tool-id>`. `tools/call` dispatches through the same guarded read-only adapter. Write/destructive remote execution, SSE, Vault credential resolution and async job dispatch remain unavailable.
+The primary MCP Streamable HTTP endpoint lists enabled remote read-only tools to tokens with `connections:read`, and enabled write/destructive tools only when the token has both `connections:read` and `connections:execute`. Names are `myshell.remote_mcp.<server-id>.<tool-id>`. Write/destructive calls create a human approval request or require an exact server/tool/schema-version grant. SSE and asynchronous remote job dispatch remain unavailable.

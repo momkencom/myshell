@@ -36,7 +36,7 @@ Keep the existing scope vocabulary consistent across token issuance, registry me
 
 - A discovered tool is disabled by default and carries `risk=unknown`; discovery never enables it.
 - Changing a discovered tool policy requires `AdminSessionGuard` and an explicit `read`, `write` or `destructive` classification.
-- Only `enabled=true` plus `risk=read` is currently executable. Attempts to enable write/destructive remote tools fail closed with `remote-write-tools-require-approval-workflow` until approval integration is implemented.
-- The primary MCP endpoint exposes these remote tools only when the client token has `connections:read`. The call path re-checks workspace ownership, server readiness, tool status and policy.
-- Remote provider descriptions are untrusted data. Provider credentials are not resolved yet; a server with `credentialRef` cannot refresh or execute.
+- Discovered tools remain disabled by default. Explicitly enabled `risk=read` tools execute directly; enabled `write` and `destructive` tools require an owner approval request or an active grant scoped to that exact server, tool, risk, and discovered schema version. A server must be linked to a device owned by the same workspace to create approval requests. Unknown-risk tools remain non-executable.
+- The primary MCP endpoint exposes read tools to tokens with `connections:read`; write/destructive tools additionally require `connections:execute`. The call path re-checks workspace ownership, server readiness, tool status, risk, schema version, argument schema, and policy. Approval payloads are redacted before persistence; requests containing detected secrets fail closed. Destructive approvals are always one-shot.
+- Remote provider descriptions are untrusted data. Server `credentialRef` values are resolved through the owner-scoped Vault resolver at request time; credential values are never persisted in registry rows or returned to clients.
 - Output redaction covers known secret-bearing field names and common token/credential patterns. It is defense in depth, not a guarantee that arbitrary provider text contains no sensitive information.

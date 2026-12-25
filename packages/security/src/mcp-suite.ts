@@ -9,6 +9,7 @@ export const MCP_SUITE_SCOPES = [
   "jobs:read",
   "jobs:control",
   "connections:read",
+  "connections:execute",
   "vault:metadata",
   "secrets:request",
   "approvals:request",

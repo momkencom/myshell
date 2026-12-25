@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
 vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
 
-import { db, users, listDiscoveredMcpTools, listMcpServers, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
-import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
+import { executeApprovedRemoteMcpTool, executeRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
@@ -55,10 +55,74 @@ describe("remote MCP discovery service", () => {
     setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
     const result = await executeRemoteReadOnlyMcpTool(uid, server.id, tool.id, { q: "hello" });
     expect(result.tool).toBe("lookup");
-    expect(result.result.content).toBeTruthy();
+    expect(result.result?.content).toBeTruthy();
     expect(JSON.stringify(result.result)).not.toContain("ghp_123456789012345678901234567890123456");
     expect(fetchDirectServiceMock).toHaveBeenCalledTimes(6);
   });
+
+
+  it("holds remote write calls for owner approval and executes only the approved payload", async () => {
+    const deviceId = "remote-mcp-approval-device";
+    db.insert(devices).values({
+      id: deviceId, userUid: uid, name: "Approval Device", hostname: "approval.example.test",
+      platform: "linux", status: "online", agentVersion: "1.0.0", region: "test",
+      lastHeartbeatAt: new Date().toISOString(), enrolledAt: new Date().toISOString(),
+      policyMode: "restricted", shellEnabled: false, allowedPaths: ["/app"],
+      blockedCommands: [], requireApprovalFor: ["write", "destructive"],
+    }).onConflictDoNothing().run();
+
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "update_record", inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] } }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "tools/call") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "updated" }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+
+    const server = registerMcpServer({ userUid: uid, name: "write-approval-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", deviceId })!;
+    await refreshRemoteMcpServer(uid, server.id);
+    const tool = listDiscoveredMcpTools(uid, server.id)[0]!;
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "write" });
+
+    const createApproval = vi.fn(async (_owner: string, input: { deviceId: string; toolName: string; risk?: string; requestedBy: string; reason?: string; payload?: { source: "remote_mcp"; remoteMcpServerId: string; remoteMcpToolId: string; remoteMcpToolVersion: string; remoteMcpArguments: Record<string, unknown> } }) => ({
+      id: "apr-remote-mcp-1", createdAt: new Date().toISOString(), deviceId: input.deviceId,
+      deviceName: "Approval Device", toolName: input.toolName, risk: "write" as const,
+      requestedBy: input.requestedBy, status: "pending" as const, reason: input.reason ?? "approval-required",
+      payload: input.payload!,
+    }));
+    const approvalResult = await executeRemoteMcpTool(uid, server.id, tool.id, { value: "safe update" }, undefined, {
+      approvalStore: { createManualApprovalRequest: createApproval },
+      approvalBaseUrl: "https://shell.example.test",
+      requestedBy: "test-client",
+    });
+    expect(approvalResult.requiresApproval).toBe(true);
+    expect(approvalResult.approvalId).toBe("apr-remote-mcp-1");
+    expect(approvalResult.approvalUrl).toContain("/audit?approval=apr-remote-mcp-1");
+    expect(createApproval).toHaveBeenCalledOnce();
+    expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(0);
+
+    await expect(executeApprovedRemoteMcpTool(uid, server.id, tool.id, "stale-version", "write", { value: "safe update" }))
+      .rejects.toThrow("mcp-tool-version-changed-after-approval");
+    await expect(executeApprovedRemoteMcpTool(uid, server.id, tool.id, tool.version, "destructive", { value: "safe update" }))
+      .rejects.toThrow("mcp-tool-risk-changed-after-approval");
+    expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(0);
+    const executed = await executeApprovedRemoteMcpTool(uid, server.id, tool.id, tool.version, "write", { value: "safe update" });
+    expect(executed.tool).toBe("update_record");
+    expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(1);
+
+    const now = new Date();
+    db.insert(approvalGrants).values({
+      id: "agr-remote-mcp-exact", userUid: uid, deviceId, deviceName: "Approval Device",
+      toolName: `remote_mcp.${server.id}.${tool.id}.v${tool.version}`, risk: "write",
+      duration: "for_1h", grantedBy: "workspace-owner", createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000).toISOString(), revokedAt: null, status: "active",
+    }).run();
+    const grantedExecution = await executeRemoteMcpTool(uid, server.id, tool.id, { value: "second safe update" });
+    expect(grantedExecution.executionId).toBeTruthy();
+    expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(2);
+  });
+
 
   it("resolves Vault credentials and sends bearer auth on every Streamable HTTP request", async () => {
     const authorizationHeaders: string[] = [];

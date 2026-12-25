@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "./connection.js";
 import { mcpDiscoveredTools, mcpServers, mcpToolExecutions, mcpToolVersions } from "./schema.js";
 
@@ -248,7 +248,6 @@ export function setDiscoveredMcpToolPolicy(input: {
   enabled: boolean;
   risk: "unknown" | "read" | "write" | "destructive";
 }) {
-  if (input.enabled && input.risk !== "read") throw new Error("remote-write-tools-require-approval-workflow");
   const updated = db.update(mcpDiscoveredTools).set({
     enabled: input.enabled,
     risk: input.risk,
@@ -292,6 +291,20 @@ export function listEnabledRemoteReadOnlyMcpTools(userUid: string) {
       eq(mcpServers.userUid, userUid),
       eq(mcpDiscoveredTools.enabled, true),
       eq(mcpDiscoveredTools.risk, "read"),
+      eq(mcpDiscoveredTools.status, "available"),
+      eq(mcpServers.enabled, true),
+      eq(mcpServers.status, "ready"),
+    )).all();
+}
+
+export function listEnabledRemoteWriteMcpTools(userUid: string) {
+  return db.select({ tool: mcpDiscoveredTools, server: mcpServers })
+    .from(mcpDiscoveredTools).innerJoin(mcpServers, eq(mcpDiscoveredTools.serverId, mcpServers.id))
+    .where(and(
+      eq(mcpDiscoveredTools.userUid, userUid),
+      eq(mcpServers.userUid, userUid),
+      eq(mcpDiscoveredTools.enabled, true),
+      inArray(mcpDiscoveredTools.risk, ["write", "destructive"]),
       eq(mcpDiscoveredTools.status, "available"),
       eq(mcpServers.enabled, true),
       eq(mcpServers.status, "ready"),
