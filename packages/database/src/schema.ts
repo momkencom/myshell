@@ -1042,6 +1042,8 @@ export const mcpDiscoveredTools = sqliteTable("mcp_discovered_tools", {
   outputSchema: text("output_schema_json", { mode: "json" }).$type<Record<string, unknown>>(),
   version: text("version").notNull().default("1"),
   status: text("status").notNull().default("available"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+  risk: text("risk").notNull().default("unknown"),
   permissions: text("permissions_json", { mode: "json" }).$type<string[]>().notNull(),
   executionTimeoutMs: integer("execution_timeout_ms").notNull().default(30000),
   createdAt: text("created_at").notNull(),
