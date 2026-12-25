@@ -725,6 +725,13 @@ export function MyShellDashboard() {
     },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
+    allowedRoots: {
+      title: locale === "ar" ? "النطاقات والمسارات المسموحة" : "Allowed Roots & Workspace Paths",
+      desc:
+        locale === "ar"
+          ? "إدارة مسارات نظام الملفات المسموح بها وتطبيقها على جميع الأجهزة."
+          : "Manage permitted filesystem roots and enforce them across connected devices.",
+    },
     users: {
       title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
       desc:
