@@ -14,4 +14,4 @@ export {
   type EncryptedSecretPayload,
   type VaultKeySource,
 } from "./vault-crypto.js";
-
+export * from "./mcp-registry.js";
