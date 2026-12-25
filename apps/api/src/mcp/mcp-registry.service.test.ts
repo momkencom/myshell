@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
 vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
 
-import { db, users, listDiscoveredMcpTools, listMcpServers, registerMcpServer } from "@myshell/database";
-import { refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { db, users, listDiscoveredMcpTools, listMcpServers, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
+import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
@@ -37,6 +37,26 @@ describe("remote MCP discovery service", () => {
     expect(listDiscoveredMcpTools(uid, server.id)[0]?.name).toBe("lookup");
     expect(listMcpServers(uid)[0]?.status).toBe("ready");
     expect(fetchDirectServiceMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("executes an explicitly enabled read-only tool and persists its execution", async () => {
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "tools/call") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "safe result" }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({ userUid: uid, name: "call-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    await refreshRemoteMcpServer(uid, server.id);
+    const tool = listDiscoveredMcpTools(uid, server.id)[0]!;
+    await expect(executeRemoteReadOnlyMcpTool(uid, server.id, tool.id, { query: "hello" })).rejects.toThrow("mcp-tool-not-enabled-for-read-only-execution");
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
+    const result = await executeRemoteReadOnlyMcpTool(uid, server.id, tool.id, { q: "hello" });
+    expect(result.tool).toBe("lookup");
+    expect(result.result.content).toBeTruthy();
+    expect(fetchDirectServiceMock).toHaveBeenCalledTimes(6);
   });
 
   it("fails closed for unsupported transport and credential references", async () => {
