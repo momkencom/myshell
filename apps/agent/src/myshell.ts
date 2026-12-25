@@ -87,7 +87,7 @@ Options:
 
 Security:
   Credentials are never printed. Skill files are loaded as untrusted instructions;
-  installing a skill does not execute its scripts.`);
+  installing a skill does not execute its scripts.`, "text");
 }
 
 async function readAgentConfig(configDir: string): Promise<{ enrolled: boolean; deviceId?: string; serverUrl?: string }> {
@@ -186,7 +186,8 @@ async function run(): Promise<void> {
       result = await listAgentSkills(skillsDir);
     } else if (parsed.action === "load") {
       if (!name) throw new Error("usage: myshell skills load <name> [--file <relative-path>]");
-      result = await loadAgentSkill({ name, ...(flag(parsed, "file") ? { file: flag(parsed, "file") } : {}), overrideDir: skillsDir });
+      const file = flag(parsed, "file");
+      result = await loadAgentSkill({ name, ...(file !== undefined ? { file } : {}), overrideDir: skillsDir });
     } else if (parsed.action === "install") {
       if (!name || !flag(parsed, "source")) throw new Error("usage: myshell skills install <name> --source <https-url>");
       const sourceUrl = flag(parsed, "source")!;
