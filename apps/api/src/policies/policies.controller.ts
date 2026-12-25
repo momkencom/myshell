@@ -38,6 +38,19 @@ export class PoliciesController {
     return { trustLevel, preset: TRUST_LEVEL_PRESETS[trustLevel] };
   }
 
+  @Get("allowed-roots")
+  async getAllowedRoots(@CurrentUid() uid: string) {
+    return await this.store.getWorkspaceAllowedRoots(uid);
+  }
+
+  @Patch("allowed-roots")
+  async updateAllowedRoots(
+    @CurrentUid() uid: string,
+    @Body() body: { allowedRoots?: string[]; mode?: "all" | "paths" },
+  ) {
+    return await this.store.setWorkspaceAllowedRoots(uid, body ?? {});
+  }
+
   @Patch(":deviceId/trust")
   async updateDeviceTrust(
     @CurrentUid() uid: string,

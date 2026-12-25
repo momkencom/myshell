@@ -525,12 +525,13 @@ export class MyShellStore {
         : "pairing-code-already-used" };
     }
     const platform = input.platform ?? session.targetPlatform;
+    const cwd = process.cwd();
     const defaultPaths =
       platform === "windows"
-        ? ["C:/Users/Public/myshell-ro"]
+        ? ["C:/Users/Public/myshell-ro", cwd, "C:/"]
         : platform === "darwin"
-          ? ["/Users/shared/myshell-ro"]
-          : ["/srv/myshell-ro", "/var/log"];
+          ? ["/Users/shared/myshell-ro", cwd, "/"]
+          : ["/srv/myshell-ro", "/var/log", cwd, "/app/applet", "/"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
@@ -1916,6 +1917,36 @@ export class MyShellStore {
       lifecycleState: "completed",
     });
     return saved;
+  }
+
+  async getWorkspaceAllowedRoots(userUid: string): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    return this.repo.getWorkspaceAllowedRoots(userUid);
+  }
+
+  async setWorkspaceAllowedRoots(
+    userUid: string,
+    input: { allowedRoots?: string[]; mode?: "all" | "paths" },
+  ): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    const res = await this.repo.setWorkspaceAllowedRoots(userUid, input);
+    const devices = await this.repo.listDevices(userUid);
+    const rootsToApply = res.mode === "all" ? ["/"] : res.allowedRoots;
+    for (const d of devices) {
+      await this.repo.updateDevicePolicy(userUid, d.id, {
+        allowedPaths: rootsToApply,
+      });
+    }
+    await this.appendAudit(userUid, {
+      deviceId: "workspace",
+      deviceName: "workspace-policy",
+      toolGroup: "security",
+      action: "policy.allowed_roots_update",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `mode=${res.mode}, roots=${res.allowedRoots.join(",")}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return res;
   }
 
   async updateDeviceTrustLevel(

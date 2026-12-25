@@ -1336,9 +1336,40 @@ export function DeviceDetailSection({
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="detail-allowed-paths" className="text-xs font-medium">
-                  {t.inspector.allowedPathsLabel}
-                </Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="detail-allowed-paths" className="text-xs font-medium">
+                    {t.inspector.allowedPathsLabel}
+                  </Label>
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      disabled={isRevoked}
+                      onClick={() => {
+                        const current = allowedPathsText.split("\n").map(s => s.trim()).filter(Boolean);
+                        if (!current.includes("/app/applet")) {
+                          setAllowedPathsText([...current, "/app/applet"].join("\n"));
+                        }
+                      }}
+                      className="text-primary hover:underline"
+                    >
+                      + /app/applet
+                    </button>
+                    <span className="text-muted-foreground">·</span>
+                    <button
+                      type="button"
+                      disabled={isRevoked}
+                      onClick={() => {
+                        const current = allowedPathsText.split("\n").map(s => s.trim()).filter(Boolean);
+                        if (!current.includes("/")) {
+                          setAllowedPathsText([...current, "/"].join("\n"));
+                        }
+                      }}
+                      className="text-primary hover:underline"
+                    >
+                      + / (Allow All)
+                    </button>
+                  </div>
+                </div>
                 <textarea
                   id="detail-allowed-paths"
                   rows={4}

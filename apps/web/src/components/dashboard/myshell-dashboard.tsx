@@ -15,6 +15,7 @@ import {
   FileCheck2,
   FileText,
   Fingerprint,
+  FolderGit2,
   Globe,
   KeyRound,
   Laptop,
@@ -79,6 +80,7 @@ import { SchedulesSection } from "./schedules-section";
 import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
 import { CommandPalette } from "./command-palette";
+import { AllowedRootsSection } from "./allowed-roots-section";
 
 export type NavTab =
   | "overview"
@@ -90,6 +92,7 @@ export type NavTab =
   | "schedules"
   | "env"
   | "audit"
+  | "allowedRoots"
   | "users";
 
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
@@ -101,6 +104,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   schedules: "/schedules",
   env: "/env",
   audit: "/audit",
+  allowedRoots: "/settings/allowed-roots",
   users: "/accounts",
 };
 
@@ -127,6 +131,7 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/schedules") return { tab: "schedules" };
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
+  if (pathname === "/settings/allowed-roots") return { tab: "allowedRoots" };
   if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };

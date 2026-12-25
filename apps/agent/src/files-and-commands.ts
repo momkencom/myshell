@@ -116,7 +116,18 @@ export function isWithinRealRoot(target: string, root: string): boolean {
 }
 
 function resolveAllowedRoots(policy: DevicePolicyConfig): string[] {
-  const roots: string[] = [];
+  if (
+    policy.allowedPaths.some(
+      (p) =>
+        p.trim() === "/" ||
+        p.trim() === "*" ||
+        p.trim().toLowerCase() === "all" ||
+        p.trim().toLowerCase() === "root",
+    )
+  ) {
+    return [path.resolve("/")];
+  }
+  const roots: string[] = [process.cwd(), "/app/applet"];
   for (const entry of policy.allowedPaths) {
     const resolved = path.resolve(entry);
     try {
