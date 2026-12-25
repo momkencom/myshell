@@ -1919,6 +1919,36 @@ export class MyShellStore {
     return saved;
   }
 
+  async getWorkspaceAllowedRoots(userUid: string): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    return this.repo.getWorkspaceAllowedRoots(userUid);
+  }
+
+  async setWorkspaceAllowedRoots(
+    userUid: string,
+    input: { allowedRoots?: string[]; mode?: "all" | "paths" },
+  ): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    const res = await this.repo.setWorkspaceAllowedRoots(userUid, input);
+    const devices = await this.repo.listDevices(userUid);
+    const rootsToApply = res.mode === "all" ? ["/"] : res.allowedRoots;
+    for (const d of devices) {
+      await this.repo.updateDevicePolicy(userUid, d.id, {
+        allowedPaths: rootsToApply,
+      });
+    }
+    await this.appendAudit(userUid, {
+      deviceId: "workspace",
+      deviceName: "workspace-policy",
+      toolGroup: "security",
+      action: "policy.allowed_roots_update",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `mode=${res.mode}, roots=${res.allowedRoots.join(",")}`,
+      actor: "workspace-owner",
+      lifecycleState: "completed",
+    });
+    return res;
+  }
+
   async updateDeviceTrustLevel(
     userUid: string,
     deviceId: string,

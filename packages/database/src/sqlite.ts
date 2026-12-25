@@ -3319,6 +3319,47 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async getWorkspaceAllowedRoots(userUid: string): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    try {
+      const rows = await db
+        .select({ allowedRoots: workspaceSettings.allowedRoots, mode: workspaceSettings.allowedRootsMode })
+        .from(workspaceSettings)
+        .where(eq(workspaceSettings.userUid, userUid))
+        .limit(1);
+      const row = rows[0];
+      const roots = Array.isArray(row?.allowedRoots) ? row.allowedRoots : [process.cwd(), "/app/applet", "/"];
+      const mode = row?.mode === "all" ? "all" : "paths";
+      return { allowedRoots: roots, mode };
+    } catch {
+      return { allowedRoots: [process.cwd(), "/app/applet", "/"], mode: "all" };
+    }
+  }
+
+  async setWorkspaceAllowedRoots(
+    userUid: string,
+    input: { allowedRoots?: string[]; mode?: "all" | "paths" },
+  ): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    try {
+      const now = new Date().toISOString();
+      const mode = input.mode === "all" ? "all" : "paths";
+      const allowedRoots = Array.isArray(input.allowedRoots)
+        ? input.allowedRoots.map((s) => s.trim()).filter(Boolean)
+        : [process.cwd(), "/app/applet", "/"];
+      if (allowedRoots.length === 0) allowedRoots.push("/");
+
+      await db
+        .insert(workspaceSettings)
+        .values({ userUid, allowedRoots, allowedRootsMode: mode, updatedAt: now })
+        .onConflictDoUpdate({
+          target: workspaceSettings.userUid,
+          set: { allowedRoots, allowedRootsMode: mode, updatedAt: now },
+        });
+      return { allowedRoots, mode };
+    } catch (error) {
+      throwDbError("setWorkspaceAllowedRoots failed", error);
+    }
+  }
+
   async updateDeviceTrustLevel(
     userUid: string,
     deviceId: string,
