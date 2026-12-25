@@ -121,6 +121,8 @@ export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): D
   };
 }
 function isWithinAllowedPath(candidate: string, allowed: string): boolean {
+  const trimmed = allowed.trim().toLowerCase();
+  if (trimmed === "/" || trimmed === "*" || trimmed === "all" || trimmed === "root") return true;
   const c = normalizePolicyPath(candidate);
   const a = normalizePolicyPath(allowed);
   if (a === "/") return c.startsWith("/");

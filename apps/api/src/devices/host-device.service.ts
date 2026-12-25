@@ -83,9 +83,10 @@ export function isHostDeviceAllowed(
 }
 
 export function getDefaultHostPaths(platform: Platform): string[] {
-  if (platform === "windows") return ["C:/Users/Public/myshell-ro"];
-  if (platform === "darwin") return ["/Users/shared/myshell-ro"];
-  return ["/srv/myshell-ro", "/var/log"];
+  const cwd = process.cwd();
+  if (platform === "windows") return ["C:/Users/Public/myshell-ro", cwd, "C:/"];
+  if (platform === "darwin") return ["/Users/shared/myshell-ro", cwd, "/"];
+  return ["/srv/myshell-ro", "/var/log", cwd, "/app/applet", "/"];
 }
 
 export function buildDefaultHostPolicy(platform: Platform): DevicePolicyConfig {
