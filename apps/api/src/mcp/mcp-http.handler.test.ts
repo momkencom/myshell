@@ -724,6 +724,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
   });
 
   it("validates every tool schema and handler, trusts APP_URL origin, and surfaces tool errors honestly", async () => {
+    await db.insert(users).values({ uid: "user-a", email: "user-a@example.com" }).onConflictDoNothing();
     const { MCP_SUITE_SCOPES } = await import("@myshell/security");
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-mcp-test-"));
     const outsideFile = path.join(os.tmpdir(), `myshell-outside-${Date.now()}.txt`);
