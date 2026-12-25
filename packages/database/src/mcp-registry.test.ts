@@ -9,6 +9,7 @@ import {
   getDiscoveredMcpToolForExecution,
   setDiscoveredMcpToolPolicy,
   recordMcpToolExecution,
+  transitionMcpToolExecution,
   refreshDiscoveredMcpTools,
   registerMcpServer,
   setMcpServerStatus,
@@ -89,6 +90,18 @@ describe("persistent MCP registry", () => {
     const rows = listMcpToolExecutions(uid, server.id);
     expect(rows.filter((row) => row.id === executionId)).toHaveLength(1);
     expect(rows.find((row) => row.id === executionId)?.status).toBe("completed");
+  });
+
+
+  it("does not allow late worker updates to overwrite a terminal execution state", () => {
+    const server = registerMcpServer({ userUid: uid, name: "execution-terminal-guard", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "read", inputSchema: { type: "object" } }]);
+    const executionId = recordMcpToolExecution({ userUid: uid, serverId: server.id, toolId: tool!.id, status: "queued", argumentsRedacted: {} });
+    recordMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, toolId: tool!.id, status: "running", argumentsRedacted: {} });
+    expect(transitionMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, status: "cancelled", argumentsRedacted: {}, errorCode: "mcp-execution-cancelled" })).toBe(true);
+    expect(transitionMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, status: "completed", argumentsRedacted: {}, resultRedacted: { ok: true } })).toBe(false);
+    recordMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, toolId: tool!.id, status: "completed", argumentsRedacted: {}, resultRedacted: { late: true } });
+    expect(listMcpToolExecutions(uid, server.id).find((row) => row.id === executionId)).toMatchObject({ status: "cancelled", resultRedacted: null });
   });
 
   it("rejects duplicate tool names and records tenant-scoped execution history", () => {

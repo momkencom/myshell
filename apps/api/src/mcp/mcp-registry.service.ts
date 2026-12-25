@@ -1,15 +1,18 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import { StringDecoder } from "node:string_decoder";
 import {
   db,
   mcpServers,
+  mcpToolExecutions,
   approvalGrants,
   refreshDiscoveredMcpTools,
   setMcpServerStatus,
   getDiscoveredMcpToolForExecution,
   recordMcpToolExecution,
+  transitionMcpToolExecution,
   type DiscoveredMcpTool,
 } from "@myshell/database";
-import { fetchDirectService } from "../proxy-transport.js";
+import { fetchDirectService, openDirectServiceStream } from "../proxy-transport.js";
 import { redactSensitiveOutput } from "@myshell/security";
 import type { ApprovalRequestRecord, OperationRisk } from "@myshell/contracts";
 
@@ -17,6 +20,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-0
 const MAX_TOOLS = 1000;
 const MAX_PAGES = 20;
 const REQUEST_TIMEOUT_MS = 20_000;
+const activeRemoteExecutions = new Map<string, AbortController>();
 
 interface JsonRpcEnvelope {
   jsonrpc?: string;
@@ -33,8 +37,12 @@ async function requestMcp(
   protocolVersion?: string,
   sessionId?: string,
   bearerToken?: string,
+  parentSignal?: AbortSignal,
 ): Promise<{ result?: Record<string, unknown>; sessionId?: string }> {
   const controller = new AbortController();
+  const abortFromParent = () => controller.abort(parentSignal?.reason ?? new Error("mcp-execution-cancelled"));
+  if (parentSignal?.aborted) abortFromParent();
+  else parentSignal?.addEventListener("abort", abortFromParent, { once: true });
   const timeout = setTimeout(() => controller.abort(new Error("mcp-request-timeout")), REQUEST_TIMEOUT_MS);
   try {
     const body = JSON.stringify({
@@ -78,6 +86,7 @@ async function requestMcp(
     };
   } finally {
     clearTimeout(timeout);
+    parentSignal?.removeEventListener("abort", abortFromParent);
   }
 }
 
@@ -91,17 +100,220 @@ async function resolveServerBearerToken(userUid: string, credentialRef: string |
   return value.trim();
 }
 
+
+interface SseEvent { event: string; data: string }
+
+class SseEventQueue {
+  private readonly decoder = new StringDecoder("utf8");
+  private buffer = "";
+  private eventName = "message";
+  private dataLines: string[] = [];
+  private pendingEventBytes = 0;
+  private readonly events: SseEvent[] = [];
+  private readonly waiters: Array<(event: SseEvent) => void> = [];
+  private failure: Error | undefined;
+  private closed = false;
+
+  push(chunk: Buffer) {
+    if (this.closed) return;
+    this.buffer += this.decoder.write(chunk);
+    if (Buffer.byteLength(this.buffer, "utf8") + this.pendingEventBytes > 128 * 1024) {
+      this.fail(new Error("mcp-sse-event-buffer-too-large"));
+      return;
+    }
+    let boundary: number;
+    while ((boundary = this.buffer.indexOf("\n")) >= 0) {
+      let line = this.buffer.slice(0, boundary);
+      this.buffer = this.buffer.slice(boundary + 1);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      if (!line) {
+        if (this.dataLines.length) this.emit({ event: this.eventName, data: this.dataLines.join("\n") });
+        this.eventName = "message";
+        this.dataLines = [];
+        this.pendingEventBytes = 0;
+      } else if (!line.startsWith(":")) {
+        const colon = line.indexOf(":");
+        const field = colon < 0 ? line : line.slice(0, colon);
+        const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+        this.pendingEventBytes += Buffer.byteLength(line, "utf8") + 1;
+        if (this.pendingEventBytes + Buffer.byteLength(this.buffer, "utf8") > 128 * 1024) {
+          this.fail(new Error("mcp-sse-event-buffer-too-large"));
+          return;
+        }
+        if (field === "event") this.eventName = value.slice(0, 128);
+        else if (field === "data") this.dataLines.push(value);
+      }
+    }
+  }
+
+  private emit(event: SseEvent) {
+    if (this.events.length >= 100) {
+      this.fail(new Error("mcp-sse-event-queue-overflow"));
+      return;
+    }
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(event); else this.events.push(event);
+  }
+
+  fail(error: Error) {
+    if (this.failure || this.closed) return;
+    this.failure = error;
+    for (const waiter of this.waiters.splice(0)) {
+      (waiter as ((event: SseEvent) => void) & { reject?: (e: Error) => void }).reject?.(error);
+    }
+  }
+
+  next(timeoutMs: number, signal: AbortSignal): Promise<SseEvent> {
+    const existing = this.events.shift();
+    if (existing) return Promise.resolve(existing);
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.closed || signal.aborted) return Promise.reject(new Error("mcp-sse-session-closed"));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => { cleanup(); reject(new Error("mcp-execution-cancelled")); };
+      let waiter: ((event: SseEvent) => void) & { reject?: (error: Error) => void };
+      const timer = setTimeout(() => { cleanup(); reject(new Error("mcp-sse-response-timeout")); }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+      };
+      waiter = (event) => { cleanup(); resolve(event); };
+      waiter.reject = (error) => { cleanup(); reject(error); };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.events.length = 0;
+    const error = new Error("mcp-sse-session-closed");
+    for (const waiter of this.waiters.splice(0)) {
+      (waiter as ((event: SseEvent) => void) & { reject?: (e: Error) => void }).reject?.(error);
+    }
+  }
+}
+
+async function openSseMcpSession(endpoint: string, bearerToken: string | undefined, signal: AbortSignal) {
+  const queue = new SseEventQueue();
+  const headers: Record<string, string> = { accept: "text/event-stream" };
+  if (bearerToken) headers.authorization = `Bearer ${bearerToken}`;
+  const stream = await openDirectServiceStream(endpoint, {
+    method: "GET", headers, signal, onChunk: (chunk) => queue.push(chunk),
+    onError: (error) => queue.fail(error),
+  });
+  if (stream.status !== 200 || !(stream.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream")) {
+    stream.close(); queue.close(); throw new Error("mcp-sse-event-stream-required");
+  }
+  try {
+    let messageEndpoint: URL | undefined;
+    while (!messageEndpoint) {
+      const event = await queue.next(REQUEST_TIMEOUT_MS, signal);
+      if (event.event !== "endpoint") continue;
+      try { messageEndpoint = new URL(event.data, endpoint); } catch { throw new Error("mcp-sse-message-endpoint-invalid"); }
+      const base = new URL(endpoint);
+      if (messageEndpoint.origin !== base.origin || !["http:", "https:"].includes(messageEndpoint.protocol) ||
+          messageEndpoint.username || messageEndpoint.password || messageEndpoint.hash) {
+        throw new Error("mcp-sse-message-endpoint-origin-invalid");
+      }
+    }
+    const request = async (id: number | null, method: string, params?: Record<string, unknown>) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", ...(id === null ? {} : { id }), method, ...(params ? { params } : {}) });
+      const postHeaders: Record<string, string> = { accept: "application/json, text/event-stream", "content-type": "application/json" };
+      if (bearerToken) postHeaders.authorization = `Bearer ${bearerToken}`;
+      const posted = await fetchDirectService(messageEndpoint!.toString(), {
+        method: "POST", headers: postHeaders, body, signal, maxResponseBytes: 1024 * 1024,
+      });
+      if (posted.truncated) throw new Error("mcp-response-too-large");
+      if (posted.response.status !== 202 && !posted.response.ok) throw new Error("mcp-http-" + posted.response.status);
+      if (id === null) return {};
+      if (posted.response.status === 200 && (posted.response.headers.get("content-type") ?? "").toLowerCase().includes("application/json")) {
+        const envelope = await posted.response.json() as JsonRpcEnvelope;
+        if (envelope.jsonrpc !== "2.0" || envelope.id !== id) throw new Error("mcp-invalid-jsonrpc-envelope");
+        if (envelope.error) throw new Error("mcp-provider-error-" + String(envelope.error.code ?? "unknown"));
+        if (!envelope.result || typeof envelope.result !== "object") throw new Error("mcp-missing-result");
+        return { result: envelope.result };
+      }
+      const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        const event = await queue.next(Math.max(1, deadline - Date.now()), signal);
+        if (event.event !== "message") continue;
+        let envelope: JsonRpcEnvelope;
+        try { envelope = JSON.parse(event.data) as JsonRpcEnvelope; } catch { throw new Error("mcp-invalid-json-response"); }
+        if (envelope.jsonrpc !== "2.0") throw new Error("mcp-invalid-jsonrpc-envelope");
+        if (envelope.id !== id) continue;
+        if (envelope.error) throw new Error("mcp-provider-error-" + String(envelope.error.code ?? "unknown"));
+        if (!envelope.result || typeof envelope.result !== "object") throw new Error("mcp-missing-result");
+        return { result: envelope.result };
+      }
+      throw new Error("mcp-sse-response-timeout");
+    };
+    return { request, close: () => { queue.close(); stream.close(); } };
+  } catch (error) {
+    queue.close(); stream.close(); throw error;
+  }
+}
+
+async function refreshSseRemoteMcpServer(userUid: string, serverId: string, endpoint: string, bearerToken?: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error("mcp-request-timeout")), REQUEST_TIMEOUT_MS * 3);
+  let session: Awaited<ReturnType<typeof openSseMcpSession>> | undefined;
+  try {
+    session = await openSseMcpSession(endpoint, bearerToken, controller.signal);
+    const init = await session.request(1, "initialize", {
+      protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+    });
+    const protocolVersion = String(init.result?.protocolVersion ?? "");
+    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+    await session.request(null, "notifications/initialized");
+    const discovered: DiscoveredMcpTool[] = [];
+    let cursor: string | undefined;
+    let page = 0;
+    do {
+      const response = await session.request(2 + page, "tools/list", cursor ? { cursor } : {});
+      const tools = response.result?.tools;
+      if (!Array.isArray(tools)) throw new Error("mcp-tools-list-invalid");
+      for (const raw of tools) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("mcp-tool-definition-invalid");
+        const tool = raw as Record<string, unknown>;
+        if (typeof tool.name !== "string" || !tool.inputSchema || typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema)) {
+          throw new Error("mcp-tool-definition-invalid");
+        }
+        discovered.push({
+          name: tool.name, description: typeof tool.description === "string" ? tool.description : "",
+          inputSchema: tool.inputSchema as Record<string, unknown>,
+          ...(tool.outputSchema && typeof tool.outputSchema === "object" && !Array.isArray(tool.outputSchema)
+            ? { outputSchema: tool.outputSchema as Record<string, unknown> } : {}),
+        });
+        if (discovered.length > MAX_TOOLS) throw new Error("mcp-tool-count-limit-exceeded");
+      }
+      cursor = typeof response.result?.nextCursor === "string" ? response.result.nextCursor : undefined;
+      page += 1;
+      if (cursor && page >= MAX_PAGES) throw new Error("mcp-tool-pagination-limit-exceeded");
+    } while (cursor);
+    const tools = refreshDiscoveredMcpTools(userUid, serverId, discovered);
+    setMcpServerStatus(userUid, serverId, "ready", protocolVersion);
+    return { serverId, protocolVersion, discoveredToolsCount: tools.filter((tool) => tool.status === "available").length };
+  } finally {
+    clearTimeout(timeout);
+    session?.close();
+  }
+}
+
 /** Connects to a registered Streamable HTTP server and persists its actual tools/list snapshot. */
 export async function refreshRemoteMcpServer(userUid: string, serverId: string, resolveCredential?: McpCredentialResolver) {
   const server = db.select().from(mcpServers)
     .where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();
   if (!server) throw new Error("mcp-server-not-found");
   if (!server.enabled || server.status === "disabled") throw new Error("mcp-server-disabled");
-  if (server.transport !== "streamable-http") throw new Error("mcp-transport-not-implemented");
+  if (server.transport !== "streamable-http" && server.transport !== "sse") throw new Error("mcp-transport-not-implemented");
   const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
 
   setMcpServerStatus(userUid, serverId, "connecting");
   try {
+    if (server.transport === "sse") return await refreshSseRemoteMcpServer(userUid, serverId, server.endpoint, bearerToken);
     const init = await requestMcp(server.endpoint, 1, "initialize", {
       protocolVersion: "2025-11-25",
       capabilities: {},
@@ -244,9 +456,13 @@ interface RemoteMcpExecutionOptions {
   approvalBaseUrl?: string;
   requestedBy?: string;
   approvalGranted?: boolean;
+  requireExistingApprovalGrant?: boolean;
   readOnlyOnly?: boolean;
   expectedToolVersion?: string;
   expectedRisk?: OperationRisk;
+  asynchronous?: boolean;
+  executionId?: string;
+  abortSignal?: AbortSignal;
 }
 
 function remoteMcpApprovalToolName(serverId: string, toolId: string, version: string): string {
@@ -300,6 +516,7 @@ export async function executeRemoteMcpTool(
       return Number.isFinite(expiresAt) && expiresAt > Date.now();
     });
     if (!hasGrant) {
+      if (options.requireExistingApprovalGrant) throw new Error("mcp-tool-approval-grant-revoked");
       if (!options.approvalStore) throw new Error("mcp-tool-owner-approval-required");
       const approval = await options.approvalStore.createManualApprovalRequest(userUid, {
         deviceId,
@@ -331,40 +548,128 @@ export async function executeRemoteMcpTool(
   }
 
   const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
+  if (options.asynchronous && !options.executionId) {
+    const executionId = recordMcpToolExecution({
+      userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
+      status: "queued", argumentsRedacted: safeArgs,
+    });
+    const controller = new AbortController();
+    activeRemoteExecutions.set(executionId, controller);
+    queueMicrotask(() => {
+      void executeRemoteMcpTool(userUid, serverId, toolId, args, resolveCredential, {
+        ...options, asynchronous: false, executionId, approvalGranted: false,
+        requireExistingApprovalGrant: tool.risk !== "read",
+        expectedToolVersion: tool.version, expectedRisk: tool.risk as OperationRisk, abortSignal: controller.signal,
+      }).catch((error: unknown) => {
+        const message = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
+          ? error.message : "mcp-tool-execution-failed";
+        transitionMcpToolExecution({
+          id: executionId, userUid, serverId, status: "failed",
+          argumentsRedacted: safeArgs, errorCode: message, completedAt: new Date().toISOString(),
+        });
+      }).finally(() => activeRemoteExecutions.delete(executionId));
+    });
+    return { executionId, status: "queued" as const, tool: tool.name, server: server.name };
+  }
   const startedAt = new Date().toISOString();
   const started = Date.now();
-  const executionId = recordMcpToolExecution({
+  const executionId = options.executionId ?? recordMcpToolExecution({
     userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
+  if (options.executionId) recordMcpToolExecution({
+    id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
+    status: "running", argumentsRedacted: safeArgs, startedAt,
+  });
   try {
-    const init = await requestMcp(server.endpoint, 1, "initialize", {
-      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
-    }, undefined, undefined, bearerToken);
-    const protocolVersion = String(init.result?.protocolVersion ?? "");
-    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
-    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
-    const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken);
-    const result = response.result ?? {};
+    let result: Record<string, unknown>;
+    if (server.transport === "sse") {
+      const controller = new AbortController();
+      const onAbort = () => controller.abort(options.abortSignal?.reason ?? new Error("mcp-execution-cancelled"));
+      if (options.abortSignal?.aborted) onAbort();
+      else options.abortSignal?.addEventListener("abort", onAbort, { once: true });
+      const timeout = setTimeout(() => controller.abort(new Error("mcp-request-timeout")), REQUEST_TIMEOUT_MS * 3);
+      let session: Awaited<ReturnType<typeof openSseMcpSession>> | undefined;
+      try {
+        session = await openSseMcpSession(server.endpoint, bearerToken, controller.signal);
+        const init = await session.request(1, "initialize", {
+          protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+        });
+        const protocolVersion = String(init.result?.protocolVersion ?? "");
+        if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+        await session.request(null, "notifications/initialized");
+        const response = await session.request(2, "tools/call", { name: tool.name, arguments: args });
+        result = response.result ?? {};
+      } finally {
+        clearTimeout(timeout);
+        options.abortSignal?.removeEventListener("abort", onAbort);
+        session?.close();
+      }
+    } else {
+      const init = await requestMcp(server.endpoint, 1, "initialize", {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+      }, undefined, undefined, bearerToken, options.abortSignal);
+      const protocolVersion = String(init.result?.protocolVersion ?? "");
+      if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+      await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken, options.abortSignal);
+      const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken, options.abortSignal);
+      result = response.result ?? {};
+    }
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
+    if (options.abortSignal?.aborted) throw new Error("mcp-execution-cancelled");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;
-    recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
+    transitionMcpToolExecution({
+      id: executionId, userUid, serverId,
       status: "completed", argumentsRedacted: safeArgs, resultRedacted: safeResult,
-      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+      durationMs: Date.now() - started, completedAt: new Date().toISOString(),
     });
     return { executionId, tool: tool.name, result: safeResult, durationMs: Date.now() - started };
   } catch (error) {
-    const code = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
+    const cancelled = options.abortSignal?.aborted === true;
+    const code = cancelled ? "mcp-execution-cancelled" : error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
       ? error.message : "mcp-tool-execution-failed";
-    recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
-      status: "failed", argumentsRedacted: safeArgs, errorCode: code,
-      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+    transitionMcpToolExecution({
+      id: executionId, userUid, serverId,
+      status: cancelled ? "cancelled" : "failed", argumentsRedacted: safeArgs, errorCode: code,
+      durationMs: Date.now() - started, completedAt: new Date().toISOString(),
     });
     throw new Error(code);
   }
 }
+
+
+/** Marks work interrupted by a process restart as failed; raw arguments are intentionally not persisted for replay. */
+export function recoverInterruptedRemoteMcpExecutions() {
+  const now = new Date().toISOString();
+  return db.update(mcpToolExecutions).set({
+    status: "failed",
+    errorCode: "mcp-worker-restarted",
+    completedAt: now,
+  }).where(inArray(mcpToolExecutions.status, ["queued", "running"])).run().changes;
+}
+
+/** Cancels an in-flight asynchronous remote execution without affecting other workspaces. */
+export function cancelRemoteMcpExecution(userUid: string, serverId: string, executionId: string) {
+  const rows = db.select().from(mcpServers).where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();
+  if (!rows) throw new Error("mcp-server-not-found");
+  const execution = db.select().from(mcpToolExecutions).where(and(eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId), eq(mcpToolExecutions.id, executionId))).get();
+  if (!execution) throw new Error("mcp-execution-not-found");
+  if (execution.status !== "queued" && execution.status !== "running") return { cancelled: false, status: execution.status };
+  const cancelled = transitionMcpToolExecution({
+    id: execution.id, userUid, serverId,
+    status: "cancelled", argumentsRedacted: execution.argumentsRedacted,
+    errorCode: "mcp-execution-cancelled", completedAt: new Date().toISOString(),
+  });
+  if (!cancelled) {
+    const latest = db.select().from(mcpToolExecutions).where(and(
+      eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId), eq(mcpToolExecutions.id, executionId),
+    )).get();
+    return { cancelled: false, status: latest?.status ?? "not_found" };
+  }
+  activeRemoteExecutions.get(executionId)?.abort(new Error("mcp-execution-cancelled"));
+  return { cancelled: true, status: "cancelled" as const };
+}
+
 
 /** Executes a remote tool only after the owner approved its specific request. */
 export function executeApprovedRemoteMcpTool(

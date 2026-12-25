@@ -237,8 +237,39 @@ export function recordMcpToolExecution(input: {
       durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
       completedAt: input.completedAt ?? null,
     },
+    // Execution records are monotonic: a late worker callback must never
+    // replace a terminal state (especially cancellation) with another state.
+    where: inArray(mcpToolExecutions.status, ["queued", "running"]),
   }).run();
   return id;
+}
+
+/** Atomically moves an in-flight execution to a terminal state. */
+export function transitionMcpToolExecution(input: {
+  id: string;
+  userUid: string;
+  serverId: string;
+  status: "completed" | "failed" | "cancelled" | "timed_out";
+  argumentsRedacted: Record<string, unknown>;
+  resultRedacted?: Record<string, unknown>;
+  errorCode?: string;
+  durationMs?: number;
+  completedAt?: string;
+}) {
+  const result = db.update(mcpToolExecutions).set({
+    status: input.status,
+    argumentsRedacted: input.argumentsRedacted,
+    resultRedacted: input.resultRedacted ?? null,
+    errorCode: input.errorCode?.slice(0, 128) ?? null,
+    durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
+    completedAt: input.completedAt ?? new Date().toISOString(),
+  }).where(and(
+    eq(mcpToolExecutions.id, input.id),
+    eq(mcpToolExecutions.userUid, input.userUid),
+    eq(mcpToolExecutions.serverId, input.serverId),
+    inArray(mcpToolExecutions.status, ["queued", "running"]),
+  )).run();
+  return result.changes === 1;
 }
 
 export function setDiscoveredMcpToolPolicy(input: {
