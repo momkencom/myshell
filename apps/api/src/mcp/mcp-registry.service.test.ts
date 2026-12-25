@@ -26,7 +26,7 @@ describe("remote MCP discovery service", () => {
       }
       if (rpc.method === "tools/list") {
         return { response: new Response(JSON.stringify({
-          jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", description: "Look up data", inputSchema: { type: "object", properties: { q: { type: "string" } } }] },
+          jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", description: "Look up data", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] },
         }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
       }
       throw new Error("unexpected-method");
