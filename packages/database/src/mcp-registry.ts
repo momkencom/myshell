@@ -282,3 +282,18 @@ export function listMcpToolExecutions(userUid: string, serverId: string, limit =
     .where(and(eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId)))
     .orderBy(desc(mcpToolExecutions.startedAt)).limit(Math.max(1, Math.min(100, Math.floor(limit)))).all();
 }
+
+
+export function listEnabledRemoteReadOnlyMcpTools(userUid: string) {
+  return db.select({ tool: mcpDiscoveredTools, server: mcpServers })
+    .from(mcpDiscoveredTools).innerJoin(mcpServers, eq(mcpDiscoveredTools.serverId, mcpServers.id))
+    .where(and(
+      eq(mcpDiscoveredTools.userUid, userUid),
+      eq(mcpServers.userUid, userUid),
+      eq(mcpDiscoveredTools.enabled, true),
+      eq(mcpDiscoveredTools.risk, "read"),
+      eq(mcpDiscoveredTools.status, "available"),
+      eq(mcpServers.enabled, true),
+      eq(mcpServers.status, "ready"),
+    )).all();
+}

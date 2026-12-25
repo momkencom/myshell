@@ -4,6 +4,7 @@ import {
   listDiscoveredMcpTools,
   listMcpServers,
   listMcpToolExecutions,
+  listEnabledRemoteReadOnlyMcpTools,
   getDiscoveredMcpToolForExecution,
   setDiscoveredMcpToolPolicy,
   recordMcpToolExecution,
@@ -62,6 +63,17 @@ describe("persistent MCP registry", () => {
     const refreshed = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
     expect(refreshed[0]?.enabled).toBe(true);
     expect(refreshed[0]?.risk).toBe("read");
+  });
+
+  it("lists only enabled read-only tools from ready servers", () => {
+    const server = registerMcpServer({ userUid: uid, name: "listed-enabled-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "readable", inputSchema: { type: "object" } }]);
+    expect(listEnabledRemoteReadOnlyMcpTools(uid).some((entry) => entry.tool.id === tool!.id)).toBe(false);
+    setMcpServerStatus(uid, server.id, "ready", "2025-11-25");
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "read" });
+    expect(listEnabledRemoteReadOnlyMcpTools(uid).some((entry) => entry.tool.id === tool!.id)).toBe(true);
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: false, risk: "read" });
+    expect(listEnabledRemoteReadOnlyMcpTools(uid).some((entry) => entry.tool.id === tool!.id)).toBe(false);
   });
 
   it("updates the same execution record from running to completed", () => {
