@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { db, users } from "@myshell/database";
+import { db, users, registerMcpServer, refreshDiscoveredMcpTools, setMcpServerStatus, setDiscoveredMcpToolPolicy } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { createMcpHttpHandler, MCP_SUPPORTED_SCOPES } from "./mcp-http.handler.js";
 import { setMcpReadOnlyMode } from "@myshell/security";
@@ -150,6 +150,22 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(body.result?.protocolVersion).toBe("2025-11-25");
     expect(body.result?.capabilities).toBeTruthy();
     expect(response.headers.get("mcp-session-id")).toBeNull();
+  });
+
+  it("includes explicitly enabled remote read-only tools for tokens with connections:read", async () => {
+    const endpoint = await start(["connections:read"]);
+    const server = registerMcpServer({ userUid: "user-a", name: "mcp-list-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools("user-a", server.id, [{ name: "lookup", description: "Read lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }]);
+    setMcpServerStatus("user-a", server.id, "ready", "2025-11-25");
+    setDiscoveredMcpToolPolicy({ userUid: "user-a", serverId: server.id, toolId: tool!.id, enabled: true, risk: "read" });
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/list" }),
+    });
+    const body = await response.json() as { result?: { tools?: Array<{ name: string; description: string }> } };
+    expect(response.status).toBe(200);
+    expect(body.result?.tools?.some((entry) => entry.name === `myshell.remote_mcp.${server.id}.${tool!.id}`)).toBe(true);
   });
 
   it("returns 202 for authenticated initialized notifications", async () => {
