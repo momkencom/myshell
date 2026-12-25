@@ -7,7 +7,7 @@ vi.mock("../proxy-transport.js", () => ({
   fetchDirectService: fetchDirectServiceMock, openDirectServiceStream: openDirectServiceStreamMock,
 }));
 
-import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
+import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, refreshDiscoveredMcpTools, registerMcpServer, setDiscoveredMcpToolPolicy, setMcpServerStatus } from "@myshell/database";
 import { cancelRemoteMcpExecution, executeApprovedRemoteMcpTool, executeRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 const uid = "mcp-api-registry-user";
@@ -181,6 +181,16 @@ describe("remote MCP discovery service", () => {
     expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(2);
   });
 
+
+  it("fails closed when a queued write no longer has its approval grant", async () => {
+    const server = registerMcpServer({ userUid: uid, name: "revoked-grant-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "update", inputSchema: { type: "object" } }]);
+    setMcpServerStatus(uid, server.id, "ready", "2025-11-25");
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" });
+    await expect(executeRemoteMcpTool(uid, server.id, tool!.id, {}, undefined, { requireExistingApprovalGrant: true }))
+      .rejects.toThrow("mcp-tool-approval-grant-revoked");
+    expect(fetchDirectServiceMock).not.toHaveBeenCalled();
+  });
 
   it("queues asynchronous executions and persists their terminal status", async () => {
     fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {

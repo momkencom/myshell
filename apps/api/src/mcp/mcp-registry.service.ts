@@ -456,6 +456,7 @@ interface RemoteMcpExecutionOptions {
   approvalBaseUrl?: string;
   requestedBy?: string;
   approvalGranted?: boolean;
+  requireExistingApprovalGrant?: boolean;
   readOnlyOnly?: boolean;
   expectedToolVersion?: string;
   expectedRisk?: OperationRisk;
@@ -515,6 +516,7 @@ export async function executeRemoteMcpTool(
       return Number.isFinite(expiresAt) && expiresAt > Date.now();
     });
     if (!hasGrant) {
+      if (options.requireExistingApprovalGrant) throw new Error("mcp-tool-approval-grant-revoked");
       if (!options.approvalStore) throw new Error("mcp-tool-owner-approval-required");
       const approval = await options.approvalStore.createManualApprovalRequest(userUid, {
         deviceId,
@@ -555,9 +557,17 @@ export async function executeRemoteMcpTool(
     activeRemoteExecutions.set(executionId, controller);
     queueMicrotask(() => {
       void executeRemoteMcpTool(userUid, serverId, toolId, args, resolveCredential, {
-        ...options, asynchronous: false, executionId, approvalGranted: true,
+        ...options, asynchronous: false, executionId, approvalGranted: false,
+        requireExistingApprovalGrant: tool.risk !== "read",
         expectedToolVersion: tool.version, expectedRisk: tool.risk as OperationRisk, abortSignal: controller.signal,
-      }).catch(() => undefined).finally(() => activeRemoteExecutions.delete(executionId));
+      }).catch((error: unknown) => {
+        const message = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
+          ? error.message : "mcp-tool-execution-failed";
+        transitionMcpToolExecution({
+          id: executionId, userUid, serverId, status: "failed",
+          argumentsRedacted: safeArgs, errorCode: message, completedAt: new Date().toISOString(),
+        });
+      }).finally(() => activeRemoteExecutions.delete(executionId));
     });
     return { executionId, status: "queued" as const, tool: tool.name, server: server.name };
   }
