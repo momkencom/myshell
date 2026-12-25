@@ -9,6 +9,7 @@ import {
   type DiscoveredMcpTool,
 } from "@myshell/database";
 import { fetchDirectService } from "../proxy-transport.js";
+import { redactSensitiveOutput } from "@myshell/security";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_TOOLS = 1000;
@@ -146,7 +147,7 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string) 
 function redactMcpValue(value: unknown, depth = 0): unknown {
   if (depth > 12) return "[truncated]";
   if (Array.isArray(value)) return value.slice(0, 100).map((item) => redactMcpValue(item, depth + 1));
-  if (!value || typeof value !== "object") return typeof value === "string" ? value.slice(0, 4000) : value;
+  if (!value || typeof value !== "object") return typeof value === "string" ? redactSensitiveOutput(value, 4000).text : value;
   const output: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
     output[key] = /(secret|password|token|authorization|credential|api[_-]?key|private[_-]?key)/i.test(key)

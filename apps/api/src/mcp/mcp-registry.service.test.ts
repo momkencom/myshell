@@ -45,7 +45,7 @@ describe("remote MCP discovery service", () => {
       if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
       if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
       if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
-      if (rpc.method === "tools/call") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "safe result" }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "tools/call") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "Bearer ghp_123456789012345678901234567890123456" }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
       throw new Error("unexpected-method");
     });
     const server = registerMcpServer({ userUid: uid, name: "call-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
@@ -56,6 +56,7 @@ describe("remote MCP discovery service", () => {
     const result = await executeRemoteReadOnlyMcpTool(uid, server.id, tool.id, { q: "hello" });
     expect(result.tool).toBe("lookup");
     expect(result.result.content).toBeTruthy();
+    expect(JSON.stringify(result.result)).not.toContain("ghp_123456789012345678901234567890123456");
     expect(fetchDirectServiceMock).toHaveBeenCalledTimes(6);
   });
 

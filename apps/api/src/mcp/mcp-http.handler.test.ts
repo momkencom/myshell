@@ -166,6 +166,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const body = await response.json() as { result?: { tools?: Array<{ name: string; description: string }> } };
     expect(response.status).toBe(200);
     expect(body.result?.tools?.some((entry) => entry.name === `myshell.remote_mcp.${server.id}.${tool!.id}`)).toBe(true);
+    setMcpServerStatus("user-a", server.id, "disabled");
   });
 
   it("returns 202 for authenticated initialized notifications", async () => {
