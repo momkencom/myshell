@@ -11,6 +11,8 @@ import {
   type TermalinParityToolSpec,
 } from "@myshell/security";
 import type { MyShellStore } from "../store/myshell.store.js";
+import { listEnabledRemoteReadOnlyMcpTools } from "@myshell/database";
+import { executeRemoteReadOnlyMcpTool } from "./mcp-registry.service.js";
 import { executeMcpSuiteTool, type McpSuiteStore } from "./mcp-suite-executor.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -2163,6 +2165,15 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         const tools = TOOL_CATALOG.filter(
           (entry) => grantedScopes.has(entry.scope) && isMcpToolEnabledInCurrentMode(entry),
         ).map((entry) => entry.definition);
+        if (grantedScopes.has("connections:read")) {
+          const remoteTools = listEnabledRemoteReadOnlyMcpTools(verified.userUid).map(({ tool, server }) => ({
+            name: `myshell.remote_mcp.${server.id}.${tool.id}`,
+            description: `Read-only remote MCP tool ${tool.name} from ${server.name}. ${tool.description}`.slice(0, 4000),
+            inputSchema: tool.inputSchema,
+            annotations: buildToolAnnotations(tool.name, { effect: "read", risk: "read", idempotent: false, openWorld: true }),
+          }));
+          tools.push(...remoteTools);
+        }
         if (tools.length === 0) {
           sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read or another MyShell MCP scope."));
           return;
@@ -2175,6 +2186,24 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const name = typeof params.name === "string" ? params.name : "";
         const args = isRecord(params.arguments) ? params.arguments : {};
+        const remoteMatch = /^myshell\.remote_mcp\.([0-9a-f-]{36})\.([0-9a-f-]{36})$/i.exec(name);
+        if (remoteMatch) {
+          if (!grantedScopes.has("connections:read")) {
+            sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: connections:read."));
+            return;
+          }
+          try {
+            const result = await executeRemoteReadOnlyMcpTool(verified.userUid, remoteMatch[1]!, remoteMatch[2]!, args, async (uid, ref) =>
+              ref.startsWith("vault:/")
+                ? store.getDecryptedVaultSecretByPath?.(uid, ref)
+                : store.getDecryptedVaultSecret?.(uid, ref));
+            sendJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result } });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
+            sendJson(res, 200, { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: message }] } });
+          }
+          return;
+        }
         const entry = TOOL_MAP.get(name);
         if (!entry) {
           sendJson(res, 200, rpcError(id, -32601, "Unknown tool."));

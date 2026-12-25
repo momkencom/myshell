@@ -1932,6 +1932,7 @@ export class MyShellStore {
     const rootsToApply = res.mode === "all" ? ["/"] : res.allowedRoots;
     for (const d of devices) {
       await this.repo.updateDevicePolicy(userUid, d.id, {
+        ...d.policy,
         allowedPaths: rootsToApply,
       });
     }

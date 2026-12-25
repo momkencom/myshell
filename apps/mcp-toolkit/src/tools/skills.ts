@@ -3,7 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { redactSensitiveOutput } from "@myshell/security";
+import { redactSensitiveOutput, replaceDirectoryAtomically } from "@myshell/security";
 import { callMyShellMcpTool, resolveToolkitControlPlaneConfig } from "./operations.js";
 import type { ToolkitToolDefinition, ToolkitToolResult } from "./security.js";
 
@@ -505,29 +505,18 @@ export async function executeSkillsTool(
       return { ok: false, isError: true, text: "skill-content-or-source-required" };
     }
 
-    fs.mkdirSync(skillDir, { recursive: true });
-    const realSkillDir = fs.realpathSync(skillDir);
-    if (!isStrictlyInside(realSkillDir, realRoot)) {
-      return { ok: false, isError: true, text: "path-outside-skills-root" };
-    }
-    for (const [rel, body] of toWrite.entries()) {
-      const dest = path.resolve(realSkillDir, rel);
-      if (!isStrictlyInside(dest, realSkillDir)) {
-        return { ok: false, isError: true, text: "path-outside-skills-root" };
-      }
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      const realParent = fs.realpathSync(path.dirname(dest));
-      if (realParent !== realSkillDir && !isStrictlyInside(realParent, realSkillDir)) {
-        return { ok: false, isError: true, text: "path-outside-skills-root" };
-      }
-      writeFileAtomic(dest, body);
-    }
     const meta = {
       name: skillName,
       ...(normalizedSource ? { sourceUrl: normalizedSource } : {}),
       installedAt: new Date().toISOString(),
     };
-    writeFileAtomic(path.join(realSkillDir, SKILL_METADATA_FILE), `${JSON.stringify(meta, null, 2)}\n`);
+    replaceDirectoryAtomically(
+      skillDir,
+      toWrite,
+      SKILL_METADATA_FILE,
+      `${JSON.stringify(meta, null, 2)}\n`,
+    );
+    const realSkillDir = fs.realpathSync(skillDir);
     return {
       ok: true,
       text: JSON.stringify({

@@ -72,6 +72,7 @@ import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
 import { ServiceConnectionsSection } from "./service-connections-section";
 import { McpToolSuiteSection } from "./mcp-tool-suite-section";
+import { McpServerRegistrySection } from "./mcp-server-registry-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -724,6 +725,13 @@ export function MyShellDashboard() {
     },
     env: { title: t.sections.envTitle, desc: t.sections.envDesc },
     audit: { title: t.sections.auditTitle, desc: t.sections.auditDesc },
+    allowedRoots: {
+      title: locale === "ar" ? "النطاقات والمسارات المسموحة" : "Allowed Roots & Workspace Paths",
+      desc:
+        locale === "ar"
+          ? "إدارة مسارات نظام الملفات المسموح بها وتطبيقها على جميع الأجهزة."
+          : "Manage permitted filesystem roots and enforce them across connected devices.",
+    },
     users: {
       title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
       desc:
@@ -1679,6 +1687,7 @@ export function MyShellDashboard() {
                 )}
                 {activeTab === "mcpConnections" && (
                   <>
+                    <McpServerRegistrySection />
                     <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
                     <McpToolSuiteSection devices={overview.devices} />
                   </>
