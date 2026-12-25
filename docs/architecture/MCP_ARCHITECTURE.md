@@ -54,3 +54,16 @@ Extend the existing SQLite/Drizzle schema with reversible, additive migrations. 
 ## Delivery gates
 
 A capability is visible as ready only after provider discovery and health checks succeed. Code merge requires typecheck, unit/integration tests, build, security checks and human review. Production rollout remains a separate explicitly authorized action.
+
+
+## Implemented remote registry slice (feature branch)
+
+The first remote-provider slice is implemented in `apps/api/src/mcp/mcp-registry.service.ts` and `mcp-registry.controller.ts`:
+
+- Workspace-scoped server registration/list/disable and manual refresh are available under `/v1/mcp/servers`.
+- Streamable HTTP initialization negotiates a supported protocol version and persists paginated `tools/list` snapshots plus schema versions. SSRF protection is applied at registration and again by the DNS-pinned direct transport on each request.
+- Discovered tools default to `enabled=false`, `risk=unknown`. Only an authenticated administrator can classify and enable a tool as `read`; enabling `write` or `destructive` is rejected until the approval workflow is connected.
+- Enabled read-only tools are exposed by the primary MCP HTTP endpoint only to tokens with `connections:read`, using namespaced identifiers `myshell.remote_mcp.<server-id>.<tool-id>`. Calls are dispatched to the registered server and execution history is persisted.
+- Provider output and audit payloads are bounded and passed through field-based and pattern-based secret redaction.
+
+This is not yet a general remote tool execution engine: SSE, authenticated credential resolution, remote write approvals, cancellation/streaming and durable async execution are not implemented. The current call adapter is synchronous and restricted to explicitly classified read-only tools.

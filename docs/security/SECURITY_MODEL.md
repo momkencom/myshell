@@ -30,3 +30,13 @@ Filesystem deletion, database writes/restores, SSH key revocation, privileged sh
 ## Review note
 
 Keep the existing scope vocabulary consistent across token issuance, registry metadata, API dispatch and toolkit checks. Do not create a new scope name in only one layer.
+
+
+## Remote MCP execution policy
+
+- A discovered tool is disabled by default and carries `risk=unknown`; discovery never enables it.
+- Changing a discovered tool policy requires `AdminSessionGuard` and an explicit `read`, `write` or `destructive` classification.
+- Only `enabled=true` plus `risk=read` is currently executable. Attempts to enable write/destructive remote tools fail closed with `remote-write-tools-require-approval-workflow` until approval integration is implemented.
+- The primary MCP endpoint exposes these remote tools only when the client token has `connections:read`. The call path re-checks workspace ownership, server readiness, tool status and policy.
+- Remote provider descriptions are untrusted data. Provider credentials are not resolved yet; a server with `credentialRef` cannot refresh or execute.
+- Output redaction covers known secret-bearing field names and common token/credential patterns. It is defense in depth, not a guarantee that arbitrary provider text contains no sensitive information.
