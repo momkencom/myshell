@@ -61,9 +61,9 @@ A capability is visible as ready only after provider discovery and health checks
 The first remote-provider slice is implemented in `apps/api/src/mcp/mcp-registry.service.ts` and `mcp-registry.controller.ts`:
 
 - Workspace-scoped server registration/list/disable and manual refresh are available under `/v1/mcp/servers`.
-- Streamable HTTP initialization negotiates a supported protocol version and persists paginated `tools/list` snapshots plus schema versions. SSRF protection is applied at registration and again by the DNS-pinned direct transport on each request.
+- Streamable HTTP and legacy HTTP+SSE initialization negotiate supported protocol versions and persist paginated `tools/list` snapshots plus schema versions. SSE opens a long-lived event stream, validates its same-origin message endpoint, correlates JSON-RPC replies and bounds its event queue. SSRF protection is applied at registration and again by the DNS-pinned direct transport on each request.
 - Discovered tools default to `enabled=false`, `risk=unknown`. An authenticated administrator explicitly classifies and enables tools as `read`, `write` or `destructive`. Write/destructive approval requires a workspace-owned device linked to the registered server.
 - Read tools require `connections:read`; write/destructive tools require both `connections:read` and `connections:execute`. The latter create owner approval requests and execute only after approval, or use an exact server/tool/schema-version grant. Destructive approvals are one-shot.
 - Provider output and audit payloads are bounded and passed through field-based and pattern-based secret redaction.
 
-This is not yet a general remote tool execution engine: SSE, cancellation/streaming and durable asynchronous execution are not implemented. The current Streamable HTTP call adapter is synchronous; it validates the discovered schema, redacts output, resolves Vault credentials at request time and records execution history.
+The remote execution adapter validates discovered schemas, redacts output, resolves Vault credentials at request time and records execution history. Legacy HTTP+SSE requests use a bounded session timeout and event queue. Asynchronous execution is process-local rather than a distributed durable queue; queued/running work is marked failed on restart and raw arguments are not replayed.

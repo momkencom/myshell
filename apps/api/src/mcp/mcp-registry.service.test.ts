@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
-vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
+const { fetchDirectServiceMock, openDirectServiceStreamMock } = vi.hoisted(() => ({
+  fetchDirectServiceMock: vi.fn(), openDirectServiceStreamMock: vi.fn(),
+}));
+vi.mock("../proxy-transport.js", () => ({
+  fetchDirectService: fetchDirectServiceMock, openDirectServiceStream: openDirectServiceStreamMock,
+}));
 
 import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
 import { cancelRemoteMcpExecution, executeApprovedRemoteMcpTool, executeRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
@@ -9,10 +13,64 @@ import { cancelRemoteMcpExecution, executeApprovedRemoteMcpTool, executeRemoteMc
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
   fetchDirectServiceMock.mockReset();
+  openDirectServiceStreamMock.mockReset();
   db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
 });
 
 describe("remote MCP discovery service", () => {
+  it("discovers and executes tools over the legacy SSE transport", async () => {
+    openDirectServiceStreamMock.mockImplementation(async (_url: string, input: { onChunk: (chunk: Buffer) => void }) => {
+      input.onChunk(Buffer.from("event: endpoint\ndata: /messages\n\n"));
+      return { status: 200, headers: new Headers({ "content-type": "text/event-stream" }), close: vi.fn() };
+    });
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      const result = rpc.method === "initialize"
+        ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "sse-test", version: "1" } }
+        : rpc.method === "tools/list"
+          ? { tools: [{ name: "lookup_sse", description: "SSE lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] }
+          : { content: [{ type: "text", text: "sse-result" }] };
+      const response = new Response(null, { status: 202 });
+      const streamCall = openDirectServiceStreamMock.mock.calls.at(-1)?.[0];
+      void streamCall;
+      // The session's stream callback is captured per open and receives JSON-RPC replies.
+      const streamInput = openDirectServiceStreamMock.mock.calls.at(-1)?.[1] as { onChunk: (chunk: Buffer) => void };
+      streamInput.onChunk(Buffer.from(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result })}\n\n`));
+      return { response, truncated: false };
+    });
+    const server = registerMcpServer({ userUid: uid, name: "sse-execution-test-" + Date.now(), transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    const discovered = await refreshRemoteMcpServer(uid, server.id);
+    expect(discovered.discoveredToolsCount).toBe(1);
+    const tool = listDiscoveredMcpTools(uid, server.id)[0]!;
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
+    const executed = await executeRemoteMcpTool(uid, server.id, tool.id, { q: "hello" });
+    expect(executed.result?.content).toMatchObject([{ text: "sse-result" }]);
+    expect(openDirectServiceStreamMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an SSE endpoint that does not return an event stream", async () => {
+    const close = vi.fn();
+    openDirectServiceStreamMock.mockResolvedValue({
+      status: 200, headers: new Headers({ "content-type": "text/plain" }), close,
+    });
+    const server = registerMcpServer({ userUid: uid, name: "sse-invalid-mime-" + Date.now(), transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    await expect(refreshRemoteMcpServer(uid, server.id)).rejects.toThrow("mcp-sse-event-stream-required");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an SSE message endpoint on a different origin", async () => {
+    const close = vi.fn();
+    openDirectServiceStreamMock.mockImplementation(async (_url: string, input: { onChunk: (chunk: Buffer) => void }) => {
+      input.onChunk(Buffer.from("event: endpoint\ndata: https://attacker.example/messages\n\n"));
+      return { status: 200, headers: new Headers({ "content-type": "text/event-stream" }), close };
+    });
+    const server = registerMcpServer({ userUid: uid, name: "sse-cross-origin-" + Date.now(), transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    await expect(refreshRemoteMcpServer(uid, server.id)).rejects.toThrow("mcp-sse-message-endpoint-origin-invalid");
+    expect(close).toHaveBeenCalledOnce();
+    expect(fetchDirectServiceMock).not.toHaveBeenCalled();
+  });
+
   it("initializes a Streamable HTTP server, lists tools and persists discovered schemas", async () => {
     fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
       const rpc = JSON.parse(input.body) as { method: string; id?: number };
@@ -194,10 +252,10 @@ describe("remote MCP discovery service", () => {
     expect(fetchDirectServiceMock).not.toHaveBeenCalled();
   });
 
-  it("fails closed for unsupported transport and credential references", async () => {
-    const sse = registerMcpServer({ userUid: uid, name: "sse-test", transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
-    await expect(refreshRemoteMcpServer(uid, sse.id)).rejects.toThrow("mcp-transport-not-implemented");
-    const auth = registerMcpServer({ userUid: uid, name: "auth-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/auth" })!;
+  it("accepts SSE transport and fails closed when credential resolution is unavailable", async () => {
+    const sse = registerMcpServer({ userUid: uid, name: "sse-registration-test-" + Date.now(), transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    expect(sse.transport).toBe("sse");
+    const auth = registerMcpServer({ userUid: uid, name: "auth-sse-upgrade-test-" + Date.now(), transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/auth" })!;
     await expect(refreshRemoteMcpServer(uid, auth.id)).rejects.toThrow("mcp-credential-resolver-unavailable");
     expect(fetchDirectServiceMock).not.toHaveBeenCalled();
   });
