@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { AGENT_VERSION } from "./version.js";
 import type { DevicePolicyConfig, Platform } from "@myshell/contracts";
 import WebSocket from "ws";
 import { executeLocalOsOperation } from "./runtime.js";
@@ -285,7 +286,6 @@ async function loadEffectiveLocalPolicy(configDir: string, cloudPolicy: DevicePo
   return mergeDevicePolicies(local, cloudPolicy);
 }
 
-const AGENT_VERSION = "0.5.1";
 
 function printHelp(): void {
   console.log(`
