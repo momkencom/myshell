@@ -1007,3 +1007,79 @@ export const deviceUpdateScans = sqliteTable("device_update_scans", {
 }, (table) => [
   index("idx_device_update_scans_user_device").on(table.userUid, table.deviceId, table.scannedAt),
 ]);
+
+export const mcpServers = sqliteTable("mcp_servers", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  connectorId: text("connector_id"),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+  transport: text("transport").notNull(),
+  endpoint: text("endpoint").notNull(),
+  protocolVersion: text("protocol_version"),
+  credentialRef: text("credential_ref"),
+  status: text("status").notNull().default("registered"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  lastHealthAt: text("last_health_at"),
+  lastDiscoveredAt: text("last_discovered_at"),
+  disabledAt: text("disabled_at"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_mcp_servers_user_status").on(table.userUid, table.status, table.enabled),
+  uniqueIndex("uq_mcp_servers_user_name").on(table.userUid, table.name),
+]);
+
+export const mcpDiscoveredTools = sqliteTable("mcp_discovered_tools", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  serverId: text("server_id").notNull().references(() => mcpServers.id, { onDelete: "cascade" }),
+  connectorId: text("connector_id"),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  inputSchema: text("input_schema_json", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  outputSchema: text("output_schema_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  version: text("version").notNull().default("1"),
+  status: text("status").notNull().default("available"),
+  permissions: text("permissions_json", { mode: "json" }).$type<string[]>().notNull(),
+  executionTimeoutMs: integer("execution_timeout_ms").notNull().default(30000),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  lastDiscoveredAt: text("last_discovered_at").notNull(),
+}, (table) => [
+  uniqueIndex("uq_mcp_discovered_tools_server_name").on(table.userUid, table.serverId, table.name),
+  index("idx_mcp_discovered_tools_user_server").on(table.userUid, table.serverId, table.status),
+  index("idx_mcp_discovered_tools_device").on(table.userUid, table.deviceId, table.status),
+]);
+
+export const mcpToolVersions = sqliteTable("mcp_tool_versions", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  toolId: text("tool_id").notNull().references(() => mcpDiscoveredTools.id, { onDelete: "cascade" }),
+  version: text("version").notNull(),
+  inputSchema: text("input_schema_json", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  outputSchema: text("output_schema_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  uniqueIndex("uq_mcp_tool_versions_tool_version").on(table.userUid, table.toolId, table.version),
+  index("idx_mcp_tool_versions_tool").on(table.userUid, table.toolId, table.createdAt),
+]);
+
+export const mcpToolExecutions = sqliteTable("mcp_tool_executions", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  serverId: text("server_id").notNull().references(() => mcpServers.id, { onDelete: "cascade" }),
+  toolId: text("tool_id").notNull().references(() => mcpDiscoveredTools.id, { onDelete: "cascade" }),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+  status: text("status").notNull(),
+  argumentsRedacted: text("arguments_redacted_json", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+  resultRedacted: text("result_redacted_json", { mode: "json" }).$type<Record<string, unknown>>(),
+  errorCode: text("error_code"),
+  durationMs: integer("duration_ms"),
+  startedAt: text("started_at").notNull(),
+  completedAt: text("completed_at"),
+}, (table) => [
+  index("idx_mcp_tool_executions_user_started").on(table.userUid, table.startedAt),
+  index("idx_mcp_tool_executions_server_tool").on(table.userUid, table.serverId, table.toolId, table.startedAt),
+]);
