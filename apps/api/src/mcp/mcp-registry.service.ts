@@ -225,7 +225,7 @@ export async function executeRemoteReadOnlyMcpTool(
   const started = Date.now();
   const safeArgs = redactMcpValue(args) as Record<string, unknown>;
   const executionId = recordMcpToolExecution({
-    userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+    userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
   try {
@@ -240,7 +240,7 @@ export async function executeRemoteReadOnlyMcpTool(
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;
     recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
       status: "completed", argumentsRedacted: safeArgs, resultRedacted: safeResult,
       durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
     });
@@ -249,7 +249,7 @@ export async function executeRemoteReadOnlyMcpTool(
     const code = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
       ? error.message : "mcp-tool-execution-failed";
     recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
       status: "failed", argumentsRedacted: safeArgs, errorCode: code,
       durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
     });
