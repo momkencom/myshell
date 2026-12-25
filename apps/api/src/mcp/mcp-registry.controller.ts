@@ -18,7 +18,7 @@ import {
   setDiscoveredMcpToolPolicy,
   listMcpToolExecutions,
 } from "@myshell/database";
-import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { AdminSessionGuard, CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
 import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
@@ -81,6 +81,7 @@ export class McpRegistryController {
 
 
   @Patch(":id/tools/:toolId/policy")
+  @UseGuards(AdminSessionGuard)
   policy(
     @CurrentUid() uid: string,
     @Param("id") id: string,
