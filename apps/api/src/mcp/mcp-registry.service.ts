@@ -9,6 +9,7 @@ import {
   setMcpServerStatus,
   getDiscoveredMcpToolForExecution,
   recordMcpToolExecution,
+  transitionMcpToolExecution,
   type DiscoveredMcpTool,
 } from "@myshell/database";
 import { fetchDirectService, openDirectServiceStream } from "../proxy-transport.js";
@@ -607,20 +608,20 @@ export async function executeRemoteMcpTool(
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
     if (options.abortSignal?.aborted) throw new Error("mcp-execution-cancelled");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;
-    recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
+    transitionMcpToolExecution({
+      id: executionId, userUid, serverId,
       status: "completed", argumentsRedacted: safeArgs, resultRedacted: safeResult,
-      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+      durationMs: Date.now() - started, completedAt: new Date().toISOString(),
     });
     return { executionId, tool: tool.name, result: safeResult, durationMs: Date.now() - started };
   } catch (error) {
     const cancelled = options.abortSignal?.aborted === true;
     const code = cancelled ? "mcp-execution-cancelled" : error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
       ? error.message : "mcp-tool-execution-failed";
-    recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
+    transitionMcpToolExecution({
+      id: executionId, userUid, serverId,
       status: cancelled ? "cancelled" : "failed", argumentsRedacted: safeArgs, errorCode: code,
-      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+      durationMs: Date.now() - started, completedAt: new Date().toISOString(),
     });
     throw new Error(code);
   }
@@ -644,13 +645,18 @@ export function cancelRemoteMcpExecution(userUid: string, serverId: string, exec
   const execution = db.select().from(mcpToolExecutions).where(and(eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId), eq(mcpToolExecutions.id, executionId))).get();
   if (!execution) throw new Error("mcp-execution-not-found");
   if (execution.status !== "queued" && execution.status !== "running") return { cancelled: false, status: execution.status };
-  activeRemoteExecutions.get(executionId)?.abort(new Error("mcp-execution-cancelled"));
-  recordMcpToolExecution({
-    id: execution.id, userUid, serverId, toolId: execution.toolId,
-    ...(execution.deviceId ? { deviceId: execution.deviceId } : {}),
+  const cancelled = transitionMcpToolExecution({
+    id: execution.id, userUid, serverId,
     status: "cancelled", argumentsRedacted: execution.argumentsRedacted,
-    errorCode: "mcp-execution-cancelled", startedAt: execution.startedAt, completedAt: new Date().toISOString(),
+    errorCode: "mcp-execution-cancelled", completedAt: new Date().toISOString(),
   });
+  if (!cancelled) {
+    const latest = db.select().from(mcpToolExecutions).where(and(
+      eq(mcpToolExecutions.userUid, userUid), eq(mcpToolExecutions.serverId, serverId), eq(mcpToolExecutions.id, executionId),
+    )).get();
+    return { cancelled: false, status: latest?.status ?? "not_found" };
+  }
+  activeRemoteExecutions.get(executionId)?.abort(new Error("mcp-execution-cancelled"));
   return { cancelled: true, status: "cancelled" as const };
 }
 
