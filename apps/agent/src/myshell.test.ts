@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCliArgs } from "./myshell.js";
+import { AGENT_VERSION } from "./version.js";
 
 describe("myshell CLI argument parser", () => {
   it("parses command groups and positional arguments", () => {
@@ -23,5 +24,11 @@ describe("myshell CLI argument parser", () => {
     expect(parsed.args).toEqual(["demo"]);
     expect(parsed.flags.get("yes")).toBe(true);
     expect(parsed.flags.get("json")).toBe(true);
+  });
+});
+
+describe("agent version metadata", () => {
+  it("exports one shared runtime version for all CLI entrypoints", () => {
+    expect(AGENT_VERSION).toBe("0.5.1");
   });
 });

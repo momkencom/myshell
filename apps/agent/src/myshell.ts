@@ -4,6 +4,7 @@ import { constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AGENT_VERSION } from "./version.js";
 import {
   controlAgentService,
   getAgentServiceStatus,
@@ -17,7 +18,6 @@ import {
 } from "./skills.js";
 
 export const MYSHELL_CLI_VERSION = "0.1.0";
-const AGENT_VERSION = "0.5.1";
 
 type OutputMode = "text" | "json";
 type ParsedCommand = { group: string; action: string; args: string[]; flags: Map<string, string | boolean> };
