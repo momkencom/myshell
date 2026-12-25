@@ -36,6 +36,21 @@ export interface DeviceMetricsRecord {
 
 export type TrustLevel = 1 | 2 | 3 | 4 | 5;
 
+export type DeviceVerificationMethod =
+  | "pairing_code"
+  | "web_url"
+  | "qr_code"
+  | "setup_key"
+  | "token"
+  | "ed25519_challenge";
+
+export type DeviceVerificationStatus =
+  | "pending"
+  | "approved"
+  | "denied"
+  | "expired"
+  | "consumed";
+
 export interface DeviceRecord {
   id: string;
   name: string;
@@ -52,6 +67,8 @@ export interface DeviceRecord {
   tunnelLatencyHistory?: number[];
   metrics?: DeviceMetricsRecord;
   trustLevel?: TrustLevel | null;
+  publicKeyFingerprint?: string | null;
+  verificationMethod?: DeviceVerificationMethod | null;
   policy: DevicePolicyConfig;
 }
 
@@ -67,6 +84,36 @@ export interface PairingSessionRecord {
   status: PairingStatus;
   createdAt: string;
   expiresAt: string;
+}
+
+export interface DeviceVerificationRecord {
+  id: string;
+  userCode: string;
+  label: string;
+  hostname: string;
+  platform: Platform;
+  arch: string;
+  ipHint?: string | null;
+  publicKeyFingerprint?: string | null;
+  verificationMethod: DeviceVerificationMethod;
+  status: DeviceVerificationStatus;
+  deviceId?: string | null;
+  expiresAt: string;
+  createdAt: string;
+  approvedAt?: string | null;
+}
+
+export interface DeviceSetupKeyRecord {
+  id: string;
+  label: string;
+  prefix: string;
+  targetPlatform: Platform;
+  maxUses: number;
+  usesCount: number;
+  status: "active" | "revoked" | "expired" | "exhausted";
+  expiresAt: string;
+  createdAt: string;
+  lastUsedAt?: string | null;
 }
 
 export type AuditDecision = "permitted" | "denied";
@@ -619,7 +666,7 @@ export interface AppActionDefinition {
 }
 
 export type ServiceConnectionKind = "coolify" | "docker" | "database" | "nginx" | "api" | "mcp" | "other";
-export type ServiceTransport = "device-tunnel" | "direct-http";
+export type ServiceTransport = "device-tunnel" | "direct-http" | "streamable-http" | "stdio";
 export type ServiceAuthType = "none" | "bearer" | "api-key" | "basic";
 export type ServiceConnectionStatus = "unknown" | "healthy" | "unreachable" | "error";
 
@@ -630,6 +677,9 @@ export interface ServiceConnectionRecord {
   deviceId?: string;
   transport: ServiceTransport;
   endpointUrl: string;
+  stdioCommand?: string;
+  stdioArgs?: string[];
+  stdioCwd?: string;
   host?: string;
   port?: number;
   authType: ServiceAuthType;

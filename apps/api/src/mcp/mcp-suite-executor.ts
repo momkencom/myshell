@@ -23,6 +23,8 @@ import {
 import {
   evaluateSuiteToolTrust,
   generateStrongPassword,
+  hasWildcardAllowedRoot,
+  isAllowedRootsWildcard,
   redactSensitiveOutput,
   TERMALIN_MCP_PARITY_CATALOG,
   validateBackupEngine,
@@ -308,40 +310,78 @@ async function checkTrustOrRequestApproval(params: {
   });
 }
 
+const CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+function expandAllowedRootEntry(entry: string): string | null {
+  const trimmed = entry.trim();
+  if (!trimmed || trimmed.length > 512 || CONTROL_CHAR_REGEX.test(trimmed)) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "/" || lower === "*" || lower === "all" || lower === "root") {
+    return path.parse(process.cwd()).root;
+  }
+  if (isAllowedRootsWildcard(trimmed)) {
+    return path.resolve(trimmed);
+  }
+  return path.resolve(trimmed);
+}
+
 function getAllowedRoots(device: NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>): string[] {
   const raw = device.policy?.allowedPaths ?? [];
-  const roots: string[] = [];
+  if (hasWildcardAllowedRoot(raw)) {
+    const wildcardRoots = new Set<string>();
+    for (const entry of raw) {
+      const lower = entry.trim().toLowerCase();
+      if (lower === "/" || lower === "*" || lower === "all" || lower === "root") {
+        wildcardRoots.add(path.parse(process.cwd()).root);
+      } else if (isAllowedRootsWildcard(entry)) {
+        wildcardRoots.add(path.resolve(entry.trim()));
+      }
+    }
+    if (wildcardRoots.size > 0) return [...wildcardRoots];
+  }
+  const roots = new Set<string>();
   for (const entry of raw) {
-    const trimmed = entry.trim();
-    if (!trimmed) continue;
-    const resolved = path.resolve(trimmed);
+    const resolved = expandAllowedRootEntry(entry);
+    if (!resolved) continue;
     try {
-      roots.push(fs.realpathSync(resolved));
+      roots.add(fs.realpathSync(resolved));
     } catch {
-      roots.push(resolved);
+      roots.add(resolved);
     }
   }
-  return roots;
+  return [...roots];
 }
 
 function getRawAllowedRoots(
   device: NonNullable<Awaited<ReturnType<MyShellStore["getDevice"]>>>,
 ): string[] {
   const raw = device.policy?.allowedPaths ?? [];
-  const roots: string[] = [];
-  for (const entry of raw) {
-    const trimmed = entry.trim();
-    if (!trimmed) continue;
-    roots.push(path.resolve(trimmed));
+  if (hasWildcardAllowedRoot(raw)) {
+    const wildcardRoots = new Set<string>();
+    for (const entry of raw) {
+      const lower = entry.trim().toLowerCase();
+      if (lower === "/" || lower === "*" || lower === "all" || lower === "root") {
+        wildcardRoots.add(path.parse(process.cwd()).root);
+      } else if (isAllowedRootsWildcard(entry)) {
+        wildcardRoots.add(path.resolve(entry.trim()));
+      }
+    }
+    if (wildcardRoots.size > 0) return [...wildcardRoots];
   }
-  return roots;
+  const roots = new Set<string>();
+  for (const entry of raw) {
+    const resolved = expandAllowedRootEntry(entry);
+    if (!resolved) continue;
+    roots.add(resolved);
+  }
+  return [...roots];
 }
 
 function resolveLexicalConfinedPath(
   rawPath: string,
   allowedRoots: string[],
 ): { ok: true; fullPath: string; root: string } | { ok: false; reason: string } {
-  if (!rawPath || rawPath.includes("\0") || rawPath.length > 512) {
+  if (!rawPath || CONTROL_CHAR_REGEX.test(rawPath) || rawPath.length > 512) {
     return { ok: false, reason: "invalid-path" };
   }
   if (allowedRoots.length === 0) {
@@ -401,7 +441,7 @@ function resolveConfinedPath(
   allowedRoots: string[],
   allowMissingLeaf: boolean,
 ): { ok: true; fullPath: string; root: string } | { ok: false; reason: string } {
-  if (!rawPath || rawPath.includes("\0") || rawPath.length > 512) {
+  if (!rawPath || CONTROL_CHAR_REGEX.test(rawPath) || rawPath.length > 512) {
     return { ok: false, reason: "invalid-path" };
   }
   if (allowedRoots.length === 0) {

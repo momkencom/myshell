@@ -138,7 +138,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(response.status).toBe(403);
   });
 
-  it("initializes a stateless MCP session without minting a session id", async () => {
+  it("initializes a Streamable HTTP MCP session and mints MCP-Session-Id", async () => {
     const endpoint = await start();
     const response = await fetch(endpoint, {
       method: "POST",
@@ -149,7 +149,8 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(response.status).toBe(200);
     expect(body.result?.protocolVersion).toBe("2025-11-25");
     expect(body.result?.capabilities).toBeTruthy();
-    expect(response.headers.get("mcp-session-id")).toBeNull();
+    expect(response.headers.get("mcp-session-id")).toBeTruthy();
+    expect(response.headers.get("mcp-protocol-version")).toBe("2025-11-25");
   });
 
   it("includes explicitly enabled remote read-only tools for tokens with connections:read", async () => {
@@ -245,12 +246,38 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(body.result?.isError).toBe(true);
   });
 
-  it("rejects GET and DELETE because this endpoint is stateless POST-only", async () => {
+  it("supports GET SSE streams and DELETE session teardown for owner-bound Streamable HTTP sessions", async () => {
     const endpoint = await start();
-    const getResponse = await fetch(endpoint, { headers: headers() });
-    const deleteResponse = await fetch(endpoint, { method: "DELETE", headers: headers() });
-    expect(getResponse.status).toBe(405);
-    expect(deleteResponse.status).toBe(405);
+    const initRes = await fetch(endpoint, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } } }),
+    });
+    const sessionId = initRes.headers.get("mcp-session-id");
+    expect(sessionId).toBeTruthy();
+
+    const abort = new AbortController();
+    const getResponse = await fetch(endpoint, {
+      headers: headers({ Accept: "text/event-stream", "MCP-Session-Id": sessionId! }),
+      signal: abort.signal,
+    });
+    expect(getResponse.status).toBe(200);
+    expect(getResponse.headers.get("content-type")).toContain("text/event-stream");
+    const reader = getResponse.body!.getReader();
+    const chunk = await reader.read();
+    expect(new TextDecoder().decode(chunk.value)).toContain(": connected");
+    abort.abort();
+
+    const deleteResponse = await fetch(endpoint, {
+      method: "DELETE",
+      headers: headers({ "MCP-Session-Id": sessionId! }),
+    });
+    expect(deleteResponse.status).toBe(204);
+
+    const afterDelete = await fetch(endpoint, {
+      headers: headers({ Accept: "text/event-stream", "MCP-Session-Id": sessionId! }),
+    });
+    expect(afterDelete.status).toBe(404);
   });
 
   it("rejects missing protocol version on non-initialize requests", async () => {

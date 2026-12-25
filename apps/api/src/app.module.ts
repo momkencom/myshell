@@ -8,6 +8,7 @@ import { AdminSessionGuard } from "./auth/local-session.guard.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
 import { DeviceManagementController } from "./devices/device-management.controller.js";
+import { DeviceVerificationController } from "./devices/device-verification.controller.js";
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
 import { HostDeviceService } from "./devices/host-device.service.js";
 import { MonitoringSchedulerService } from "./mcp/monitoring-runner.js";
@@ -32,6 +33,7 @@ import { McpRegistryController } from "./mcp/mcp-registry.controller.js";
     OverviewController,
     DevicesController,
     DeviceManagementController,
+    DeviceVerificationController,
     PoliciesController,
     PairingController,
     AuditController,

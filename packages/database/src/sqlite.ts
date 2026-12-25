@@ -104,6 +104,8 @@ function mapDeviceRow(row: typeof devices.$inferSelect): DeviceRecord {
       row.trustLevel === 5
         ? (row.trustLevel as TrustLevel)
         : null,
+    publicKeyFingerprint: row.publicKeyFingerprint ?? null,
+    verificationMethod: (row.verificationMethod as DeviceRecord["verificationMethod"]) ?? null,
     policy: {
       mode: row.policyMode as DeviceMode,
       shellEnabled: row.shellEnabled,
@@ -2829,6 +2831,9 @@ export class MyShellSqliteRepository {
       updatedAt: row.updatedAt,
     };
     if (row.deviceId !== null) rec.deviceId = row.deviceId;
+    if (row.stdioCommand !== null) rec.stdioCommand = row.stdioCommand;
+    if (Array.isArray(row.stdioArgs)) rec.stdioArgs = row.stdioArgs;
+    if (row.stdioCwd !== null) rec.stdioCwd = row.stdioCwd;
     if (row.host !== null) rec.host = row.host;
     if (row.port !== null) rec.port = row.port;
     if (row.authHeaderName !== null) rec.authHeaderName = row.authHeaderName;
@@ -2887,6 +2892,9 @@ export class MyShellSqliteRepository {
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
+      stdioCommand?: string;
+      stdioArgs?: string[];
+      stdioCwd?: string;
       host?: string;
       port?: number;
       authType: ServiceAuthType;
@@ -2916,6 +2924,9 @@ export class MyShellSqliteRepository {
           deviceId: input.deviceId?.trim() || null,
           transport: input.transport,
           endpointUrl: input.endpointUrl.trim(),
+          stdioCommand: input.stdioCommand?.trim() || null,
+          stdioArgs: Array.isArray(input.stdioArgs) ? input.stdioArgs : null,
+          stdioCwd: input.stdioCwd?.trim() || null,
           host: input.host?.trim() || null,
           port: input.port ?? null,
           authType: input.authType,
@@ -2948,6 +2959,9 @@ export class MyShellSqliteRepository {
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
+      stdioCommand?: string | null;
+      stdioArgs?: string[] | null;
+      stdioCwd?: string | null;
       host?: string | null;
       port?: number | null;
       authType?: ServiceAuthType;
@@ -2976,6 +2990,9 @@ export class MyShellSqliteRepository {
       if (patch.deviceId !== undefined) setData.deviceId = patch.deviceId?.trim() || null;
       if (patch.transport !== undefined) setData.transport = patch.transport;
       if (patch.endpointUrl !== undefined) setData.endpointUrl = patch.endpointUrl.trim();
+      if (patch.stdioCommand !== undefined) setData.stdioCommand = patch.stdioCommand?.trim() || null;
+      if (patch.stdioArgs !== undefined) setData.stdioArgs = Array.isArray(patch.stdioArgs) ? patch.stdioArgs : null;
+      if (patch.stdioCwd !== undefined) setData.stdioCwd = patch.stdioCwd?.trim() || null;
       if (patch.host !== undefined) setData.host = patch.host?.trim() || null;
       if (patch.port !== undefined) setData.port = patch.port;
       if (patch.authType !== undefined) setData.authType = patch.authType;
@@ -3327,11 +3344,16 @@ export class MyShellSqliteRepository {
         .where(eq(workspaceSettings.userUid, userUid))
         .limit(1);
       const row = rows[0];
-      const roots = Array.isArray(row?.allowedRoots) ? row.allowedRoots : [process.cwd(), "/app/applet", "/"];
-      const mode = row?.mode === "all" ? "all" : "paths";
+      if (!row) {
+        return { allowedRoots: ["/app/applet", "/"], mode: "all" };
+      }
+      const mode: "all" | "paths" = row.mode === "all" ? "all" : "paths";
+      const roots = Array.isArray(row.allowedRoots)
+        ? row.allowedRoots.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+        : [];
       return { allowedRoots: roots, mode };
-    } catch {
-      return { allowedRoots: [process.cwd(), "/app/applet", "/"], mode: "all" };
+    } catch (error) {
+      throwDbError("getWorkspaceAllowedRoots failed", error);
     }
   }
 
@@ -3339,22 +3361,24 @@ export class MyShellSqliteRepository {
     userUid: string,
     input: { allowedRoots?: string[]; mode?: "all" | "paths" },
   ): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
+    const mode: "all" | "paths" = input.mode === "all" ? "all" : "paths";
+    const allowedRoots = Array.isArray(input.allowedRoots)
+      ? [...new Set(input.allowedRoots.map((s) => s.trim()).filter(Boolean))]
+      : [];
+    if (mode === "paths" && allowedRoots.length === 0) {
+      throw new Error("allowed-roots-empty");
+    }
+    const persistedRoots = mode === "all" && allowedRoots.length === 0 ? ["/"] : allowedRoots;
     try {
       const now = new Date().toISOString();
-      const mode = input.mode === "all" ? "all" : "paths";
-      const allowedRoots = Array.isArray(input.allowedRoots)
-        ? input.allowedRoots.map((s) => s.trim()).filter(Boolean)
-        : [process.cwd(), "/app/applet", "/"];
-      if (allowedRoots.length === 0) allowedRoots.push("/");
-
       await db
         .insert(workspaceSettings)
-        .values({ userUid, allowedRoots, allowedRootsMode: mode, updatedAt: now })
+        .values({ userUid, allowedRoots: persistedRoots, allowedRootsMode: mode, updatedAt: now })
         .onConflictDoUpdate({
           target: workspaceSettings.userUid,
-          set: { allowedRoots, allowedRootsMode: mode, updatedAt: now },
+          set: { allowedRoots: persistedRoots, allowedRootsMode: mode, updatedAt: now },
         });
-      return { allowedRoots, mode };
+      return { allowedRoots: persistedRoots, mode };
     } catch (error) {
       throwDbError("setWorkspaceAllowedRoots failed", error);
     }

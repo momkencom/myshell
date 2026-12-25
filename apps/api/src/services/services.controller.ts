@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Inject,
   NotFoundException,
@@ -17,6 +18,7 @@ import type {
   ServiceConnectionKind,
   ServiceTransport,
 } from "@myshell/contracts";
+import { validateStdioServerConfig } from "@myshell/security";
 import { CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { importOpenApiSpec } from "./openapi-importer.js";
@@ -30,7 +32,12 @@ const VALID_KINDS = new Set<ServiceConnectionKind>([
   "mcp",
   "other",
 ]);
-const VALID_TRANSPORTS = new Set<ServiceTransport>(["device-tunnel", "direct-http"]);
+const VALID_TRANSPORTS = new Set<ServiceTransport>([
+  "device-tunnel",
+  "direct-http",
+  "streamable-http",
+  "stdio",
+]);
 const VALID_AUTH_TYPES = new Set<ServiceAuthType>(["none", "bearer", "api-key", "basic"]);
 
 function isMcpEndpoint(kind: ServiceConnectionKind, endpointUrl: string): boolean {
@@ -69,6 +76,7 @@ export class ServicesController {
   @Post()
   async createService(
     @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; isAdmin?: boolean },
     @Body()
     body: {
       name?: string;
@@ -76,6 +84,9 @@ export class ServicesController {
       deviceId?: string;
       transport?: ServiceTransport;
       endpointUrl?: string;
+      stdioCommand?: string;
+      stdioArgs?: string[];
+      stdioCwd?: string;
       host?: string;
       port?: number;
       authType?: ServiceAuthType;
@@ -90,15 +101,44 @@ export class ServicesController {
     if (!body?.name?.trim()) {
       throw new BadRequestException({ error: "service-name-required" });
     }
-    if (!body?.endpointUrl?.trim()) {
-      throw new BadRequestException({ error: "endpoint-url-required" });
-    }
     const kind: ServiceConnectionKind =
       body.kind && VALID_KINDS.has(body.kind) ? body.kind : "api";
     const transport: ServiceTransport =
       body.transport && VALID_TRANSPORTS.has(body.transport) ? body.transport : "direct-http";
+
+    let endpointUrl = typeof body.endpointUrl === "string" ? body.endpointUrl.trim() : "";
+    let stdioFields: { stdioCommand?: string; stdioArgs?: string[]; stdioCwd?: string } = {};
+    if (transport === "stdio") {
+      if (!user?.isAdmin) {
+        throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+      }
+      if (kind !== "mcp") {
+        throw new BadRequestException({ error: "stdio-transport-requires-mcp-kind" });
+      }
+      const checked = validateStdioServerConfig({
+        command: body.stdioCommand,
+        args: body.stdioArgs,
+        cwd: body.stdioCwd,
+      });
+      if (!checked.ok) {
+        throw new BadRequestException({ error: checked.error });
+      }
+      endpointUrl = `stdio://${checked.config.command}`;
+      stdioFields = {
+        stdioCommand: checked.config.command,
+        stdioArgs: checked.config.args,
+        ...(checked.config.cwd ? { stdioCwd: checked.config.cwd } : {}),
+      };
+    } else if (!endpointUrl) {
+      throw new BadRequestException({ error: "endpoint-url-required" });
+    }
+
     const authType: ServiceAuthType =
-      body.authType && VALID_AUTH_TYPES.has(body.authType) ? body.authType : "bearer";
+      transport === "stdio"
+        ? "none"
+        : body.authType && VALID_AUTH_TYPES.has(body.authType)
+          ? body.authType
+          : "bearer";
 
     const allowedTools = normalizeAllowedTools(body.allowedTools ?? []);
     if (!allowedTools) throw new BadRequestException({ error: "invalid-allowed-tools" });
@@ -106,7 +146,8 @@ export class ServicesController {
       name: body.name,
       kind,
       transport,
-      endpointUrl: body.endpointUrl,
+      endpointUrl,
+      ...stdioFields,
       authType,
       aiEnabled: body.aiEnabled ?? true,
       allowedTools,
@@ -150,6 +191,7 @@ export class ServicesController {
   @Patch(":id")
   async updateService(
     @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; isAdmin?: boolean },
     @Param("id") id: string,
     @Body()
     body: {
@@ -158,6 +200,9 @@ export class ServicesController {
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
+      stdioCommand?: string | null;
+      stdioArgs?: string[] | null;
+      stdioCwd?: string | null;
       host?: string | null;
       port?: number | null;
       authType?: ServiceAuthType;
@@ -169,12 +214,37 @@ export class ServicesController {
       description?: string | null;
     },
   ) {
+    const existing = await this.store.getServiceConnection(uid, id);
+    if (!existing) {
+      throw new NotFoundException({ error: "service-not-found", id });
+    }
+    const nextTransport = body.transport && VALID_TRANSPORTS.has(body.transport)
+      ? body.transport
+      : existing.transport;
+    if (nextTransport === "stdio" && !user?.isAdmin) {
+      throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+    }
     const patch: Parameters<MyShellStore["updateServiceConnection"]>[2] = {};
     if (typeof body.name === "string") patch.name = body.name;
     if (body.kind && VALID_KINDS.has(body.kind)) patch.kind = body.kind;
     if (body.deviceId !== undefined) patch.deviceId = body.deviceId;
     if (body.transport && VALID_TRANSPORTS.has(body.transport)) patch.transport = body.transport;
     if (typeof body.endpointUrl === "string") patch.endpointUrl = body.endpointUrl;
+    if (body.stdioCommand !== undefined) patch.stdioCommand = body.stdioCommand;
+    if (body.stdioArgs !== undefined) patch.stdioArgs = body.stdioArgs;
+    if (body.stdioCwd !== undefined) patch.stdioCwd = body.stdioCwd;
+    if (nextTransport === "stdio") {
+      const checked = validateStdioServerConfig({
+        command: body.stdioCommand ?? existing.stdioCommand,
+        args: body.stdioArgs ?? existing.stdioArgs ?? [],
+        cwd: body.stdioCwd !== undefined ? body.stdioCwd : existing.stdioCwd,
+      });
+      if (!checked.ok) throw new BadRequestException({ error: checked.error });
+      patch.stdioCommand = checked.config.command;
+      patch.stdioArgs = checked.config.args;
+      patch.stdioCwd = checked.config.cwd ?? null;
+      patch.endpointUrl = `stdio://${checked.config.command}`;
+    }
     if (body.host !== undefined) patch.host = body.host;
     if (body.port !== undefined) patch.port = body.port;
     if (body.authType && VALID_AUTH_TYPES.has(body.authType)) patch.authType = body.authType;
@@ -200,9 +270,16 @@ export class ServicesController {
   }
 
   @Post(":id/discover-tools")
-  async discoverMcpTools(@CurrentUid() uid: string, @Param("id") id: string) {
+  async discoverMcpTools(
+    @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; isAdmin?: boolean },
+    @Param("id") id: string,
+  ) {
     const existing = await this.store.getServiceConnection(uid, id);
     if (!existing) throw new NotFoundException({ error: "service-not-found", id });
+    if (existing.transport === "stdio" && !user?.isAdmin) {
+      throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+    }
     if (!isMcpEndpoint(existing.kind, existing.endpointUrl)) {
       throw new BadRequestException({ error: "service-is-not-mcp", id });
     }
@@ -210,16 +287,23 @@ export class ServicesController {
   }
 
   @Post(":id/test")
-  async testService(@CurrentUid() uid: string, @Param("id") id: string) {
+  async testService(
+    @CurrentUid() uid: string,
+    @CurrentUser() user: { uid: string; isAdmin?: boolean },
+    @Param("id") id: string,
+  ) {
     const existing = await this.store.getServiceConnection(uid, id);
     if (!existing) throw new NotFoundException({ error: "service-not-found", id });
+    if (existing.transport === "stdio" && !user?.isAdmin) {
+      throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+    }
     return this.store.testServiceConnection(uid, id);
   }
 
   @Post(":id/invoke")
   async invokeService(
     @CurrentUid() uid: string,
-    @CurrentUser() user: { uid: string; email: string },
+    @CurrentUser() user: { uid: string; email: string; isAdmin?: boolean },
     @Param("id") id: string,
     @Body()
     body: {
@@ -232,6 +316,9 @@ export class ServicesController {
   ) {
     const existing = await this.store.getServiceConnection(uid, id);
     if (!existing) throw new NotFoundException({ error: "service-not-found", id });
+    if (existing.transport === "stdio" && !user?.isAdmin) {
+      throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+    }
     return this.store.invokeServiceConnection(uid, id, {
       actor: user.email || uid,
       ...(body?.method ? { method: body.method } : {}),

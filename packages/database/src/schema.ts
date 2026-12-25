@@ -78,6 +78,9 @@ export const devices = sqliteTable("devices", {
   }>(),
   metricsUpdatedAt: text("metrics_updated_at"),
   trustLevel: integer("trust_level"),
+  publicKey: text("public_key"),
+  publicKeyFingerprint: text("public_key_fingerprint"),
+  verificationMethod: text("verification_method"),
 });
 
 export const pairingSessions = sqliteTable("pairing_sessions", {
@@ -428,6 +431,9 @@ export const serviceConnections = sqliteTable("service_connections", {
   deviceId: text("device_id"),
   transport: text("transport").notNull(),
   endpointUrl: text("endpoint_url").notNull(),
+  stdioCommand: text("stdio_command"),
+  stdioArgs: text("stdio_args_json", { mode: "json" }).$type<string[]>(),
+  stdioCwd: text("stdio_cwd"),
   host: text("host"),
   port: integer("port"),
   authType: text("auth_type").notNull().default("bearer"),
@@ -1018,6 +1024,9 @@ export const mcpServers = sqliteTable("mcp_servers", {
   name: text("name").notNull(),
   transport: text("transport").notNull(),
   endpoint: text("endpoint").notNull(),
+  stdioCommand: text("stdio_command"),
+  stdioArgs: text("stdio_args_json", { mode: "json" }).$type<string[]>(),
+  stdioCwd: text("stdio_cwd"),
   protocolVersion: text("protocol_version"),
   credentialRef: text("credential_ref"),
   status: text("status").notNull().default("registered"),
@@ -1086,4 +1095,48 @@ export const mcpToolExecutions = sqliteTable("mcp_tool_executions", {
 }, (table) => [
   index("idx_mcp_tool_executions_user_started").on(table.userUid, table.startedAt),
   index("idx_mcp_tool_executions_server_tool").on(table.userUid, table.serverId, table.toolId, table.startedAt),
+]);
+
+export const deviceVerifications = sqliteTable("device_verifications", {
+  id: text("id").primaryKey(),
+  userCode: text("user_code").notNull().unique(),
+  deviceCodeHash: text("device_code_hash").notNull().unique(),
+  userUid: text("user_uid").references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").references(() => devices.id, { onDelete: "set null" }),
+  label: text("label").notNull().default(""),
+  hostname: text("hostname").notNull(),
+  platform: text("platform").notNull(),
+  arch: text("arch").notNull().default("amd64"),
+  ipHint: text("ip_hint"),
+  publicKey: text("public_key"),
+  publicKeyFingerprint: text("public_key_fingerprint"),
+  challengeNonce: text("challenge_nonce"),
+  challengeExpiresAt: text("challenge_expires_at"),
+  verificationMethod: text("verification_method").notNull().default("web_url"),
+  status: text("status").notNull().default("pending"),
+  issuedAgentTokenEnc: text("issued_agent_token_enc"),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull(),
+  approvedAt: text("approved_at"),
+  consumedAt: text("consumed_at"),
+}, (table) => [
+  index("idx_device_verifications_status_expires").on(table.status, table.expiresAt),
+  index("idx_device_verifications_user").on(table.userUid, table.createdAt),
+]);
+
+export const deviceSetupKeys = sqliteTable("device_setup_keys", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  prefix: text("prefix").notNull(),
+  keyHash: text("key_hash").notNull().unique(),
+  targetPlatform: text("target_platform").notNull().default("linux"),
+  maxUses: integer("max_uses").notNull().default(1),
+  usesCount: integer("uses_count").notNull().default(0),
+  revokedAt: text("revoked_at"),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull(),
+  lastUsedAt: text("last_used_at"),
+}, (table) => [
+  index("idx_device_setup_keys_user").on(table.userUid, table.createdAt),
 ]);

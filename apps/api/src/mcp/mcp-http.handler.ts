@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import type { OperationRisk, ScheduleKind, SecretScope, TrustLevel } from "@myshell/contracts";
 import {
@@ -16,7 +17,39 @@ import { executeRemoteReadOnlyMcpTool } from "./mcp-registry.service.js";
 import { executeMcpSuiteTool, type McpSuiteStore } from "./mcp-suite-executor.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
-const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2025-11-25"]);
+const MAX_HTTP_SESSIONS = 500;
+const HTTP_SESSION_TTL_MS = 30 * 60 * 1000;
+const SSE_HEARTBEAT_MS = 20_000;
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]);
+
+interface McpHttpSession {
+  userUid: string;
+  tokenId: string | undefined;
+  protocolVersion: string;
+  lastSeenAt: number;
+  sseClients: Set<Response>;
+}
+
+const activeHttpSessions = new Map<string, McpHttpSession>();
+
+function pruneHttpSessions(): void {
+  const cutoff = Date.now() - HTTP_SESSION_TTL_MS;
+  for (const [sid, session] of activeHttpSessions.entries()) {
+    if (session.lastSeenAt < cutoff) {
+      for (const client of session.sseClients) client.end();
+      activeHttpSessions.delete(sid);
+    }
+  }
+  while (activeHttpSessions.size > MAX_HTTP_SESSIONS) {
+    const oldestKey = activeHttpSessions.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    const oldest = activeHttpSessions.get(oldestKey);
+    if (oldest) {
+      for (const client of oldest.sseClients) client.end();
+    }
+    activeHttpSessions.delete(oldestKey);
+  }
+}
 
 export const MCP_SUPPORTED_SCOPES = MCP_SUITE_SCOPES;
 
@@ -2068,9 +2101,65 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         }
       }
 
-      if (req.method === "GET" || req.method === "DELETE" || req.method !== "POST") {
-        res.setHeader("Allow", "POST");
-        sendJson(res, 405, rpcError(null, -32600, "This stateless MCP endpoint supports POST only."));
+      pruneHttpSessions();
+
+      const incomingSessionId = req.get("mcp-session-id")?.trim();
+
+      if (req.method === "DELETE") {
+        if (!incomingSessionId) {
+          sendJson(res, 400, rpcError(null, -32600, "MCP-Session-Id header is required."));
+          return;
+        }
+        const session = activeHttpSessions.get(incomingSessionId);
+        if (!session || session.userUid !== verified.userUid || (session.tokenId && tokenId && session.tokenId !== tokenId)) {
+          sendJson(res, 404, rpcError(null, -32000, "Session not found or expired."));
+          return;
+        }
+        for (const client of session.sseClients) client.end();
+        activeHttpSessions.delete(incomingSessionId);
+        res.status(204).end();
+        return;
+      }
+
+      if (req.method === "GET") {
+        const accept = (req.get("accept") || "").toLowerCase();
+        if (!accept.includes("text/event-stream")) {
+          sendJson(res, 406, rpcError(null, -32600, "Accept must include text/event-stream."));
+          return;
+        }
+        if (!incomingSessionId) {
+          sendJson(res, 400, rpcError(null, -32600, "MCP-Session-Id header is required for SSE stream."));
+          return;
+        }
+        const session = activeHttpSessions.get(incomingSessionId);
+        if (!session || session.userUid !== verified.userUid || (session.tokenId && tokenId && session.tokenId !== tokenId)) {
+          sendJson(res, 404, rpcError(null, -32000, "Session not found or expired."));
+          return;
+        }
+        session.lastSeenAt = Date.now();
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "MCP-Session-Id": incomingSessionId,
+          "MCP-Protocol-Version": session.protocolVersion,
+        });
+        res.write(": connected\n\n");
+        session.sseClients.add(res);
+        const heartbeat = setInterval(() => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(": keepalive\n\n");
+        }, SSE_HEARTBEAT_MS);
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          session.sseClients.delete(res);
+        });
+        return;
+      }
+
+      if (req.method !== "POST") {
+        res.setHeader("Allow", "GET, POST, DELETE");
+        sendJson(res, 405, rpcError(null, -32600, "Streamable HTTP MCP endpoint supports GET, POST, and DELETE."));
         return;
       }
 
@@ -2108,6 +2197,15 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       const id = typeof rpc.id === "string" || typeof rpc.id === "number" ? rpc.id : null;
       const method = rpc.method as string;
       if (method !== "initialize") {
+        if (incomingSessionId) {
+          const session = activeHttpSessions.get(incomingSessionId);
+          if (!session || session.userUid !== verified.userUid || (session.tokenId && tokenId && session.tokenId !== tokenId)) {
+            sendJson(res, 404, rpcError(id, -32000, "Session not found or expired."));
+            return;
+          }
+          session.lastSeenAt = Date.now();
+          res.setHeader("MCP-Session-Id", incomingSessionId);
+        }
         const protocolVersion = req.get("mcp-protocol-version");
         if (!protocolVersion || !SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) {
           sendJson(res, 400, rpcError(id, -32600, "Missing or unsupported MCP-Protocol-Version header."));
@@ -2136,6 +2234,16 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         }
         const requestedVersion = params.protocolVersion;
         const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requestedVersion) ? requestedVersion : "2025-11-25";
+        const sessionId = randomUUID();
+        activeHttpSessions.set(sessionId, {
+          userUid: verified.userUid,
+          tokenId,
+          protocolVersion,
+          lastSeenAt: Date.now(),
+          sseClients: new Set(),
+        });
+        res.setHeader("MCP-Session-Id", sessionId);
+        res.setHeader("MCP-Protocol-Version", protocolVersion);
         sendJson(res, 200, {
           jsonrpc: "2.0",
           id,

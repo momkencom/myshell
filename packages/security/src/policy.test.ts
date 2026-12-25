@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { evaluateDevicePolicy, mergeDevicePolicies, type DevicePolicy } from "./policy.js";
+import {
+  evaluateDevicePolicy,
+  hasWildcardAllowedRoot,
+  isAllowedRootsWildcard,
+  mergeDevicePolicies,
+  validateAllowedRootsList,
+  type DevicePolicy,
+} from "./policy.js";
 const base: DevicePolicy = { mode: "read-only", shellEnabled: false, allowedPaths: ["/srv/work"], blockedCommands: ["rm", "shutdown"], requireApprovalFor: ["write", "destructive", "privileged"] };
 describe("evaluateDevicePolicy", () => {
   it("uses the more restrictive mode and requires both policies to enable shell", () => {
@@ -48,5 +55,54 @@ describe("evaluateDevicePolicy", () => {
     const policy = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["echo"], requireApprovalFor: [] };
     expect(evaluateDevicePolicy(policy, { risk: "read", command: "echo hi; rm -rf /" })).toEqual({ allowed: false, reason: "blocked-command" });
     expect(evaluateDevicePolicy(policy, { risk: "read", command: "echo $(whoami)" })).toEqual({ allowed: false, reason: "blocked-command" });
+  });
+  it("recognizes wildcard allowedRoots tokens and validates allowedRoots lists strictly", () => {
+    expect(isAllowedRootsWildcard("/")).toBe(true);
+    expect(isAllowedRootsWildcard("all")).toBe(true);
+    expect(isAllowedRootsWildcard("*")).toBe(true);
+    expect(isAllowedRootsWildcard("C:\\")).toBe(true);
+    expect(isAllowedRootsWildcard("/srv/dev")).toBe(false);
+    expect(hasWildcardAllowedRoot(["/srv/dev", "ALL"])).toBe(true);
+    expect(hasWildcardAllowedRoot(["/srv/dev", "/app/applet"])).toBe(false);
+
+    expect(validateAllowedRootsList(["/app/applet", "/srv/dev/"], { requireNonEmpty: true, allowWildcard: false })).toEqual({
+      ok: true,
+      roots: ["/app/applet", "/srv/dev"],
+    });
+    expect(validateAllowedRootsList([], { requireNonEmpty: true })).toEqual({
+      ok: false,
+      error: "allowed-roots-empty",
+    });
+    expect(validateAllowedRootsList(["relative/path"])).toEqual({
+      ok: false,
+      error: "allowed-root-must-be-absolute",
+    });
+    expect(validateAllowedRootsList(["/srv/../etc"])).toEqual({
+      ok: false,
+      error: "allowed-root-traversal-not-permitted",
+    });
+    expect(validateAllowedRootsList(["/srv/ok\0bad"])).toEqual({
+      ok: false,
+      error: "invalid-allowed-root-entry",
+    });
+    expect(validateAllowedRootsList(["all"], { allowWildcard: false })).toEqual({
+      ok: false,
+      error: "wildcard-allowed-root-not-permitted",
+    });
+  });
+  it("intersects wildcard allowedPaths down to restricted paths and rejects control chars even in wildcard mode", () => {
+    const local = { ...base, allowedPaths: ["all"] };
+    const cloud = { ...base, allowedPaths: ["/srv/dev"] };
+    expect(mergeDevicePolicies(local, cloud).allowedPaths).toEqual(["/srv/dev"]);
+
+    const wildcardPolicy = { ...base, mode: "full" as const, allowedPaths: ["all"] };
+    expect(evaluateDevicePolicy(wildcardPolicy, { risk: "read", path: "/var/log/syslog" })).toEqual({
+      allowed: true,
+      reason: "permitted",
+    });
+    expect(evaluateDevicePolicy(wildcardPolicy, { risk: "read", path: "/var/log/\0evil" })).toEqual({
+      allowed: false,
+      reason: "path-outside-allowlist",
+    });
   });
 });

@@ -1,0 +1,276 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"math/rand"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"myshell/agent-go/internal/config"
+	"myshell/agent-go/internal/metrics"
+	"myshell/agent-go/internal/runtime"
+	"myshell/agent-go/internal/ws"
+)
+
+var (
+	reqIDPattern = regexp.MustCompile(`(?i)^req_[0-9a-f-]{36}$`)
+	allowedTools = map[string]bool{
+		"browser.navigate": true, "browser.extract": true, "browser.screenshot": true,
+		"browser.click": true, "browser.type": true, "metrics.snapshot": true,
+		"proxy.probe": true, "proxy.http_request": true,
+		"backup.create": true, "backup.verify": true, "backup.prune": true,
+		"tunnel.open": true, "tunnel.close": true, "tunnel.probe": true,
+		"command.exec": true, "files.list": true, "files.read": true, "files.search": true,
+		"files.write": true, "files.edit": true, "files.mkdir": true, "files.rename": true,
+		"files.delete": true, "system.updates": true,
+		"skills.list": true, "skills.load": true, "skills.install": true, "skills.uninstall": true,
+		"plugin.install": true, "plugin.start": true, "plugin.stop": true, "plugin.restart": true,
+		"plugin.health": true, "plugin.check-prereqs": true, "plugin.discover-local": true,
+		"plugin.discover": true, "plugin.invoke": true, "plugin.logs": true, "plugin.uninstall": true,
+	}
+)
+
+type ExecuteEnvelope struct {
+	RequestID string                 `json:"requestId"`
+	DeviceID  string                 `json:"deviceId"`
+	ExpiresAt string                 `json:"expiresAt"`
+	Payload   runtime.ExecutionInput `json:"payload"`
+}
+
+func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now time.Time) bool {
+	if !reqIDPattern.MatchString(env.RequestID) || env.DeviceID != expectedDeviceID {
+		return false
+	}
+	exp, err := time.Parse(time.RFC3339, env.ExpiresAt)
+	if err != nil {
+		return false
+	}
+	if !exp.After(now) || exp.After(now.Add(5*time.Minute)) {
+		return false
+	}
+	if !allowedTools[env.Payload.ToolName] || strings.TrimSpace(env.Payload.ToolGroup) == "" {
+		return false
+	}
+	switch env.Payload.Risk {
+	case "read", "write", "destructive", "privileged":
+	default:
+		return false
+	}
+	return true
+}
+
+type Client struct {
+	Creds         config.Credentials
+	GetPolicy     func() config.DevicePolicy
+	OnState       func(state string)
+	tunnelManager *runtime.TunnelManager
+	mu            sync.Mutex
+	consumed      map[string]bool
+	activeExecs   int
+	maxConcurrent int
+}
+
+func NewClient(creds config.Credentials, getPolicy func() config.DevicePolicy) *Client {
+	return &Client{
+		Creds:         creds,
+		GetPolicy:     getPolicy,
+		tunnelManager: runtime.NewTunnelManager(),
+		consumed:      map[string]bool{},
+		maxConcurrent: 4,
+	}
+}
+
+func (c *Client) Run(ctx context.Context) error {
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			c.tunnelManager.CloseAll()
+			c.emitState("stopped")
+			return ctx.Err()
+		}
+		c.emitState("connecting")
+		err := c.runOnce(ctx)
+		c.tunnelManager.CloseAll()
+		if ctx.Err() != nil {
+			c.emitState("stopped")
+			return ctx.Err()
+		}
+		if err == nil {
+			attempt = 0
+		}
+		c.emitState("disconnected")
+		base := math.Min(30000, 1000*math.Pow(2, math.Min(float64(attempt), 16)))
+		jitter := 0.5 + rand.Float64()*0.5
+		delay := time.Duration(base*jitter) * time.Millisecond
+		attempt++
+		select {
+		case <-ctx.Done():
+			c.emitState("stopped")
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (c *Client) emitState(state string) {
+	if c.OnState != nil {
+		c.OnState(state)
+	}
+}
+
+func (c *Client) runOnce(ctx context.Context) error {
+	relayURL := config.RelayWebSocketURL(c.Creds.ServerURL)
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+c.Creds.AgentToken)
+	headers.Set("X-MyShell-Device-Id", c.Creds.DeviceID)
+
+	conn, err := ws.Dial(relayURL, headers, 10*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(1000, "agent-shutdown")
+	c.emitState("connected")
+
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close(1000, "agent-shutdown")
+		case <-done:
+		}
+	}()
+
+	// Initial heartbeat + 30s ticker
+	sendHeartbeat := func() {
+		payload, err := json.Marshal(map[string]any{
+			"type":    "heartbeat",
+			"metrics": metrics.Collect(),
+		})
+		if err == nil {
+			_ = conn.WriteText(payload)
+		}
+	}
+	sendHeartbeat()
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				sendHeartbeat()
+			}
+		}
+	}()
+
+	for {
+		raw, err := conn.ReadText()
+		if err != nil {
+			return err
+		}
+		var msg struct {
+			Type        string          `json:"type"`
+			Envelope    ExecuteEnvelope `json:"envelope"`
+			TunnelID    string          `json:"tunnelId"`
+			StreamID    string          `json:"streamId"`
+			ChunkBase64 string          `json:"chunkBase64"`
+			Reason      string          `json:"reason"`
+		}
+		if json.Unmarshal(raw, &msg) != nil {
+			continue
+		}
+		if (msg.Type == "tunnel_stream_open" || msg.Type == "tunnel_stream_data" || msg.Type == "tunnel_stream_close") &&
+			msg.TunnelID != "" && msg.StreamID != "" {
+			c.tunnelManager.HandleStreamFrame(runtime.TunnelInboundFrame{
+				Type:        msg.Type,
+				TunnelID:    msg.TunnelID,
+				StreamID:    msg.StreamID,
+				ChunkBase64: msg.ChunkBase64,
+				Reason:      msg.Reason,
+			}, func(out runtime.TunnelOutboundFrame) {
+				if data, err := json.Marshal(out); err == nil {
+					_ = conn.WriteText(data)
+				}
+			})
+			continue
+		}
+		if msg.Type != "execute" || !IsValidExecuteEnvelope(msg.Envelope, c.Creds.DeviceID, time.Now()) {
+			continue
+		}
+		go c.handleExecute(conn, msg.Envelope)
+	}
+}
+
+func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
+	c.mu.Lock()
+	if c.activeExecs >= c.maxConcurrent {
+		c.mu.Unlock()
+		resp, _ := json.Marshal(map[string]any{
+			"type": "result",
+			"payload": map[string]any{
+				"requestId":     env.RequestID,
+				"allowed":       false,
+				"reason":        "agent-busy",
+				"redactedCount": 0,
+				"truncated":     false,
+			},
+		})
+		_ = conn.WriteText(resp)
+		return
+	}
+	c.activeExecs++
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.activeExecs--
+		c.mu.Unlock()
+	}()
+
+	policy := c.GetPolicy()
+	verifiedApproval := false
+	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
+		c.mu.Lock()
+		verifiedApproval = runtime.VerifyApprovalToken(
+			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
+			env.Payload.ApprovalToken,
+			c.Creds.DeviceID,
+			env.Payload.ToolName,
+			c.consumed,
+		)
+		c.mu.Unlock()
+	}
+
+	input := env.Payload
+	input.Policy = policy
+	input.TunnelManager = c.tunnelManager
+	input.ApprovalGranted = verifiedApproval
+
+	res := runtime.Execute(input)
+	payload := map[string]any{
+		"requestId":     env.RequestID,
+		"allowed":       res.Allowed,
+		"reason":        res.Reason,
+		"redactedCount": res.RedactedCount,
+		"truncated":     res.Truncated,
+	}
+	if res.Output != "" {
+		payload["output"] = res.Output
+	}
+	if res.ImageBase64 != "" {
+		payload["imageBase64"] = res.ImageBase64
+	}
+	if res.ImageMimeType != "" {
+		payload["imageMimeType"] = res.ImageMimeType
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "result", "payload": payload})
+	_ = conn.WriteText(raw)
+}

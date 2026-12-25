@@ -1,0 +1,168 @@
+package runtime
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"myshell/agent-go/internal/config"
+)
+
+func makeApprovalToken(signingKey string, deviceID string, toolName string, nonce string, expiresAt int64) string {
+	payload, _ := json.Marshal(map[string]any{
+		"deviceId":  deviceID,
+		"toolName":  toolName,
+		"nonce":     nonce,
+		"expiresAt": expiresAt,
+	})
+	encodedPayload := base64.RawURLEncoding.EncodeToString(payload)
+	mac := hmac.New(sha256.New, []byte(signingKey))
+	mac.Write([]byte(encodedPayload))
+	encodedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encodedPayload + "." + encodedSig
+}
+
+func TestResolveConfinedPath(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(allowed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(allowed, "notes.txt")
+	if err := os.WriteFile(inside, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveConfinedPath(inside, []string{allowed})
+	if err != nil {
+		t.Fatalf("expected allowed path, got error: %v", err)
+	}
+	if !strings.HasSuffix(got, "notes.txt") {
+		t.Fatalf("unexpected resolved path: %q", got)
+	}
+
+	outside := filepath.Join(allowed, "..", "secret.txt")
+	if _, err := ResolveConfinedPath(outside, []string{allowed}); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+
+	if _, err := ResolveConfinedPath(inside, nil); err == nil {
+		t.Fatal("expected empty allowedRoots to reject")
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	sample := "Authorization: Bearer super_secret_token_value_12345 key=msh_dev_abcdefghijkl1234"
+	redacted, count := RedactSecrets(sample)
+	if count < 2 {
+		t.Fatalf("expected at least 2 redactions, got %d (%q)", count, redacted)
+	}
+	if strings.Contains(redacted, "super_secret_token_value_12345") || strings.Contains(redacted, "msh_dev_abcdefghijkl1234") {
+		t.Fatalf("secret leaked in redacted output: %q", redacted)
+	}
+}
+
+func TestVerifyApprovalTokenAndReplayRejection(t *testing.T) {
+	key := HashAgentTokenForApproval("msh_dev_test_key")
+	consumed := map[string]bool{}
+	token := makeApprovalToken(key, "dev_1", "files.delete", "nonce-1", time.Now().Add(time.Minute).UnixMilli())
+
+	if !VerifyApprovalToken(key, token, "dev_1", "files.delete", consumed) {
+		t.Fatal("expected valid approval token to verify")
+	}
+	if VerifyApprovalToken(key, token, "dev_1", "files.delete", consumed) {
+		t.Fatal("expected replayed approval token to be rejected")
+	}
+	expired := makeApprovalToken(key, "dev_1", "files.delete", "nonce-2", time.Now().Add(-time.Minute).UnixMilli())
+	if VerifyApprovalToken(key, expired, "dev_1", "files.delete", consumed) {
+		t.Fatal("expected expired approval token to be rejected")
+	}
+	if VerifyApprovalToken(key, token, "dev_2", "files.delete", map[string]bool{}) {
+		t.Fatal("expected mismatched deviceId to be rejected")
+	}
+}
+
+func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	workspace := filepath.Join(home, "ws")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy := config.DevicePolicy{
+		Mode:               "full",
+		ShellEnabled:       true,
+		AllowedPaths:       []string{workspace},
+		BlockedCommands:    []string{"rm"},
+		RequireApprovalFor: []string{"destructive"},
+	}
+
+	target := filepath.Join(workspace, "hello.txt")
+	wRes := Execute(ExecutionInput{ToolName: "files.write", Risk: "write", Policy: policy, Path: target, Content: "hello world"})
+	if !wRes.Allowed {
+		t.Fatalf("files.write failed: %+v", wRes)
+	}
+	eRes := Execute(ExecutionInput{ToolName: "files.edit", Risk: "write", Policy: policy, Path: target, OldText: "world", NewText: "myshell"})
+	if !eRes.Allowed {
+		t.Fatalf("files.edit failed: %+v", eRes)
+	}
+	rRes := Execute(ExecutionInput{ToolName: "files.read", Risk: "read", Policy: policy, Path: target})
+	if !rRes.Allowed || !strings.Contains(rRes.Output, "hello myshell") {
+		t.Fatalf("files.read unexpected: %+v", rRes)
+	}
+	lRes := Execute(ExecutionInput{ToolName: "files.list", Risk: "read", Policy: policy, Path: workspace})
+	if !lRes.Allowed || !strings.Contains(lRes.Output, "hello.txt") {
+		t.Fatalf("files.list unexpected: %+v", lRes)
+	}
+
+	// Destructive operation blocked without approval
+	dBlocked := Execute(ExecutionInput{ToolName: "files.delete", Risk: "destructive", Policy: policy, Path: target, ApprovalGranted: false})
+	if dBlocked.Allowed || dBlocked.Reason != "approval-required" {
+		t.Fatalf("expected approval-required, got %+v", dBlocked)
+	}
+
+	// Backup create/verify/prune
+	bakPath := filepath.Join(workspace, "snap.bak")
+	bCreate := Execute(ExecutionInput{ToolName: "backup.create", Risk: "write", Policy: policy, Path: bakPath, Content: "backup-bytes"})
+	if !bCreate.Allowed || !strings.Contains(bCreate.Output, "sha256") {
+		t.Fatalf("backup.create failed: %+v", bCreate)
+	}
+	bVerify := Execute(ExecutionInput{ToolName: "backup.verify", Risk: "read", Policy: policy, Path: bakPath})
+	if !bVerify.Allowed || !strings.Contains(bVerify.Output, `"verified":true`) {
+		t.Fatalf("backup.verify failed: %+v", bVerify)
+	}
+	bPrune := Execute(ExecutionInput{ToolName: "backup.prune", Risk: "destructive", Policy: policy, Path: bakPath, ApprovalGranted: true})
+	if !bPrune.Allowed {
+		t.Fatalf("backup.prune failed: %+v", bPrune)
+	}
+
+	// Skills install/list/load/uninstall
+	sInst := Execute(ExecutionInput{ToolName: "skills.install", Risk: "write", Policy: policy, Query: "demo-skill", Content: `{"content":"# Demo Skill"}`})
+	if !sInst.Allowed {
+		t.Fatalf("skills.install failed: %+v", sInst)
+	}
+	sList := Execute(ExecutionInput{ToolName: "skills.list", Risk: "read", Policy: policy})
+	if !sList.Allowed || !strings.Contains(sList.Output, "demo-skill") {
+		t.Fatalf("skills.list failed: %+v", sList)
+	}
+	sLoad := Execute(ExecutionInput{ToolName: "skills.load", Risk: "read", Policy: policy, Query: "demo-skill"})
+	if !sLoad.Allowed || !strings.Contains(sLoad.Output, "# Demo Skill") {
+		t.Fatalf("skills.load failed: %+v", sLoad)
+	}
+	sUn := Execute(ExecutionInput{ToolName: "skills.uninstall", Risk: "write", Policy: policy, Query: "demo-skill"})
+	if !sUn.Allowed {
+		t.Fatalf("skills.uninstall failed: %+v", sUn)
+	}
+
+	// Delete file with approval
+	dOk := Execute(ExecutionInput{ToolName: "files.delete", Risk: "destructive", Policy: policy, Path: target, ApprovalGranted: true})
+	if !dOk.Allowed {
+		t.Fatalf("files.delete failed: %+v", dOk)
+	}
+}

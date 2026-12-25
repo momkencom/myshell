@@ -73,7 +73,7 @@ export function validateServiceEndpointUrl(
     return { ok: false, error: "metadata-host-blocked" };
   }
 
-  if (transport === "direct-http") {
+  if (transport === "direct-http" || transport === "streamable-http") {
     if (
       host === "localhost" ||
       host.endsWith(".local") ||

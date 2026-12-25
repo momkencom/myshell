@@ -284,8 +284,22 @@ export function DevicesSection({
                       <div dir="ltr" className="text-xs text-muted-foreground font-mono">
                         {device.hostname} · {device.region}
                       </div>
-                      <div className="text-[11px] text-muted-foreground tabular-nums">
-                        Agent {device.agentVersion || "—"}
+                      <div className="text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-1.5">
+                        <span>Agent {device.agentVersion || "—"}</span>
+                        {device.verificationMethod && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">{device.verificationMethod}</span>
+                          </>
+                        )}
+                        {device.publicKeyFingerprint && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span dir="ltr" className="font-mono truncate max-w-[180px]" title={device.publicKeyFingerprint}>
+                              {device.publicKeyFingerprint}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell className="text-xs font-medium">

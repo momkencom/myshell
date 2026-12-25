@@ -891,6 +891,20 @@ export function DeviceDetailSection({
               </span>
               <span aria-hidden="true">·</span>
               <span className="truncate">{t.modes[device.policy.mode]}</span>
+              {device.verificationMethod && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span dir="ltr" className="font-mono">{device.verificationMethod}</span>
+                </>
+              )}
+              {device.publicKeyFingerprint && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span dir="ltr" className="font-mono tabular-nums break-all">
+                    {device.publicKeyFingerprint}
+                  </span>
+                </>
+              )}
             </div>
             <p className="text-xs sm:text-sm text-muted-foreground">{subPageMeta.desc}</p>
           </div>

@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import type { DeviceRecord, ServiceAuthType, ServiceConnectionRecord, ServiceTransport } from "@myshell/contracts";
-import { Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { Check, Copy, Globe, Plus, RefreshCw, Search, ShieldCheck, Terminal, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import { authFetch, useLocale } from "@/components/providers";
+import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 
 type DiscoveredTool = { name: string; description?: string };
@@ -17,6 +17,9 @@ type ServiceDraft = {
   authType: ServiceAuthType;
   authHeaderName: string;
   token: string;
+  stdioCommand: string;
+  stdioArgs: string;
+  stdioCwd: string;
   allowedTools: string;
   description: string;
 };
@@ -31,6 +34,9 @@ const EMPTY_DRAFT: ServiceDraft = {
   authType: "none",
   authHeaderName: "Authorization",
   token: "",
+  stdioCommand: "",
+  stdioArgs: "",
+  stdioCwd: "",
   allowedTools: "",
   description: "",
 };
@@ -49,6 +55,7 @@ function readError(data: unknown, fallback: string): string {
 
 export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnectionsSectionProps) {
   const { locale } = useLocale();
+  const { user } = useAuth();
   const ar = locale === "ar";
   const [connections, setConnections] = React.useState<ServiceConnectionRecord[]>([]);
   const [toolsByConnection, setToolsByConnection] = React.useState<Record<string, DiscoveredTool[]>>({});
@@ -60,7 +67,15 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
   const [formOpen, setFormOpen] = React.useState(false);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<ServiceDraft>(EMPTY_DRAFT);
+  const [snippetTab, setSnippetTab] = React.useState<"http" | "stdio">("http");
+  const [snippetReadOnly, setSnippetReadOnly] = React.useState(false);
+  const [copiedSnippet, setCopiedSnippet] = React.useState(false);
+  const [origin, setOrigin] = React.useState("http://localhost:3000");
   const autoRefreshRunningRef = React.useRef(false);
+
+  React.useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
 
   const loadConnections = React.useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -97,6 +112,9 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
       authType: connection.authType,
       authHeaderName: connection.authHeaderName ?? (connection.authType === "api-key" ? "X-API-Key" : "Authorization"),
       token: "",
+      stdioCommand: connection.stdioCommand ?? "",
+      stdioArgs: (connection.stdioArgs ?? []).join("\n"),
+      stdioCwd: connection.stdioCwd ?? "",
       allowedTools: connection.allowedTools.join("\n"),
       description: connection.description ?? "",
     });
@@ -105,7 +123,15 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
 
   const saveConnection = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft.name.trim() || !draft.endpointUrl.trim()) return;
+    if (!draft.name.trim()) return;
+    if (draft.transport === "stdio") {
+      if (!draft.stdioCommand.trim()) {
+        toast.error(ar ? "أدخل أمر التشغيل لوضع stdio." : "Enter the executable command for stdio transport.");
+        return;
+      }
+    } else if (!draft.endpointUrl.trim()) {
+      return;
+    }
     if (draft.transport === "device-tunnel" && !draft.deviceId) {
       toast.error(ar ? "اختر الجهاز الذي يصل إلى خادم MCP." : "Choose the device that can reach this MCP server.");
       return;
@@ -113,18 +139,28 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
     setSaving(true);
     try {
       const allowedTools = [...new Set(draft.allowedTools.split(/[\n,]/).map((name) => name.trim()).filter(Boolean))];
+      const stdioArgs = draft.stdioArgs.split("\n").map((arg) => arg.trim()).filter(Boolean);
       const payload: Record<string, unknown> = {
         name: draft.name.trim(),
         kind: "mcp",
         transport: draft.transport,
-        endpointUrl: draft.endpointUrl.trim(),
-        authType: draft.authType,
-        authHeaderName: draft.authHeaderName.trim() || (draft.authType === "api-key" ? "X-API-Key" : "Authorization"),
         allowedTools,
         aiEnabled: true,
         description: draft.description.trim(),
-        ...(draft.transport === "device-tunnel" ? { deviceId: draft.deviceId } : {}),
-        ...(draft.token.trim() ? { token: draft.token } : {}),
+        ...(draft.transport === "stdio"
+          ? {
+              authType: "none",
+              stdioCommand: draft.stdioCommand.trim(),
+              stdioArgs,
+              ...(draft.stdioCwd.trim() ? { stdioCwd: draft.stdioCwd.trim() } : {}),
+            }
+          : {
+              endpointUrl: draft.endpointUrl.trim(),
+              authType: draft.authType,
+              authHeaderName: draft.authHeaderName.trim() || (draft.authType === "api-key" ? "X-API-Key" : "Authorization"),
+              ...(draft.transport === "device-tunnel" ? { deviceId: draft.deviceId } : {}),
+              ...(draft.token.trim() ? { token: draft.token } : {}),
+            }),
       };
       const response = await authFetch(editingId ? `/v1/services/${encodeURIComponent(editingId)}` : "/v1/services", {
         method: editingId ? "PATCH" : "POST",
@@ -268,6 +304,52 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
     unknown: ar ? "غير مختبر" : "Not tested",
   })[status];
 
+  const transportLabel = (transport: ServiceTransport) => ({
+    "direct-http": ar ? "HTTP مباشر" : "Direct HTTP",
+    "streamable-http": ar ? "Streamable HTTP" : "Streamable HTTP",
+    "device-tunnel": ar ? "نفق الجهاز" : "Device tunnel",
+    stdio: ar ? "Stdio (محلي)" : "Stdio (local)",
+  })[transport];
+
+  const httpSnippet = JSON.stringify({
+    mcpServers: {
+      myshell: {
+        url: `${origin}/mcp`,
+        headers: {
+          Authorization: "Bearer <YOUR_MYSHELL_MCP_TOKEN>",
+        },
+      },
+    },
+  }, null, 2);
+
+  const stdioArgsList = [
+    "tsx",
+    "apps/mcp-toolkit/src/server.ts",
+    "--transport=stdio",
+    ...(snippetReadOnly ? ["--readonly"] : []),
+  ];
+  const stdioSnippet = JSON.stringify({
+    mcpServers: {
+      "myshell-toolkit": {
+        command: "npx",
+        args: stdioArgsList,
+      },
+    },
+  }, null, 2);
+
+  const activeSnippet = snippetTab === "http" ? httpSnippet : stdioSnippet;
+
+  const copySnippet = async () => {
+    try {
+      await navigator.clipboard.writeText(activeSnippet);
+      setCopiedSnippet(true);
+      toast.success(ar ? "تم نسخ الإعداد" : "Configuration copied");
+      window.setTimeout(() => setCopiedSnippet(false), 1800);
+    } catch {
+      toast.error(ar ? "تعذر النسخ إلى الحافظة" : "Could not copy to clipboard");
+    }
+  };
+
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
@@ -275,8 +357,8 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
           <h2 className="text-base font-semibold">{ar ? "اتصالات خوادم MCP اليدوية" : "Manual MCP service connections"}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {ar
-              ? "أضف عنوان MCP يدوياً، اكتشف الأدوات، ثم اسمح فقط بالأدوات التي تريد إتاحتها."
-              : "Add an MCP endpoint manually, discover its tools, then explicitly allow only the tools you want enabled."}
+              ? "أضف اتصال MCP عبر Streamable HTTP أو HTTP مباشر أو نفق الجهاز أو stdio، اكتشف الأدوات، ثم اسمح فقط بالأدوات المطلوبة."
+              : "Add an MCP connection over Streamable HTTP, direct HTTP, device tunnel, or stdio, discover its tools, and allow only the tools you need."}
           </p>
           <p className="mt-1 text-[11px] text-muted-foreground">
             {ar ? "يتم تحديث الأدوات تلقائياً كل 10 دقائق أثناء فتح هذه الصفحة." : "Tools refresh automatically every 10 minutes while this page is open."}
@@ -294,6 +376,56 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
         </div>
       </div>
 
+      <div className="rounded-xl border bg-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold">{ar ? "إعدادات اتصال العملاء (HTTP و stdio)" : "Client connection snippets (HTTP & stdio)"}</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {ar
+                ? "استخدم هذه الإعدادات الجاهزة لربط Claude Desktop أو Cursor أو VS Code بخادم MyShell MCP."
+                : "Use these ready-to-copy configs to connect Claude Desktop, Cursor, or VS Code to MyShell MCP."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border bg-muted/40 p-0.5">
+              <button
+                type="button"
+                onClick={() => setSnippetTab("http")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${snippetTab === "http" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                <Globe className="size-3.5" />
+                Streamable HTTP
+              </button>
+              <button
+                type="button"
+                onClick={() => setSnippetTab("stdio")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${snippetTab === "stdio" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                <Terminal className="size-3.5" />
+                stdio
+              </button>
+            </div>
+            {snippetTab === "stdio" && (
+              <label className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={snippetReadOnly}
+                  onChange={(e) => setSnippetReadOnly(e.target.checked)}
+                />
+                <span className="font-mono">--readonly</span>
+              </label>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={() => void copySnippet()}>
+              {copiedSnippet ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copiedSnippet ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ" : "Copy")}
+            </Button>
+          </div>
+        </div>
+        <pre className="max-h-56 overflow-x-auto rounded-lg border bg-muted/40 p-3 text-xs font-mono leading-relaxed" dir="ltr">
+          {activeSnippet}
+        </pre>
+      </div>
+
       {formOpen && (
         <form onSubmit={(event) => void saveConnection(event)} className="space-y-4 rounded-xl border bg-card p-4">
           <div className="flex items-center justify-between gap-2">
@@ -306,42 +438,64 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
               <input required value={draft.name} onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm" placeholder="My MCP server" />
             </label>
             <label className="space-y-1.5 text-xs font-medium">
-              <span>{ar ? "عنوان MCP الكامل" : "Full MCP endpoint URL"}</span>
-              <input required type="url" value={draft.endpointUrl} onChange={(e) => setDraft((p) => ({ ...p, endpointUrl: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm font-mono" placeholder="https://example.com/mcp" dir="ltr" />
-            </label>
-            <label className="space-y-1.5 text-xs font-medium">
               <span>{ar ? "طريقة الاتصال" : "Transport"}</span>
               <select value={draft.transport} onChange={(e) => setDraft((p) => ({ ...p, transport: e.target.value as ServiceTransport }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
                 <option value="direct-http">Direct HTTP (public endpoint)</option>
+                <option value="streamable-http">Streamable HTTP (MCP session + SSE)</option>
                 <option value="device-tunnel">Device tunnel (private/local endpoint)</option>
+                <option value="stdio" disabled={!user?.isAdmin}>{ar ? "Stdio (عملية محلية، للمسؤول فقط)" : "Stdio (local process, Admin only)"}</option>
               </select>
             </label>
-            {draft.transport === "device-tunnel" && (
-              <label className="space-y-1.5 text-xs font-medium">
-                <span>{ar ? "الجهاز الذي يصل إلى الخادم" : "Reachable device"}</span>
-                <select required value={draft.deviceId} onChange={(e) => setDraft((p) => ({ ...p, deviceId: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
-                  <option value="">{ar ? "اختر جهازاً" : "Select a device"}</option>
-                  {devices.filter((device) => device.status === "online").map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
-                </select>
-              </label>
-            )}
-            <label className="space-y-1.5 text-xs font-medium">
-              <span>{ar ? "المصادقة" : "Authentication"}</span>
-              <select value={draft.authType} onChange={(e) => setDraft((p) => ({ ...p, authType: e.target.value as ServiceAuthType, authHeaderName: e.target.value === "api-key" ? "X-API-Key" : "Authorization" }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
-                <option value="none">None</option><option value="bearer">Bearer token</option><option value="api-key">API key</option><option value="basic">Basic (user:password)</option>
-              </select>
-            </label>
-            {draft.authType !== "none" && (
+            {draft.transport === "stdio" ? (
               <>
                 <label className="space-y-1.5 text-xs font-medium">
-                  <span>{ar ? "قيمة الاعتماد" : "Credential value"}</span>
-                  <input type="password" autoComplete="new-password" value={draft.token} onChange={(e) => setDraft((p) => ({ ...p, token: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm" placeholder={editingId ? (ar ? "اتركه فارغاً للإبقاء على القيمة الحالية" : "Leave blank to keep current credential") : "Token or username:password"} />
+                  <span>{ar ? "أمر التشغيل" : "Executable command"}</span>
+                  <input required value={draft.stdioCommand} onChange={(e) => setDraft((p) => ({ ...p, stdioCommand: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm font-mono" placeholder="npx" dir="ltr" />
                 </label>
-                {draft.authType === "api-key" && (
+                <label className="space-y-1.5 text-xs font-medium">
+                  <span>{ar ? "مجلد العمل (اختياري)" : "Working directory (optional)"}</span>
+                  <input value={draft.stdioCwd} onChange={(e) => setDraft((p) => ({ ...p, stdioCwd: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm font-mono" placeholder="/app/workspace" dir="ltr" />
+                </label>
+                <label className="space-y-1.5 text-xs font-medium md:col-span-2">
+                  <span>{ar ? "وسائط الأمر (وسيط واحد في كل سطر)" : "Command arguments (one per line)"}</span>
+                  <textarea rows={3} value={draft.stdioArgs} onChange={(e) => setDraft((p) => ({ ...p, stdioArgs: e.target.value }))} className="w-full rounded-md border bg-background px-3 py-2 text-sm font-mono" placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/path"} dir="ltr" />
+                  <span className="font-normal text-muted-foreground">{ar ? "يعمل بدون غلاف الأوامر مع بيئة معقّمة وقائمة أوامر مسموحة للمسؤولين فقط." : "Runs without a shell using a sanitized environment and allowlisted commands (admin only)."}</span>
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="space-y-1.5 text-xs font-medium">
+                  <span>{ar ? "عنوان MCP الكامل" : "Full MCP endpoint URL"}</span>
+                  <input required type="url" value={draft.endpointUrl} onChange={(e) => setDraft((p) => ({ ...p, endpointUrl: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm font-mono" placeholder="https://example.com/mcp" dir="ltr" />
+                </label>
+                {draft.transport === "device-tunnel" && (
                   <label className="space-y-1.5 text-xs font-medium">
-                    <span>{ar ? "اسم ترويسة المفتاح" : "API key header name"}</span>
-                    <input value={draft.authHeaderName} onChange={(e) => setDraft((p) => ({ ...p, authHeaderName: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+                    <span>{ar ? "الجهاز الذي يصل إلى الخادم" : "Reachable device"}</span>
+                    <select required value={draft.deviceId} onChange={(e) => setDraft((p) => ({ ...p, deviceId: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
+                      <option value="">{ar ? "اختر جهازاً" : "Select a device"}</option>
+                      {devices.filter((device) => device.status === "online").map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                    </select>
                   </label>
+                )}
+                <label className="space-y-1.5 text-xs font-medium">
+                  <span>{ar ? "المصادقة" : "Authentication"}</span>
+                  <select value={draft.authType} onChange={(e) => setDraft((p) => ({ ...p, authType: e.target.value as ServiceAuthType, authHeaderName: e.target.value === "api-key" ? "X-API-Key" : "Authorization" }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
+                    <option value="none">None</option><option value="bearer">Bearer token</option><option value="api-key">API key</option><option value="basic">Basic (user:password)</option>
+                  </select>
+                </label>
+                {draft.authType !== "none" && (
+                  <>
+                    <label className="space-y-1.5 text-xs font-medium">
+                      <span>{ar ? "قيمة الاعتماد" : "Credential value"}</span>
+                      <input type="password" autoComplete="new-password" value={draft.token} onChange={(e) => setDraft((p) => ({ ...p, token: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm" placeholder={editingId ? (ar ? "اتركه فارغاً للإبقاء على القيمة الحالية" : "Leave blank to keep current credential") : "Token or username:password"} />
+                    </label>
+                    {draft.authType === "api-key" && (
+                      <label className="space-y-1.5 text-xs font-medium">
+                        <span>{ar ? "اسم ترويسة المفتاح" : "API key header name"}</span>
+                        <input value={draft.authHeaderName} onChange={(e) => setDraft((p) => ({ ...p, authHeaderName: e.target.value }))} className="h-10 w-full rounded-md border bg-background px-3 text-sm" />
+                      </label>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -368,7 +522,7 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
         <div className="rounded-xl border border-dashed bg-card/60 p-10 text-center">
           <Search className="mx-auto size-7 text-muted-foreground" />
           <h3 className="mt-3 text-sm font-semibold">{ar ? "لا توجد اتصالات MCP" : "No MCP connections yet"}</h3>
-          <p className="mt-1 text-xs text-muted-foreground">{ar ? "أضف عنوان خادم MCP يدوياً للبدء باكتشاف الأدوات." : "Add an MCP endpoint manually to start discovering tools."}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{ar ? "أضف اتصال MCP عبر HTTP أو stdio للبدء باكتشاف الأدوات." : "Add an MCP connection over HTTP or stdio to start discovering tools."}</p>
           <Button type="button" className="mt-4" onClick={openCreate}><Plus className="size-4" />{ar ? "إضافة اتصال" : "Add connection"}</Button>
         </div>
       ) : (
@@ -376,13 +530,16 @@ export function ServiceConnectionsSection({ devices, onUpdated }: ServiceConnect
           {connections.map((connection) => {
             const tools = toolsByConnection[connection.id] ?? [];
             const busy = busyId === connection.id || autoRefreshing;
+            const displayTarget = connection.transport === "stdio" && connection.stdioCommand
+              ? `${connection.stdioCommand}${connection.stdioArgs?.length ? ` ${connection.stdioArgs.join(" ")}` : ""}`
+              : connection.endpointUrl;
             return (
               <article key={connection.id} className="min-w-0 space-y-3 rounded-xl border bg-card p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="truncate text-sm font-semibold">{connection.name}</h3>
-                    <p className="mt-1 break-all text-xs font-mono text-muted-foreground" dir="ltr">{connection.endpointUrl}</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">{connection.transport === "device-tunnel" ? (ar ? "نفق الجهاز" : "Device tunnel") : "Direct HTTP"}{connection.deviceId ? ` · ${devices.find((d) => d.id === connection.deviceId)?.name ?? connection.deviceId}` : ""}</p>
+                    <p className="mt-1 break-all text-xs font-mono text-muted-foreground" dir="ltr">{displayTarget}</p>
+                    <p className="mt-1 text-[11px] text-muted-foreground">{transportLabel(connection.transport)}{connection.deviceId ? ` · ${devices.find((d) => d.id === connection.deviceId)?.name ?? connection.deviceId}` : ""}</p>
                   </div>
                   <span className={`shrink-0 rounded-full border px-2 py-1 text-[11px] ${connection.status === "healthy" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : connection.status === "error" ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300" : "border-border bg-muted text-muted-foreground"}`}>{statusText(connection.status)}</span>
                 </div>

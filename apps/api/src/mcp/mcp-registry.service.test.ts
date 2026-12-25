@@ -84,9 +84,39 @@ describe("remote MCP discovery service", () => {
     expect(fetchDirectServiceMock).not.toHaveBeenCalled();
   });
 
-  it("fails closed for unsupported transport and credential references", async () => {
+  it("discovers tools from an SSE MCP server response", async () => {
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") {
+        return {
+          response: new Response(
+            `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } } })}\n\n`,
+            { status: 200, headers: { "content-type": "text/event-stream", "mcp-session-id": "sse-sess-1" } },
+          ),
+          truncated: false,
+        };
+      }
+      if (rpc.method === "notifications/initialized") {
+        return { response: new Response(null, { status: 202 }), truncated: false };
+      }
+      if (rpc.method === "tools/list") {
+        return {
+          response: new Response(
+            `data: ${JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "sse_lookup", description: "SSE lookup", inputSchema: { type: "object" } }] } })}\n\n`,
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+          truncated: false,
+        };
+      }
+      throw new Error("unexpected-method");
+    });
     const sse = registerMcpServer({ userUid: uid, name: "sse-test", transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
-    await expect(refreshRemoteMcpServer(uid, sse.id)).rejects.toThrow("mcp-transport-not-implemented");
+    const result = await refreshRemoteMcpServer(uid, sse.id);
+    expect(result.discoveredToolsCount).toBe(1);
+    expect(listDiscoveredMcpTools(uid, sse.id)[0]?.name).toBe("sse_lookup");
+  });
+
+  it("fails closed when a credential reference has no resolver", async () => {
     const auth = registerMcpServer({ userUid: uid, name: "auth-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp", credentialRef: "vault:/mcp/auth" })!;
     await expect(refreshRemoteMcpServer(uid, auth.id)).rejects.toThrow("mcp-credential-resolver-unavailable");
     expect(fetchDirectServiceMock).not.toHaveBeenCalled();

@@ -46,11 +46,15 @@ import {
   inferToolRisk,
   isApprovalGrantActive,
   MCP_SUITE_SCOPES,
+  MCP_SUPPORTED_PROTOCOL_VERSION_SET,
   normalizeVaultPath,
   parseSecretRef,
+  parseSseJsonRpcPayloads,
   redactSensitiveOutput,
   signApprovalToken,
+  validateAllowedRootsList,
   validateScheduleExpression,
+  validateStdioServerConfig,
   type PolicyDecision,
 } from "@myshell/security";
 import {
@@ -64,6 +68,7 @@ import {
   readResponseTextLimited,
 } from "../proxy-security.js";
 import { fetchDirectService } from "../proxy-transport.js";
+import { runStdioMcpSession } from "../mcp/mcp-stdio-client.js";
 
 function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
@@ -94,24 +99,14 @@ function isMcpServiceConnection(
 function parseMcpToolsListResponse(
   output: string,
 ): { ok: true; tools: DiscoveredMcpTool[] } | { ok: false; reason: string } {
-  const candidates = output
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trim())
-    .filter(Boolean)
-    .reverse();
-  candidates.push(output.trim());
-
-  let rpc: Record<string, unknown> | undefined;
-  for (const candidate of candidates) {
+  const ssePayloads = parseSseJsonRpcPayloads(output).reverse();
+  let rpc: Record<string, unknown> | undefined = ssePayloads[0];
+  if (!rpc) {
     try {
-      const parsed: unknown = JSON.parse(candidate);
-      if (isRecord(parsed)) {
-        rpc = parsed;
-        break;
-      }
+      const parsed: unknown = JSON.parse(output.trim());
+      if (isRecord(parsed)) rpc = parsed;
     } catch {
-      // Try the next SSE frame or the complete JSON response.
+      // Invalid JSON response handled below.
     }
   }
 
@@ -525,13 +520,13 @@ export class MyShellStore {
         : "pairing-code-already-used" };
     }
     const platform = input.platform ?? session.targetPlatform;
-    const cwd = process.cwd();
+    const workspaceAllowedRoots = await this.getWorkspaceAllowedRoots(userUid);
     const defaultPaths =
-      platform === "windows"
-        ? ["C:/Users/Public/myshell-ro", cwd, "C:/"]
-        : platform === "darwin"
-          ? ["/Users/shared/myshell-ro", cwd, "/"]
-          : ["/srv/myshell-ro", "/var/log", cwd, "/app/applet", "/"];
+      workspaceAllowedRoots.mode === "all"
+        ? ["/"]
+        : workspaceAllowedRoots.allowedRoots.length > 0
+          ? workspaceAllowedRoots.allowedRoots
+          : [process.cwd()];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
@@ -566,6 +561,75 @@ export class MyShellStore {
       decision: "permitted",
       reason: "enrolled-read-only-default",
       actor: "device-agent",
+      lifecycleState: "completed",
+    });
+    return { device: this.withLiveFlag(device), agentToken };
+  }
+
+  async enrollDeviceForWorkspace(
+    userUid: string,
+    input: {
+      name: string;
+      hostname: string;
+      platform: Platform;
+      agentVersion?: string;
+      publicKey?: string;
+      publicKeyFingerprint?: string;
+      verificationMethod: NonNullable<DeviceRecord["verificationMethod"]>;
+      actor?: string;
+    },
+  ): Promise<{ device: DeviceRecord; agentToken: string }> {
+    const now = new Date().toISOString();
+    const workspaceAllowedRoots = await this.getWorkspaceAllowedRoots(userUid);
+    const defaultPaths =
+      workspaceAllowedRoots.mode === "all"
+        ? ["/"]
+        : workspaceAllowedRoots.allowedRoots.length > 0
+          ? workspaceAllowedRoots.allowedRoots
+          : [process.cwd()];
+    const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
+
+    const device: DeviceRecord = {
+      id: `dev-${input.platform}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`,
+      name: input.name.trim().slice(0, 64) || input.hostname.trim().slice(0, 64) || "remote-device",
+      hostname: input.hostname.trim().slice(0, 128) || "remote.local",
+      platform: input.platform,
+      status: "online",
+      agentVersion: (input.agentVersion ?? "1.0.0-go").trim().slice(0, 32),
+      region: "me-central-1",
+      lastHeartbeatAt: now,
+      enrolledAt: now,
+      activeSessionsCount: 0,
+      trustLevel: workspaceTrustLevel,
+      publicKeyFingerprint: input.publicKeyFingerprint ?? null,
+      verificationMethod: input.verificationMethod,
+      policy: {
+        mode: "read-only",
+        shellEnabled: false,
+        allowedPaths: defaultPaths,
+        blockedCommands: ["rm", "shutdown", "reboot", "sudo", "format"],
+        requireApprovalFor: ["write", "destructive", "privileged"],
+      },
+    };
+    await this.repo.insertDevice(userUid, device);
+    const { updateDeviceVerificationMetadata } = await import("@myshell/database");
+    updateDeviceVerificationMetadata({
+      deviceId: device.id,
+      verificationMethod: input.verificationMethod,
+      ...(input.publicKey ? { publicKey: input.publicKey } : {}),
+      ...(input.publicKeyFingerprint ? { publicKeyFingerprint: input.publicKeyFingerprint } : {}),
+    });
+    const agentToken = `msh_dev_${crypto.randomBytes(24).toString("base64url")}`;
+    await this.repo.saveDeviceCredential(userUid, device.id, hashMcpToken(agentToken));
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "devices",
+      action: `agent.verify.${input.verificationMethod}`,
+      risk: "read",
+      decision: "permitted",
+      reason: `verified-via-${input.verificationMethod}`,
+      actor: input.actor ?? "device-agent",
       lifecycleState: "completed",
     });
     return { device: this.withLiveFlag(device), agentToken };
@@ -1926,14 +1990,30 @@ export class MyShellStore {
   async setWorkspaceAllowedRoots(
     userUid: string,
     input: { allowedRoots?: string[]; mode?: "all" | "paths" },
-  ): Promise<{ allowedRoots: string[]; mode: "all" | "paths" }> {
-    const res = await this.repo.setWorkspaceAllowedRoots(userUid, input);
+  ): Promise<{
+    allowedRoots: string[];
+    mode: "all" | "paths";
+    appliedPaths: string[];
+    updatedDevicesCount: number;
+  }> {
+    const mode: "all" | "paths" = input.mode === "all" ? "all" : "paths";
+    const validation = validateAllowedRootsList(input.allowedRoots ?? [], {
+      requireNonEmpty: mode === "paths",
+      allowWildcard: mode === "all",
+    });
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    const res = await this.repo.setWorkspaceAllowedRoots(userUid, {
+      mode,
+      allowedRoots: mode === "all" && validation.roots.length === 0 ? ["/"] : validation.roots,
+    });
     const devices = await this.repo.listDevices(userUid);
-    const rootsToApply = res.mode === "all" ? ["/"] : res.allowedRoots;
+    const appliedPaths = res.mode === "all" ? ["/"] : res.allowedRoots;
     for (const d of devices) {
       await this.repo.updateDevicePolicy(userUid, d.id, {
         ...d.policy,
-        allowedPaths: rootsToApply,
+        allowedPaths: appliedPaths,
       });
     }
     await this.appendAudit(userUid, {
@@ -1943,11 +2023,15 @@ export class MyShellStore {
       action: "policy.allowed_roots_update",
       risk: "privileged",
       decision: "permitted",
-      reason: `mode=${res.mode}, roots=${res.allowedRoots.join(",")}`,
+      reason: `mode=${res.mode}, roots=${res.allowedRoots.join(",")}, updatedDevices=${devices.length}`,
       actor: "workspace-owner",
       lifecycleState: "completed",
     });
-    return res;
+    return {
+      ...res,
+      appliedPaths,
+      updatedDevicesCount: devices.length,
+    };
   }
 
   async updateDeviceTrustLevel(
@@ -2435,6 +2519,9 @@ export class MyShellStore {
       deviceId?: string;
       transport: ServiceTransport;
       endpointUrl: string;
+      stdioCommand?: string;
+      stdioArgs?: string[];
+      stdioCwd?: string;
       host?: string;
       port?: number;
       authType: ServiceAuthType;
@@ -2446,9 +2533,25 @@ export class MyShellStore {
       description?: string;
     },
   ): Promise<{ connection?: ServiceConnectionRecord; error?: string }> {
-    const urlCheck = validateServiceEndpointUrl(input.endpointUrl, input.transport);
-    if (!urlCheck.ok) {
-      return { error: urlCheck.error };
+    if (input.transport === "stdio") {
+      const checked = validateStdioServerConfig({
+        command: input.stdioCommand,
+        args: input.stdioArgs,
+        cwd: input.stdioCwd,
+      });
+      if (!checked.ok) return { error: checked.error };
+      input = {
+        ...input,
+        endpointUrl: `stdio://${checked.config.command}`,
+        stdioCommand: checked.config.command,
+        stdioArgs: checked.config.args,
+        ...(checked.config.cwd ? { stdioCwd: checked.config.cwd } : {}),
+      };
+    } else {
+      const urlCheck = validateServiceEndpointUrl(input.endpointUrl, input.transport);
+      if (!urlCheck.ok) {
+        return { error: urlCheck.error };
+      }
     }
     if (input.deviceId) {
       const dev = await this.repo.getDevice(userUid, input.deviceId);
@@ -2478,6 +2581,9 @@ export class MyShellStore {
       deviceId?: string | null;
       transport?: ServiceTransport;
       endpointUrl?: string;
+      stdioCommand?: string | null;
+      stdioArgs?: string[] | null;
+      stdioCwd?: string | null;
       host?: string | null;
       port?: number | null;
       authType?: ServiceAuthType;
@@ -2492,9 +2598,25 @@ export class MyShellStore {
     const existing = await this.repo.getServiceConnection(userUid, id);
     if (!existing) return { error: "service-not-found" };
     const nextTransport = patch.transport ?? existing.transport;
-    const nextUrl = patch.endpointUrl ?? existing.endpointUrl;
-    const urlCheck = validateServiceEndpointUrl(nextUrl, nextTransport);
-    if (!urlCheck.ok) return { error: urlCheck.error };
+    if (nextTransport === "stdio") {
+      const checked = validateStdioServerConfig({
+        command: patch.stdioCommand ?? existing.stdioCommand,
+        args: patch.stdioArgs ?? existing.stdioArgs ?? [],
+        cwd: patch.stdioCwd !== undefined ? patch.stdioCwd : existing.stdioCwd,
+      });
+      if (!checked.ok) return { error: checked.error };
+      patch = {
+        ...patch,
+        endpointUrl: `stdio://${checked.config.command}`,
+        stdioCommand: checked.config.command,
+        stdioArgs: checked.config.args,
+        stdioCwd: checked.config.cwd ?? null,
+      };
+    } else {
+      const nextUrl = patch.endpointUrl ?? existing.endpointUrl;
+      const urlCheck = validateServiceEndpointUrl(nextUrl, nextTransport);
+      if (!urlCheck.ok) return { error: urlCheck.error };
+    }
 
     const updated = await this.repo.updateServiceConnection(userUid, id, patch);
     return updated ? { connection: updated } : { error: "service-not-found" };
@@ -2649,7 +2771,7 @@ export class MyShellStore {
   ): Promise<{
     allowed: boolean;
     reason: string;
-    executionMode?: "device-tunnel" | "direct-http";
+    executionMode?: "device-tunnel" | "direct-http" | "streamable-http" | "stdio";
     httpStatus?: number;
     output?: string;
     redactedCount: number;
@@ -2660,6 +2782,70 @@ export class MyShellStore {
     }
     if (!conn.aiEnabled && input.actor !== "connection-probe" && input.actor !== "workspace-owner") {
       return { allowed: false, reason: "ai-access-disabled-for-service", redactedCount: 0 };
+    }
+
+    if (conn.transport === "stdio") {
+      let rpcMethod = "tools/list";
+      let rpcParams: Record<string, unknown> = {};
+      if (input.mcpToolName) {
+        if (!conn.allowedTools.includes(input.mcpToolName)) {
+          return { allowed: false, reason: "mcp-tool-not-allowed", executionMode: "stdio", redactedCount: 0 };
+        }
+        rpcMethod = "tools/call";
+        rpcParams = { name: input.mcpToolName, arguments: input.mcpArguments ?? {} };
+      } else if (input.body !== undefined) {
+        const parsed = typeof input.body === "string"
+          ? (() => { try { return JSON.parse(input.body) as unknown; } catch { return null; } })()
+          : input.body;
+        if (isRecord(parsed) && typeof parsed.method === "string") {
+          rpcMethod = parsed.method;
+          rpcParams = isRecord(parsed.params) ? parsed.params : {};
+          if (rpcMethod === "tools/call") {
+            const name = rpcParams["name"];
+            if (typeof name !== "string" || !conn.allowedTools.includes(name)) {
+              return { allowed: false, reason: "mcp-tool-not-allowed", executionMode: "stdio", redactedCount: 0 };
+            }
+          }
+        }
+      }
+      try {
+        const stdioRes = await runStdioMcpSession(
+          {
+            command: conn.stdioCommand,
+            args: conn.stdioArgs ?? [],
+            cwd: conn.stdioCwd,
+          },
+          [{ method: rpcMethod, params: rpcParams }],
+        );
+        const first = stdioRes.responses[0];
+        const envelope = first?.error
+          ? { jsonrpc: "2.0", id: "stdio", error: first.error }
+          : { jsonrpc: "2.0", id: "stdio", result: first?.result ?? {} };
+        const redacted = redactSensitiveOutput(JSON.stringify(envelope).slice(0, 16_000));
+        await this.repo.updateServiceConnectionStatus(userUid, conn.id, "healthy", `Stdio MCP ${stdioRes.protocolVersion}`);
+        await this.appendAudit(userUid, {
+          deviceId: conn.deviceId ?? "stdio-host",
+          deviceName: conn.name,
+          toolGroup: "proxy",
+          action: `service.invoke.stdio`,
+          risk: rpcMethod === "tools/call" ? "write" : "read",
+          decision: "permitted",
+          reason: `method=${rpcMethod}`,
+          actor: input.actor,
+          lifecycleState: "completed",
+        });
+        return {
+          allowed: true,
+          reason: "permitted",
+          executionMode: "stdio",
+          output: redacted.text,
+          redactedCount: redacted.redactedCount,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "mcp-stdio-failed";
+        await this.repo.updateServiceConnectionStatus(userUid, conn.id, "error", msg);
+        return { allowed: false, reason: msg, executionMode: "stdio", redactedCount: 0 };
+      }
     }
 
     const urlCheck = validateServiceEndpointUrl(conn.endpointUrl, conn.transport);
@@ -2691,7 +2877,9 @@ export class MyShellStore {
     const headers: Record<string, string> = {
       ...safeExtraHeaders,
       ...buildAuthHeadersForService(conn.authType, token, conn.authHeaderName),
-      ...(conn.kind === "mcp" ? { Accept: "application/json, text/event-stream" } : {}),
+      ...(conn.kind === "mcp" || conn.transport === "streamable-http"
+        ? { Accept: "application/json, text/event-stream" }
+        : {}),
     };
 
     let method = (input.method ?? "GET").toUpperCase();
@@ -2725,6 +2913,95 @@ export class MyShellStore {
         if (typeof toolName !== "string" || !conn.allowedTools.includes(toolName)) {
           return { allowed: false, reason: "mcp-tool-not-allowed", redactedCount: 0 };
         }
+      }
+    }
+
+    if (conn.transport === "streamable-http") {
+      try {
+        const initRes = await fetchDirectService(targetUrl, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "MyShell", version: "0.2.0" },
+            },
+          }),
+          signal: AbortSignal.timeout(10_000),
+          maxResponseBytes: 64 * 1024,
+        });
+        if (!initRes.response.ok) {
+          const msg = `mcp-http-${initRes.response.status}`;
+          await this.repo.updateServiceConnectionStatus(userUid, conn.id, "error", msg);
+          return {
+            allowed: false,
+            reason: msg,
+            executionMode: "streamable-http",
+            httpStatus: initRes.response.status,
+            redactedCount: 0,
+          };
+        }
+        const initBody = (await readResponseTextLimited(initRes.response, 64 * 1024)).text;
+        const initContentType = (initRes.response.headers.get("content-type") ?? "").toLowerCase();
+        const initPayload = initContentType.includes("text/event-stream")
+          ? parseSseJsonRpcPayloads(initBody).at(-1)
+          : (() => { try { return JSON.parse(initBody) as Record<string, unknown>; } catch { return undefined; } })();
+        const negotiated = isRecord(initPayload?.result) ? initPayload.result["protocolVersion"] : undefined;
+        const protocolVersion =
+          typeof negotiated === "string" && MCP_SUPPORTED_PROTOCOL_VERSION_SET.has(negotiated)
+            ? negotiated
+            : "2025-11-25";
+        const sessionId = initRes.response.headers.get("mcp-session-id") ?? undefined;
+        const sessionHeaders: Record<string, string> = {
+          ...headers,
+          "Content-Type": "application/json",
+          "MCP-Protocol-Version": protocolVersion,
+          ...(sessionId ? { "MCP-Session-Id": sessionId } : {}),
+        };
+        await fetchDirectService(targetUrl, {
+          method: "POST",
+          headers: sessionHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+          signal: AbortSignal.timeout(5_000),
+          maxResponseBytes: 16 * 1024,
+        }).catch(() => undefined);
+
+        const directResult = await fetchDirectService(targetUrl, {
+          method: "POST",
+          headers: sessionHeaders,
+          ...(bodyString ? { body: bodyString } : { body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) }),
+          signal: AbortSignal.timeout(10_000),
+          maxResponseBytes: 64 * 1024,
+        });
+        const limitedBody = await readResponseTextLimited(directResult.response, 64 * 1024);
+        const contentType = (directResult.response.headers.get("content-type") ?? "").toLowerCase();
+        const normalizedText = contentType.includes("text/event-stream")
+          ? JSON.stringify(parseSseJsonRpcPayloads(limitedBody.text).at(-1) ?? {})
+          : limitedBody.text;
+        const redacted = redactSensitiveOutput(normalizedText.slice(0, 16_000));
+        const status = directResult.response.status < 500 ? "healthy" : "error";
+        await this.repo.updateServiceConnectionStatus(
+          userUid,
+          conn.id,
+          status,
+          `Streamable HTTP ${directResult.response.status}`,
+        );
+        return {
+          allowed: true,
+          reason: "permitted",
+          executionMode: "streamable-http",
+          httpStatus: directResult.response.status,
+          output: redacted.text,
+          redactedCount: redacted.redactedCount,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "streamable-http-failed";
+        await this.repo.updateServiceConnectionStatus(userUid, conn.id, "unreachable", msg);
+        return { allowed: false, reason: msg, executionMode: "streamable-http", redactedCount: 0 };
       }
     }
 

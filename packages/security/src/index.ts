@@ -4,3 +4,4 @@ export * from "./approval-token.js";
 export * from "./gateway-controls.js";
 export * from "./mcp-suite.js";
 export * from "./atomic-directory.js";
+export * from "./mcp-transport.js";

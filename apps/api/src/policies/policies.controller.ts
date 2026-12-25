@@ -11,7 +11,11 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import type { DevicePolicyConfig, OperationRisk, TrustLevel } from "@myshell/contracts";
-import { isValidTrustLevel, TRUST_LEVEL_PRESETS } from "@myshell/security";
+import {
+  isValidTrustLevel,
+  TRUST_LEVEL_PRESETS,
+  validateAllowedRootsList,
+} from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 
@@ -40,15 +44,51 @@ export class PoliciesController {
 
   @Get("allowed-roots")
   async getAllowedRoots(@CurrentUid() uid: string) {
-    return await this.store.getWorkspaceAllowedRoots(uid);
+    const [settings, devices] = await Promise.all([
+      this.store.getWorkspaceAllowedRoots(uid),
+      this.store.listDevices(uid),
+    ]);
+    const appliedPaths = settings.mode === "all" ? ["/"] : settings.allowedRoots;
+    return {
+      ...settings,
+      appliedPaths,
+      devicesCount: devices.length,
+    };
   }
 
   @Patch("allowed-roots")
   async updateAllowedRoots(
     @CurrentUid() uid: string,
-    @Body() body: { allowedRoots?: string[]; mode?: "all" | "paths" },
+    @Body() body: { allowedRoots?: unknown; mode?: unknown },
   ) {
-    return await this.store.setWorkspaceAllowedRoots(uid, body ?? {});
+    const mode = body?.mode;
+    if (mode !== "all" && mode !== "paths") {
+      throw new BadRequestException({ error: "invalid-allowed-roots-mode" });
+    }
+    let validatedRoots: string[] = [];
+    if (mode === "paths") {
+      const check = validateAllowedRootsList(body?.allowedRoots, {
+        requireNonEmpty: true,
+        allowWildcard: false,
+      });
+      if (!check.ok) {
+        throw new BadRequestException({ error: check.error });
+      }
+      validatedRoots = check.roots;
+    } else if (body?.allowedRoots !== undefined) {
+      const check = validateAllowedRootsList(body.allowedRoots, {
+        requireNonEmpty: false,
+        allowWildcard: true,
+      });
+      if (!check.ok) {
+        throw new BadRequestException({ error: check.error });
+      }
+      validatedRoots = check.roots;
+    }
+    return await this.store.setWorkspaceAllowedRoots(uid, {
+      mode,
+      allowedRoots: validatedRoots,
+    });
   }
 
   @Patch(":deviceId/trust")
@@ -83,7 +123,18 @@ export class PoliciesController {
     @Param("deviceId") deviceId: string,
     @Body() body: Partial<DevicePolicyConfig>,
   ) {
-    const device = await this.store.updatePolicy(uid, deviceId, body ?? {});
+    let nextBody: Partial<DevicePolicyConfig> = body ?? {};
+    if (body && body.allowedPaths !== undefined) {
+      const check = validateAllowedRootsList(body.allowedPaths, {
+        requireNonEmpty: false,
+        allowWildcard: true,
+      });
+      if (!check.ok) {
+        throw new BadRequestException({ error: check.error });
+      }
+      nextBody = { ...body, allowedPaths: check.roots };
+    }
+    const device = await this.store.updatePolicy(uid, deviceId, nextBody);
     if (!device) throw new NotFoundException({ error: "device-not-found", deviceId });
     return { device };
   }

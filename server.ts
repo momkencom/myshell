@@ -11,6 +11,7 @@ import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/i
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
+import { mountAgentInstallerRoutes } from "./apps/api/src/devices/agent-installer.js";
 import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload, TunnelStreamFrame } from "./packages/relay/src/index.js";
 import { processDueBackupJobs } from "./apps/api/src/mcp/backup-runner.js";
@@ -205,6 +206,9 @@ async function bootstrap() {
 
   // Authenticated, tenant-scoped MCP Streamable HTTP endpoint (stateless POST).
   rootApp.use("/mcp", createMcpHttpHandler(store));
+
+  // Hosted Go Connector Agent installer & verified release artifacts.
+  mountAgentInstallerRoutes(rootApp);
 
   // Dynamic 3P OAuth 2.0 popup callback handler (both with and without trailing slash)
   rootApp.get([OAUTH_CALLBACK_PATH, `${OAUTH_CALLBACK_PATH}/`], async (req, res) => {

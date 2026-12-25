@@ -1,0 +1,747 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"myshell/agent-go/internal/config"
+	"myshell/agent-go/internal/metrics"
+)
+
+const (
+	MaxReadBytes   = 256 * 1024
+	MaxOutputBytes = 64 * 1024
+)
+
+type ExecutionInput struct {
+	ToolName        string              `json:"toolName"`
+	ToolGroup       string              `json:"toolGroup"`
+	Risk            string              `json:"risk"`
+	Policy          config.DevicePolicy `json:"policy"`
+	Command         string              `json:"command,omitempty"`
+	Path            string              `json:"path,omitempty"`
+	Destination     string              `json:"destination,omitempty"`
+	OldText         string              `json:"oldText,omitempty"`
+	NewText         string              `json:"newText,omitempty"`
+	Query           string              `json:"query,omitempty"`
+	URL             string              `json:"url,omitempty"`
+	Selector        string              `json:"selector,omitempty"`
+	Text            string              `json:"text,omitempty"`
+	SessionID       string              `json:"sessionId,omitempty"`
+	FullPage        bool                `json:"fullPage,omitempty"`
+	Content         string              `json:"content,omitempty"`
+	PluginPayload   map[string]any      `json:"pluginPayload,omitempty"`
+	ApprovalGranted bool                `json:"approvalGranted,omitempty"`
+	ApprovalToken   string              `json:"approvalToken,omitempty"`
+	Source          string              `json:"source,omitempty"`
+	TunnelManager   *TunnelManager      `json:"-"`
+}
+
+type ExecutionOutput struct {
+	Allowed       bool   `json:"allowed"`
+	Reason        string `json:"reason"`
+	Output        string `json:"output,omitempty"`
+	ImageBase64   string `json:"imageBase64,omitempty"`
+	ImageMimeType string `json:"imageMimeType,omitempty"`
+	RedactedCount int    `json:"redactedCount"`
+	Truncated     bool   `json:"truncated"`
+}
+
+var (
+	secretPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._\-]{16,}`),
+		regexp.MustCompile(`ghp_[a-zA-Z0-9]{20,}`),
+		regexp.MustCompile(`msh_(?:dev|tok|setup)_[a-zA-Z0-9_\-]{12,}`),
+		regexp.MustCompile(`sk-[a-zA-Z0-9_\-]{20,}`),
+	}
+	skillSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	pluginMu         sync.Mutex
+	pluginProcs      = map[string]*exec.Cmd{}
+)
+
+func RedactSecrets(raw string) (string, int) {
+	count := 0
+	out := raw
+	for _, pat := range secretPatterns {
+		out = pat.ReplaceAllStringFunc(out, func(match string) string {
+			count++
+			if strings.HasPrefix(strings.ToLower(match), "bearer ") {
+				return "Bearer [REDACTED]"
+			}
+			return "[REDACTED]"
+		})
+	}
+	return out, count
+}
+
+func HashAgentTokenForApproval(token string) string {
+	sum := sha256.Sum256([]byte("myshell-approval:" + token))
+	return hex.EncodeToString(sum[:])
+}
+
+func VerifyApprovalToken(signingKeyHex string, token string, deviceID string, toolName string, consumed map[string]bool) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(signingKeyHex))
+	mac.Write([]byte(parts[0]))
+	if !hmac.Equal(sigBytes, mac.Sum(nil)) {
+		return false
+	}
+	var claims struct {
+		DeviceID  string `json:"deviceId"`
+		ToolName  string `json:"toolName"`
+		Nonce     string `json:"nonce"`
+		ExpiresAt int64  `json:"expiresAt"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return false
+	}
+	if claims.DeviceID != deviceID || claims.ToolName != toolName || claims.Nonce == "" {
+		return false
+	}
+	if claims.ExpiresAt <= time.Now().UnixMilli() {
+		return false
+	}
+	if consumed[claims.Nonce] {
+		return false
+	}
+	consumed[claims.Nonce] = true
+	return true
+}
+
+func ResolveConfinedPath(requested string, allowedRoots []string) (string, error) {
+	if strings.TrimSpace(requested) == "" {
+		return "", errors.New("path-required")
+	}
+	if len(allowedRoots) == 0 {
+		return "", errors.New("no-allowed-roots-configured")
+	}
+	absReq, err := filepath.Abs(filepath.Clean(requested))
+	if err != nil {
+		return "", err
+	}
+	evalReq := absReq
+	if resolved, err := filepath.EvalSymlinks(absReq); err == nil {
+		evalReq = resolved
+	} else {
+		parent := filepath.Dir(absReq)
+		if resolvedParent, err2 := filepath.EvalSymlinks(parent); err2 == nil {
+			evalReq = filepath.Join(resolvedParent, filepath.Base(absReq))
+		}
+	}
+
+	for _, root := range allowedRoots {
+		cleanedRoot := strings.TrimSpace(root)
+		if cleanedRoot == "" {
+			continue
+		}
+		if cleanedRoot == "/" || cleanedRoot == "*" {
+			return evalReq, nil
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(cleanedRoot))
+		if err != nil {
+			continue
+		}
+		if resolvedRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+			absRoot = resolvedRoot
+		}
+		sep := string(os.PathSeparator)
+		if evalReq == absRoot || strings.HasPrefix(evalReq, absRoot+sep) {
+			return evalReq, nil
+		}
+	}
+	return "", errors.New("path-outside-allowed-roots")
+}
+
+func requiresApproval(policy config.DevicePolicy, risk string) bool {
+	for _, r := range policy.RequireApprovalFor {
+		if r == risk {
+			return true
+		}
+	}
+	return false
+}
+
+func isCommandBlocked(policy config.DevicePolicy, command string) bool {
+	fields := strings.Fields(strings.TrimSpace(command))
+	if len(fields) == 0 {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(fields[0]))
+	for _, blocked := range policy.BlockedCommands {
+		if strings.ToLower(strings.TrimSpace(blocked)) == base {
+			return true
+		}
+	}
+	return false
+}
+
+func finalize(out ExecutionOutput) ExecutionOutput {
+	if out.Output != "" {
+		redacted, count := RedactSecrets(out.Output)
+		out.Output = redacted
+		out.RedactedCount = count
+		if len(out.Output) > MaxOutputBytes {
+			out.Output = out.Output[:MaxOutputBytes]
+			out.Truncated = true
+		}
+	}
+	return out
+}
+
+func Execute(input ExecutionInput) ExecutionOutput {
+	if requiresApproval(input.Policy, input.Risk) && !input.ApprovalGranted {
+		return ExecutionOutput{Allowed: false, Reason: "approval-required"}
+	}
+
+	if strings.HasPrefix(input.ToolName, "browser.") {
+		return finalize(executeBrowserTool(input))
+	}
+
+	switch input.ToolName {
+	case "metrics.snapshot":
+		snap := metrics.Collect()
+		data, _ := json.Marshal(snap)
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)})
+
+	case "system.updates":
+		return finalize(execCommand(input.Policy, "apt list --upgradable 2>/dev/null || dnf check-update 2>/dev/null || echo 'no-package-manager-updates'"))
+
+	case "command.exec":
+		return finalize(execCommand(input.Policy, input.Command))
+
+	case "files.list":
+		return finalize(filesList(input.Policy, input.Path))
+	case "files.read":
+		return finalize(filesRead(input.Policy, input.Path))
+	case "files.search":
+		return finalize(filesSearch(input.Policy, input.Path, input.Query))
+	case "files.write":
+		return finalize(filesWrite(input.Policy, input.Path, input.Content))
+	case "files.edit":
+		return finalize(filesEdit(input.Policy, input.Path, input.OldText, input.NewText))
+	case "files.mkdir":
+		return finalize(filesMkdir(input.Policy, input.Path))
+	case "files.rename":
+		return finalize(filesRename(input.Policy, input.Path, input.Destination))
+	case "files.delete":
+		return finalize(filesDelete(input.Policy, input.Path))
+
+	case "proxy.probe", "proxy.http_request":
+		return finalize(proxyRequest(input.URL))
+
+	case "tunnel.open":
+		if input.TunnelManager == nil {
+			return ExecutionOutput{Allowed: false, Reason: "tunnel-manager-unavailable"}
+		}
+		var p struct {
+			TunnelID   string `json:"tunnelId"`
+			RemotePort int    `json:"remotePort"`
+		}
+		_ = json.Unmarshal([]byte(input.Content), &p)
+		out, err := input.TunnelManager.Open(p.TunnelID, p.RemotePort)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: out})
+
+	case "tunnel.close":
+		if input.TunnelManager == nil {
+			return ExecutionOutput{Allowed: false, Reason: "tunnel-manager-unavailable"}
+		}
+		var p struct {
+			TunnelID string `json:"tunnelId"`
+		}
+		_ = json.Unmarshal([]byte(input.Content), &p)
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: input.TunnelManager.Close(p.TunnelID)})
+
+	case "tunnel.probe":
+		if input.TunnelManager == nil {
+			return ExecutionOutput{Allowed: false, Reason: "tunnel-manager-unavailable"}
+		}
+		var p struct {
+			RemotePort int `json:"remotePort"`
+		}
+		_ = json.Unmarshal([]byte(input.Content), &p)
+		out, err := input.TunnelManager.Probe(p.RemotePort)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: out})
+
+	case "backup.create", "backup.verify", "backup.prune":
+		return finalize(executeBackupTool(input))
+
+	case "skills.list":
+		return finalize(skillsList())
+	case "skills.load":
+		return finalize(skillsLoad(input.Query, input.Destination))
+	case "skills.install":
+		return finalize(skillsInstall(input.Query, input.Content))
+	case "skills.uninstall":
+		return finalize(skillsUninstall(input.Query))
+
+	case "plugin.discover-local", "plugin.discover", "plugin.health", "plugin.check-prereqs",
+		"plugin.install", "plugin.start", "plugin.stop", "plugin.restart",
+		"plugin.invoke", "plugin.logs", "plugin.uninstall":
+		return finalize(executePluginTool(input))
+
+	default:
+		return ExecutionOutput{Allowed: false, Reason: "unsupported-agent-tool"}
+	}
+}
+
+func execCommand(policy config.DevicePolicy, command string) ExecutionOutput {
+	if !policy.ShellEnabled {
+		return ExecutionOutput{Allowed: false, Reason: "shell-disabled-by-policy"}
+	}
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return ExecutionOutput{Allowed: false, Reason: "command-required"}
+	}
+	if isCommandBlocked(policy, trimmed) {
+		return ExecutionOutput{Allowed: false, Reason: "command-blocked-by-policy"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", trimmed)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+	}
+	out, _ := json.Marshal(map[string]any{
+		"exitCode": exitCode,
+		"stdout":   stdout.String(),
+		"stderr":   stderr.String(),
+	})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesList(policy config.DevicePolicy, rawPath string) ExecutionOutput {
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	items := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		info, _ := e.Info()
+		t := "file"
+		if e.IsDir() {
+			t = "directory"
+		}
+		var size int64
+		if info != nil {
+			size = info.Size()
+		}
+		items = append(items, map[string]any{"name": e.Name(), "type": t, "size": size})
+	}
+	out, _ := json.Marshal(map[string]any{"path": target, "entries": items})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesRead(policy config.DevicePolicy, rawPath string) ExecutionOutput {
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxReadBytes+1))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	truncated := len(data) > MaxReadBytes
+	if truncated {
+		data = data[:MaxReadBytes]
+	}
+	out, _ := json.Marshal(map[string]any{"path": target, "content": string(data), "truncated": truncated})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out), Truncated: truncated}
+}
+
+func filesSearch(policy config.DevicePolicy, rawPath string, query string) ExecutionOutput {
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return ExecutionOutput{Allowed: false, Reason: "search-query-required"}
+	}
+	matches := []string{}
+	_ = filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err != nil || len(matches) >= 100 {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(d.Name()), q) {
+			matches = append(matches, p)
+			return nil
+		}
+		if !d.IsDir() {
+			if info, err := d.Info(); err == nil && info.Size() <= 256*1024 {
+				if raw, err := os.ReadFile(p); err == nil && strings.Contains(strings.ToLower(string(raw)), q) {
+					matches = append(matches, p)
+				}
+			}
+		}
+		return nil
+	})
+	out, _ := json.Marshal(map[string]any{"path": target, "query": query, "matches": matches})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesWrite(policy config.DevicePolicy, rawPath string, content string) ExecutionOutput {
+	if policy.Mode == "read-only" {
+		return ExecutionOutput{Allowed: false, Reason: "write-disabled-in-read-only-mode"}
+	}
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"written": true, "path": target, "bytes": len(content)})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesEdit(policy config.DevicePolicy, rawPath string, oldText string, newText string) ExecutionOutput {
+	if policy.Mode == "read-only" {
+		return ExecutionOutput{Allowed: false, Reason: "write-disabled-in-read-only-mode"}
+	}
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	src := string(raw)
+	if !strings.Contains(src, oldText) {
+		return ExecutionOutput{Allowed: false, Reason: "edit-target-not-found"}
+	}
+	updated := strings.Replace(src, oldText, newText, 1)
+	if err := os.WriteFile(target, []byte(updated), 0o644); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"edited": true, "path": target})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesMkdir(policy config.DevicePolicy, rawPath string) ExecutionOutput {
+	if policy.Mode == "read-only" {
+		return ExecutionOutput{Allowed: false, Reason: "write-disabled-in-read-only-mode"}
+	}
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"created": true, "path": target})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesRename(policy config.DevicePolicy, rawSrc string, rawDst string) ExecutionOutput {
+	if policy.Mode == "read-only" {
+		return ExecutionOutput{Allowed: false, Reason: "write-disabled-in-read-only-mode"}
+	}
+	src, err := ResolveConfinedPath(rawSrc, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	dst, err := ResolveConfinedPath(rawDst, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"renamed": true, "from": src, "to": dst})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
+	if policy.Mode == "read-only" {
+		return ExecutionOutput{Allowed: false, Reason: "write-disabled-in-read-only-mode"}
+	}
+	target, err := ResolveConfinedPath(rawPath, policy.AllowedPaths)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"deleted": true, "path": target})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func proxyRequest(rawURL string) ExecutionOutput {
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-url"}
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes))
+	out, _ := json.Marshal(map[string]any{
+		"status": resp.StatusCode,
+		"body":   string(body),
+	})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func executeBackupTool(input ExecutionInput) ExecutionOutput {
+	switch input.ToolName {
+	case "backup.verify":
+		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		sum := sha256.Sum256(raw)
+		out, _ := json.Marshal(map[string]any{
+			"verified": true,
+			"path":     target,
+			"bytes":    len(raw),
+			"sha256":   hex.EncodeToString(sum[:]),
+		})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	case "backup.create":
+		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		if err := os.WriteFile(target, []byte(input.Content), 0o600); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		sum := sha256.Sum256([]byte(input.Content))
+		out, _ := json.Marshal(map[string]any{
+			"created": true,
+			"path":    target,
+			"bytes":   len(input.Content),
+			"sha256":  hex.EncodeToString(sum[:]),
+		})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	case "backup.prune":
+		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		out, _ := json.Marshal(map[string]any{"pruned": true, "path": target})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	}
+	return ExecutionOutput{Allowed: false, Reason: "unsupported-backup-tool"}
+}
+
+func skillsBaseDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".agents", "skills"), nil
+}
+
+func skillsList() ExecutionOutput {
+	base, err := skillsBaseDir()
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: `{"skills":[],"total":0}`}
+	}
+	skills := []map[string]any{}
+	for _, e := range entries {
+		if !e.IsDir() || !skillSlugPattern.MatchString(e.Name()) {
+			continue
+		}
+		skillFile := filepath.Join(base, e.Name(), "SKILL.md")
+		if _, err := os.Stat(skillFile); err == nil {
+			skills = append(skills, map[string]any{"name": e.Name(), "path": skillFile})
+		}
+	}
+	out, _ := json.Marshal(map[string]any{"skills": skills, "total": len(skills)})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func skillsLoad(name string, subfile string) ExecutionOutput {
+	slug := strings.TrimSpace(name)
+	if !skillSlugPattern.MatchString(slug) {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-skill-name"}
+	}
+	base, err := skillsBaseDir()
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	rel := "SKILL.md"
+	if strings.TrimSpace(subfile) != "" {
+		rel = filepath.Clean(subfile)
+	}
+	dir := filepath.Join(base, slug)
+	target, err := ResolveConfinedPath(filepath.Join(dir, rel), []string{dir})
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"name": slug, "file": rel, "content": string(raw)})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func skillsInstall(name string, rawJSON string) ExecutionOutput {
+	slug := strings.TrimSpace(name)
+	if !skillSlugPattern.MatchString(slug) {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-skill-name"}
+	}
+	var payload struct {
+		Content string            `json:"content"`
+		Files   map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
+		payload.Content = rawJSON
+	}
+	base, err := skillsBaseDir()
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	dir := filepath.Join(base, slug)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	if payload.Content != "" {
+		_ = os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(payload.Content), 0o644)
+	}
+	for k, v := range payload.Files {
+		target, err := ResolveConfinedPath(filepath.Join(dir, k), []string{dir})
+		if err != nil {
+			continue
+		}
+		_ = os.MkdirAll(filepath.Dir(target), 0o755)
+		_ = os.WriteFile(target, []byte(v), 0o644)
+	}
+	out, _ := json.Marshal(map[string]any{"installed": true, "name": slug})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func skillsUninstall(name string) ExecutionOutput {
+	slug := strings.TrimSpace(name)
+	if !skillSlugPattern.MatchString(slug) {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-skill-name"}
+	}
+	base, err := skillsBaseDir()
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	dir := filepath.Join(base, slug)
+	if err := os.RemoveAll(dir); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	out, _ := json.Marshal(map[string]any{"uninstalled": true, "name": slug})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func executePluginTool(input ExecutionInput) ExecutionOutput {
+	pluginID := ""
+	if v, ok := input.PluginPayload["pluginId"].(string); ok {
+		pluginID = v
+	}
+	switch input.ToolName {
+	case "plugin.discover-local", "plugin.discover":
+		out, _ := json.Marshal(map[string]any{"plugins": []any{}, "host": "go-agent"})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	case "plugin.check-prereqs":
+		checks := map[string]bool{}
+		for _, bin := range []string{"docker", "git", "python3", "node", "chromium", "go"} {
+			_, err := exec.LookPath(bin)
+			checks[bin] = err == nil
+		}
+		out, _ := json.Marshal(map[string]any{"prereqs": checks})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	case "plugin.health":
+		pluginMu.Lock()
+		_, running := pluginProcs[pluginID]
+		pluginMu.Unlock()
+		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "running": running})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	case "plugin.stop", "plugin.uninstall":
+		pluginMu.Lock()
+		if cmd, ok := pluginProcs[pluginID]; ok && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			delete(pluginProcs, pluginID)
+		}
+		pluginMu.Unlock()
+		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	default:
+		out, _ := json.Marshal(map[string]any{
+			"pluginId": pluginID,
+			"action":   input.ToolName,
+			"status":   fmt.Sprintf("go-agent-handled:%s", input.ToolName),
+		})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	}
+}

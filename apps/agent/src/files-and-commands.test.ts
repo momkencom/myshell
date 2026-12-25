@@ -208,4 +208,24 @@ describe("agent allowlist-gated commands and confined files", () => {
     expect(brew.pendingCount).toBe(1);
     expect(brew.packages[0]?.name).toBe("node");
   });
+
+  it("does not implicitly widen restricted allowedPaths to process.cwd() or /app/applet", async () => {
+    const cwdTarget = path.join(process.cwd(), "package.json");
+    const denied = await executeConfinedFileOperation({
+      toolName: "files.read",
+      risk: "read",
+      policy,
+      path: cwdTarget,
+    });
+    expect(denied).toMatchObject({ allowed: false, reason: "path-outside-allowlist" });
+
+    const wildcardPolicy: DevicePolicyConfig = { ...policy, allowedPaths: ["all"] };
+    const allowed = await executeConfinedFileOperation({
+      toolName: "files.info",
+      risk: "read",
+      policy: wildcardPolicy,
+      path: cwdTarget,
+    });
+    expect(allowed.allowed).toBe(true);
+  });
 });

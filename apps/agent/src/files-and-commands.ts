@@ -6,7 +6,12 @@ import net from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { DevicePolicyConfig, DeviceUpdatePackage, OperationRisk } from "@myshell/contracts";
-import { evaluateDevicePolicy, redactSensitiveOutput } from "@myshell/security";
+import {
+  evaluateDevicePolicy,
+  hasWildcardAllowedRoot,
+  isAllowedRootsWildcard,
+  redactSensitiveOutput,
+} from "@myshell/security";
 
 const execFileAsync = promisify(execFile);
 
@@ -116,20 +121,25 @@ export function isWithinRealRoot(target: string, root: string): boolean {
 }
 
 function resolveAllowedRoots(policy: DevicePolicyConfig): string[] {
-  if (
-    policy.allowedPaths.some(
-      (p) =>
-        p.trim() === "/" ||
-        p.trim() === "*" ||
-        p.trim().toLowerCase() === "all" ||
-        p.trim().toLowerCase() === "root",
-    )
-  ) {
-    return [path.resolve("/")];
+  if (hasWildcardAllowedRoot(policy.allowedPaths)) {
+    const wildcardRoots = new Set<string>();
+    for (const entry of policy.allowedPaths) {
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (lower === "/" || lower === "*" || lower === "all" || lower === "root") {
+        wildcardRoots.add(path.parse(process.cwd()).root);
+      } else if (isAllowedRootsWildcard(trimmed)) {
+        wildcardRoots.add(path.resolve(trimmed));
+      }
+    }
+    if (wildcardRoots.size > 0) return [...wildcardRoots];
   }
-  const roots: string[] = [process.cwd(), "/app/applet"];
+  const roots: string[] = [];
   for (const entry of policy.allowedPaths) {
-    const resolved = path.resolve(entry);
+    const trimmed = entry.trim();
+    if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) continue;
+    const resolved = path.resolve(trimmed);
     try {
       roots.push(fs.realpathSync(resolved));
     } catch {
@@ -164,7 +174,9 @@ export function resolveConfinedPath(
   if (roots.length === 0) return { ok: false, reason: "path-outside-allowlist" };
 
   const candidate = rawPath?.trim() ? rawPath.trim() : roots[0]!;
-  if (candidate.includes("\0")) return { ok: false, reason: "path-outside-allowlist" };
+  if (candidate.length > 512 || /[\x00-\x1f\x7f]/.test(candidate)) {
+    return { ok: false, reason: "path-outside-allowlist" };
+  }
   const resolved = path.resolve(candidate);
   const realCandidate = resolveNearestExistingRealPath(resolved);
 

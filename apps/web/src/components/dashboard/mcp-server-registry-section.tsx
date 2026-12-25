@@ -12,6 +12,9 @@ type McpServer = {
   name: string;
   transport: string;
   endpoint: string;
+  stdioCommand?: string | null;
+  stdioArgs?: string[];
+  stdioCwd?: string | null;
   status: string;
   enabled: boolean;
   protocolVersion?: string | null;
@@ -59,6 +62,9 @@ export function McpServerRegistrySection() {
   const [name, setName] = React.useState("");
   const [endpoint, setEndpoint] = React.useState("");
   const [transport, setTransport] = React.useState("streamable-http");
+  const [stdioCommand, setStdioCommand] = React.useState("");
+  const [stdioArgs, setStdioArgs] = React.useState("");
+  const [stdioCwd, setStdioCwd] = React.useState("");
 
   const loadServers = React.useCallback(async () => {
     try {
@@ -92,12 +98,23 @@ export function McpServerRegistrySection() {
     event.preventDefault();
     setBusy("register");
     try {
+      const payload = transport === "stdio"
+        ? {
+            name: name.trim(),
+            transport,
+            stdioCommand: stdioCommand.trim(),
+            stdioArgs: stdioArgs.split("\n").map((item) => item.trim()).filter(Boolean),
+            ...(stdioCwd.trim() ? { stdioCwd: stdioCwd.trim() } : {}),
+          }
+        : { name: name.trim(), endpoint: endpoint.trim(), transport };
       const response = await authFetch("/v1/mcp/servers", {
-        method: "POST", body: JSON.stringify({ name: name.trim(), endpoint: endpoint.trim(), transport }),
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
       });
       const data = await response.json() as { error?: string };
       if (!response.ok) throw new Error(errorMessage(data, "mcp-server-registration-failed"));
-      setName(""); setEndpoint("");
+      setName(""); setEndpoint(""); setStdioCommand(""); setStdioArgs(""); setStdioCwd("");
       toast.success(ar ? "تم تسجيل خادم MCP" : "MCP server registered");
       await loadServers();
     } catch (error) {
@@ -151,13 +168,33 @@ export function McpServerRegistrySection() {
       <Card>
         <CardHeader><CardTitle className="flex items-center gap-2"><Plug className="size-4" />{ar ? "تسجيل خادم MCP خارجي" : "Register external MCP server"}</CardTitle></CardHeader>
         <CardContent>
-          <form onSubmit={(event) => void register(event)} className="grid gap-3 md:grid-cols-[1fr_2fr_180px_auto]">
-            <input required value={name} onChange={(event) => setName(event.target.value)} placeholder={ar ? "اسم الخادم" : "Server name"} className="h-10 rounded-md border bg-background px-3 text-sm" />
-            <input required type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://mcp.example.com/mcp" className="h-10 rounded-md border bg-background px-3 text-sm" dir="ltr" />
-            <select value={transport} onChange={(event) => setTransport(event.target.value)} className="h-10 rounded-md border bg-background px-3 text-sm">
-              <option value="streamable-http">Streamable HTTP</option><option value="sse">SSE (refresh unavailable)</option>
-            </select>
-            <Button type="submit" disabled={busy === "register" || !name.trim() || !endpoint.trim()}>{ar ? "تسجيل" : "Register"}</Button>
+          <form onSubmit={(event) => void register(event)} className="space-y-3">
+            <div className="grid gap-3 md:grid-cols-[1fr_2fr_190px_auto]">
+              <input required value={name} onChange={(event) => setName(event.target.value)} placeholder={ar ? "اسم الخادم" : "Server name"} className="h-10 rounded-md border bg-background px-3 text-sm" />
+              {transport === "stdio" ? (
+                <input required value={stdioCommand} onChange={(event) => setStdioCommand(event.target.value)} placeholder="npx" className="h-10 rounded-md border bg-background px-3 text-sm font-mono" dir="ltr" />
+              ) : (
+                <input required type="url" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://mcp.example.com/mcp" className="h-10 rounded-md border bg-background px-3 text-sm" dir="ltr" />
+              )}
+              <select value={transport} onChange={(event) => setTransport(event.target.value)} className="h-10 rounded-md border bg-background px-3 text-sm">
+                <option value="streamable-http">Streamable HTTP</option>
+                <option value="sse">SSE</option>
+                <option value="stdio" disabled={!user?.isAdmin}>{ar ? "Stdio (للمسؤول فقط)" : "Stdio (Admin only)"}</option>
+              </select>
+              <Button type="submit" disabled={busy === "register" || !name.trim() || (transport === "stdio" ? !stdioCommand.trim() : !endpoint.trim())}>{ar ? "تسجيل" : "Register"}</Button>
+            </div>
+            {transport === "stdio" && (
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="space-y-1 text-xs font-medium">
+                  <span>{ar ? "وسائط الأمر (وسيط واحد في كل سطر)" : "Command arguments (one per line)"}</span>
+                  <textarea rows={2} value={stdioArgs} onChange={(event) => setStdioArgs(event.target.value)} placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/path"} className="w-full rounded-md border bg-background px-3 py-2 text-xs font-mono" dir="ltr" />
+                </label>
+                <label className="space-y-1 text-xs font-medium">
+                  <span>{ar ? "مجلد العمل (اختياري)" : "Working directory (optional)"}</span>
+                  <input value={stdioCwd} onChange={(event) => setStdioCwd(event.target.value)} placeholder="/app/workspace" className="h-10 w-full rounded-md border bg-background px-3 text-sm font-mono" dir="ltr" />
+                </label>
+              </div>
+            )}
           </form>
           <p className="mt-2 text-xs text-muted-foreground">{ar ? "يتم اكتشاف الأدوات الحقيقية من الخادم. يبدأ كل وصول للأدوات معطلاً حتى يراجعه مسؤول." : "Tools are discovered from the real provider. Every discovered tool starts disabled until an administrator reviews it."}</p>
         </CardContent>
@@ -169,8 +206,16 @@ export function McpServerRegistrySection() {
           <Card key={server.id}>
             <CardContent className="space-y-3 p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0"><div className="flex items-center gap-2 font-medium"><span>{server.name}</span><span className="rounded-full border px-2 py-0.5 text-[11px]">{server.status}</span><span className="text-xs text-muted-foreground">{server.transport}</span></div><p className="mt-1 break-all text-xs text-muted-foreground" dir="ltr">{server.endpoint}</p><p className="mt-1 text-xs text-muted-foreground">{server.protocolVersion ? `MCP ${server.protocolVersion}` : (ar ? "لم يتم التهيئة" : "Not initialized")} · {server.lastDiscoveredAt ? new Date(server.lastDiscoveredAt).toLocaleString() : (ar ? "لم يُكتشف بعد" : "Never discovered")}</p></div>
-                <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy === server.id || !server.enabled || server.transport !== "streamable-http"} onClick={() => void refresh(server)}><RefreshCw className="mr-1 size-3.5" />{ar ? "اكتشاف" : "Discover"}</Button><Button size="sm" variant="ghost" disabled={busy === server.id || !server.enabled} onClick={() => void disable(server)}><Trash2 className="mr-1 size-3.5" />{ar ? "تعطيل" : "Disable"}</Button><Button size="sm" variant="secondary" onClick={async () => { const next = expanded === server.id ? null : server.id; setExpanded(next); if (next) { try { await loadDetails(server.id); } catch (error) { toast.error(error instanceof Error ? error.message : "mcp-details-failed"); } } }}>{expanded === server.id ? (ar ? "إخفاء التفاصيل" : "Hide details") : (ar ? "الأدوات والسجل" : "Tools & history")}</Button></div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-medium"><span>{server.name}</span><span className="rounded-full border px-2 py-0.5 text-[11px]">{server.status}</span><span className="text-xs text-muted-foreground">{server.transport}</span></div>
+                  <p className="mt-1 break-all text-xs font-mono text-muted-foreground" dir="ltr">
+                    {server.transport === "stdio" && server.stdioCommand
+                      ? `${server.stdioCommand}${server.stdioArgs?.length ? ` ${server.stdioArgs.join(" ")}` : ""}`
+                      : server.endpoint}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">{server.protocolVersion ? `MCP ${server.protocolVersion}` : (ar ? "لم يتم التهيئة" : "Not initialized")} · {server.lastDiscoveredAt ? new Date(server.lastDiscoveredAt).toLocaleString() : (ar ? "لم يُكتشف بعد" : "Never discovered")}</p>
+                </div>
+                <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy === server.id || !server.enabled || !["streamable-http", "sse", "stdio"].includes(server.transport)} onClick={() => void refresh(server)}><RefreshCw className="mr-1 size-3.5" />{ar ? "اكتشاف" : "Discover"}</Button><Button size="sm" variant="ghost" disabled={busy === server.id || !server.enabled} onClick={() => void disable(server)}><Trash2 className="mr-1 size-3.5" />{ar ? "تعطيل" : "Disable"}</Button><Button size="sm" variant="secondary" onClick={async () => { const next = expanded === server.id ? null : server.id; setExpanded(next); if (next) { try { await loadDetails(server.id); } catch (error) { toast.error(error instanceof Error ? error.message : "mcp-details-failed"); } } }}>{expanded === server.id ? (ar ? "إخفاء التفاصيل" : "Hide details") : (ar ? "الأدوات والسجل" : "Tools & history")}</Button></div>
               </div>
               {expanded === server.id && (
                 <div className="space-y-3 border-t pt-3">

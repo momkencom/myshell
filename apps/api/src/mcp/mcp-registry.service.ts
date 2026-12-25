@@ -9,7 +9,8 @@ import {
   type DiscoveredMcpTool,
 } from "@myshell/database";
 import { fetchDirectService } from "../proxy-transport.js";
-import { redactSensitiveOutput } from "@myshell/security";
+import { parseSseJsonRpcPayloads, redactSensitiveOutput } from "@myshell/security";
+import { runStdioMcpSession } from "./mcp-stdio-client.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_TOOLS = 1000;
@@ -42,7 +43,7 @@ async function requestMcp(
       ...(params ? { params } : {}),
     });
     const headers: Record<string, string> = {
-      accept: "application/json",
+      accept: "application/json, text/event-stream",
       "content-type": "application/json",
     };
     if (protocolVersion) headers["MCP-Protocol-Version"] = protocolVersion;
@@ -61,11 +62,21 @@ async function requestMcp(
       return nextSessionId ? { sessionId: nextSessionId } : {};
     }
     if (!response.ok) throw new Error("mcp-http-" + response.status);
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!contentType.includes("application/json")) throw new Error("mcp-json-response-required");
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
     const raw = await response.text();
     let envelope: JsonRpcEnvelope;
-    try { envelope = JSON.parse(raw) as JsonRpcEnvelope; } catch { throw new Error("mcp-invalid-json-response"); }
+    if (contentType.includes("text/event-stream")) {
+      const payloads = parseSseJsonRpcPayloads(raw) as JsonRpcEnvelope[];
+      const matched =
+        (id !== null ? payloads.find((item) => item.id === id) : undefined) ??
+        payloads.at(-1);
+      if (!matched) throw new Error("mcp-invalid-sse-response");
+      envelope = matched;
+    } else if (contentType.includes("application/json")) {
+      try { envelope = JSON.parse(raw) as JsonRpcEnvelope; } catch { throw new Error("mcp-invalid-json-response"); }
+    } else {
+      throw new Error("mcp-json-response-required");
+    }
     if (envelope.jsonrpc !== "2.0") throw new Error("mcp-invalid-jsonrpc-envelope");
     if (envelope.error) throw new Error("mcp-provider-error-" + String(envelope.error.code ?? "unknown") + ":" + String(envelope.error.message ?? "unknown"));
     if (id !== null && (!envelope.result || typeof envelope.result !== "object")) throw new Error("mcp-missing-result");
@@ -95,7 +106,57 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string, 
     .where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();
   if (!server) throw new Error("mcp-server-not-found");
   if (!server.enabled || server.status === "disabled") throw new Error("mcp-server-disabled");
-  if (server.transport !== "streamable-http") throw new Error("mcp-transport-not-implemented");
+  if (server.transport !== "streamable-http" && server.transport !== "sse" && server.transport !== "stdio") {
+    throw new Error("mcp-transport-not-implemented");
+  }
+
+  if (server.transport === "stdio") {
+    setMcpServerStatus(userUid, serverId, "connecting");
+    try {
+      const stdioRes = await runStdioMcpSession(
+        {
+          command: server.stdioCommand,
+          args: server.stdioArgs ?? [],
+          cwd: server.stdioCwd ?? undefined,
+        },
+        [{ method: "tools/list", params: {} }],
+      );
+      const listRes = stdioRes.responses[0];
+      if (listRes?.error) {
+        throw new Error(`mcp-provider-error-${String(listRes.error.code ?? "unknown")}:${String(listRes.error.message ?? "unknown")}`);
+      }
+      const toolsRaw = listRes?.result?.tools;
+      if (!Array.isArray(toolsRaw)) throw new Error("mcp-tools-list-invalid");
+      const discovered: DiscoveredMcpTool[] = [];
+      for (const raw of toolsRaw) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("mcp-tool-definition-invalid");
+        const tool = raw as Record<string, unknown>;
+        if (typeof tool.name !== "string" || !tool.inputSchema || typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema)) {
+          throw new Error("mcp-tool-definition-invalid");
+        }
+        discovered.push({
+          name: tool.name,
+          description: typeof tool.description === "string" ? tool.description : "",
+          inputSchema: tool.inputSchema as Record<string, unknown>,
+          ...(tool.outputSchema && typeof tool.outputSchema === "object" && !Array.isArray(tool.outputSchema)
+            ? { outputSchema: tool.outputSchema as Record<string, unknown> }
+            : {}),
+        });
+        if (discovered.length > MAX_TOOLS) throw new Error("mcp-tool-count-limit-exceeded");
+      }
+      const tools = refreshDiscoveredMcpTools(userUid, serverId, discovered);
+      setMcpServerStatus(userUid, serverId, "ready", stdioRes.protocolVersion);
+      return {
+        serverId,
+        protocolVersion: stdioRes.protocolVersion,
+        discoveredToolsCount: tools.filter((tool) => tool.status === "available").length,
+      };
+    } catch (error) {
+      setMcpServerStatus(userUid, serverId, "degraded");
+      throw error;
+    }
+  }
+
   const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
 
   setMcpServerStatus(userUid, serverId, "connecting");
@@ -245,14 +306,32 @@ export async function executeRemoteReadOnlyMcpTool(
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
   try {
-    const init = await requestMcp(server.endpoint, 1, "initialize", {
-      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
-    }, undefined, undefined, bearerToken);
-    const protocolVersion = String(init.result?.protocolVersion ?? "");
-    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
-    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
-    const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken);
-    const result = response.result ?? {};
+    let result: Record<string, unknown>;
+    if (server.transport === "stdio") {
+      const stdioRes = await runStdioMcpSession(
+        {
+          command: server.stdioCommand,
+          args: server.stdioArgs ?? [],
+          cwd: server.stdioCwd ?? undefined,
+        },
+        [{ method: "tools/call", params: { name: tool.name, arguments: args } }],
+        { timeoutMs: tool.executionTimeoutMs },
+      );
+      const callRes = stdioRes.responses[0];
+      if (callRes?.error) {
+        throw new Error(`mcp-provider-error-${String(callRes.error.code ?? "unknown")}:${String(callRes.error.message ?? "unknown")}`);
+      }
+      result = callRes?.result ?? {};
+    } else {
+      const init = await requestMcp(server.endpoint, 1, "initialize", {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+      }, undefined, undefined, bearerToken);
+      const protocolVersion = String(init.result?.protocolVersion ?? "");
+      if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+      await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
+      const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken);
+      result = response.result ?? {};
+    }
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;
     recordMcpToolExecution({

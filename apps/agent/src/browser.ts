@@ -182,12 +182,18 @@ function resolveOptionalSavePath(
   allowedRoots: string[],
 ): { ok: true; resolved: string } | { ok: false; reason: string } {
   const trimmed = candidate.trim();
-  if (!trimmed || trimmed.includes("\0")) {
+  if (!trimmed || trimmed.length > 512 || /[\x00-\x1f\x7f]/.test(trimmed)) {
     return { ok: false, reason: "invalid-path" };
   }
   const resolvedCandidate = path.resolve(trimmed);
   for (const rawRoot of allowedRoots) {
-    const resolvedRoot = path.resolve(rawRoot);
+    const cleanedRoot = rawRoot.trim();
+    if (!cleanedRoot || /[\x00-\x1f\x7f]/.test(cleanedRoot)) continue;
+    const lower = cleanedRoot.toLowerCase();
+    const resolvedRoot =
+      lower === "/" || lower === "*" || lower === "all" || lower === "root"
+        ? path.parse(process.cwd()).root
+        : path.resolve(cleanedRoot);
     const rootWithSep = resolvedRoot.endsWith(path.sep)
       ? resolvedRoot
       : `${resolvedRoot}${path.sep}`;

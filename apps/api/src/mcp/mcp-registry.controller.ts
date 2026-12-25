@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -18,7 +19,8 @@ import {
   setDiscoveredMcpToolPolicy,
   listMcpToolExecutions,
 } from "@myshell/database";
-import { AdminSessionGuard, CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
+import { validateStdioServerConfig } from "@myshell/security";
+import { AdminSessionGuard, CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
 import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
@@ -40,12 +42,51 @@ export class McpRegistryController {
   @Post()
   register(
     @CurrentUid() uid: string,
-    @Body() body: { name?: string; transport?: string; endpoint?: string; connectorId?: string; deviceId?: string; credentialRef?: string },
+    @CurrentUser() user: { uid: string; isAdmin?: boolean },
+    @Body()
+    body: {
+      name?: string;
+      transport?: string;
+      endpoint?: string;
+      stdioCommand?: string;
+      stdioArgs?: string[];
+      stdioCwd?: string;
+      connectorId?: string;
+      deviceId?: string;
+      credentialRef?: string;
+    },
   ) {
     const name = body?.name?.trim();
     if (!name) throw new BadRequestException({ error: "mcp-server-name-required" });
-    if (body.transport !== "streamable-http" && body.transport !== "sse") {
+    if (body.transport !== "streamable-http" && body.transport !== "sse" && body.transport !== "stdio") {
       throw new BadRequestException({ error: "unsupported-mcp-transport" });
+    }
+    if (body.transport === "stdio") {
+      if (!user?.isAdmin) {
+        throw new ForbiddenException({ error: "admin-required-for-stdio-mcp" });
+      }
+      const checked = validateStdioServerConfig({
+        command: body.stdioCommand,
+        args: body.stdioArgs,
+        cwd: body.stdioCwd,
+      });
+      if (!checked.ok) throw new BadRequestException({ error: checked.error });
+      try {
+        const server = registerMcpServer({
+          userUid: uid,
+          name,
+          transport: "stdio",
+          endpoint: `stdio://${checked.config.command}`,
+          stdioCommand: checked.config.command,
+          stdioArgs: checked.config.args,
+          ...(checked.config.cwd ? { stdioCwd: checked.config.cwd } : {}),
+          ...(body.connectorId ? { connectorId: body.connectorId } : {}),
+          ...(body.deviceId ? { deviceId: body.deviceId } : {}),
+        });
+        return { server };
+      } catch (error) {
+        throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-server-registration-failed" });
+      }
     }
     const validated = validateServiceEndpointUrl(body.endpoint ?? "", "direct-http");
     if (!validated.ok) throw new BadRequestException({ error: validated.error });

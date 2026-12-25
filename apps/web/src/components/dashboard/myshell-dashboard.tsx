@@ -675,6 +675,7 @@ export function MyShellDashboard() {
         { id: "vault", label: t.nav.vault, icon: Lock },
         { id: "schedules", label: locale === "ar" ? "الجداول" : "Schedules", icon: CalendarClock },
         { id: "env", label: t.nav.env, icon: SlidersHorizontal },
+        { id: "allowedRoots", label: locale === "ar" ? "النطاقات المسموحة" : "Allowed Roots", icon: FolderGit2 },
         { id: "audit", label: t.nav.audit, icon: FileCheck2 },
       ],
     },
@@ -1723,6 +1724,9 @@ export function MyShellDashboard() {
                 )}
                 {activeTab === "env" && (
                   <EnvSection devices={overview.devices} onUpdated={fetchOverview} />
+                )}
+                {activeTab === "allowedRoots" && (
+                  <AllowedRootsSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "audit" && (
                   <React.Suspense fallback={null}>

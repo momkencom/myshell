@@ -3,7 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "./connection.js";
 import { mcpDiscoveredTools, mcpServers, mcpToolExecutions, mcpToolVersions } from "./schema.js";
 
-export type McpTransport = "streamable-http" | "sse";
+export type McpTransport = "streamable-http" | "sse" | "stdio";
 export type McpServerStatus = "registered" | "connecting" | "ready" | "degraded" | "disconnected" | "disabled";
 
 export interface RegisterMcpServerInput {
@@ -11,6 +11,9 @@ export interface RegisterMcpServerInput {
   name: string;
   transport: McpTransport;
   endpoint: string;
+  stdioCommand?: string;
+  stdioArgs?: string[];
+  stdioCwd?: string;
   connectorId?: string;
   deviceId?: string;
   credentialRef?: string;
@@ -52,8 +55,19 @@ function normalizeSchema(schema: Record<string, unknown>, label: string): string
 export function registerMcpServer(input: RegisterMcpServerInput) {
   const userUid = requiredText(input.userUid, "workspace", 128);
   const name = requiredText(input.name, "mcp-server-name", 120);
-  const endpoint = validateEndpoint(input.endpoint);
-  if (!["streamable-http", "sse"].includes(input.transport)) throw new Error("unsupported-mcp-transport");
+  if (!["streamable-http", "sse", "stdio"].includes(input.transport)) throw new Error("unsupported-mcp-transport");
+  let endpoint: string;
+  let stdioCommand: string | null = null;
+  let stdioArgs: string[] | null = null;
+  let stdioCwd: string | null = null;
+  if (input.transport === "stdio") {
+    stdioCommand = requiredText(input.stdioCommand ?? "", "stdio-command", 256);
+    stdioArgs = Array.isArray(input.stdioArgs) ? input.stdioArgs : [];
+    stdioCwd = input.stdioCwd?.trim() || null;
+    endpoint = input.endpoint?.trim() || `stdio://${stdioCommand}`;
+  } else {
+    endpoint = validateEndpoint(input.endpoint);
+  }
   const now = new Date().toISOString();
   const record = {
     id: randomUUID(),
@@ -61,6 +75,9 @@ export function registerMcpServer(input: RegisterMcpServerInput) {
     name,
     transport: input.transport,
     endpoint,
+    stdioCommand,
+    stdioArgs,
+    stdioCwd,
     connectorId: input.connectorId?.trim() || null,
     deviceId: input.deviceId?.trim() || null,
     credentialRef: input.credentialRef?.trim() || null,
@@ -76,6 +93,9 @@ export function registerMcpServer(input: RegisterMcpServerInput) {
     name: mcpServers.name,
     transport: mcpServers.transport,
     endpoint: mcpServers.endpoint,
+    stdioCommand: mcpServers.stdioCommand,
+    stdioArgs: mcpServers.stdioArgs,
+    stdioCwd: mcpServers.stdioCwd,
     connectorId: mcpServers.connectorId,
     deviceId: mcpServers.deviceId,
     status: mcpServers.status,
@@ -91,6 +111,9 @@ export function listMcpServers(userUid: string) {
     name: mcpServers.name,
     transport: mcpServers.transport,
     endpoint: mcpServers.endpoint,
+    stdioCommand: mcpServers.stdioCommand,
+    stdioArgs: mcpServers.stdioArgs,
+    stdioCwd: mcpServers.stdioCwd,
     connectorId: mcpServers.connectorId,
     deviceId: mcpServers.deviceId,
     protocolVersion: mcpServers.protocolVersion,

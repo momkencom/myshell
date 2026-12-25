@@ -1,7 +1,12 @@
 import type { DevicePolicyConfig, OperationRisk, Platform } from "@myshell/contracts";
 import path from "node:path";
 import { resolveBoundedPath } from "@myshell/platform-adapters";
-import { evaluateDevicePolicy, redactSensitiveOutput, type PolicyDecision } from "@myshell/security";
+import {
+  evaluateDevicePolicy,
+  hasWildcardAllowedRoot,
+  redactSensitiveOutput,
+  type PolicyDecision,
+} from "@myshell/security";
 
 export const SUPPORTED_PLATFORMS = ["linux", "windows", "darwin"] as const;
 export const DEFAULT_DEVICE_MODE = "read-only" as const;
@@ -52,10 +57,9 @@ export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutio
   }
 
   if (req.path !== undefined) {
-    const allowedRoots =
-      req.source === "mcp"
-        ? [path.parse(path.resolve(req.path)).root]
-        : req.policy.allowedPaths;
+    const allowedRoots = hasWildcardAllowedRoot(req.policy.allowedPaths)
+      ? [path.parse(path.resolve(req.path)).root]
+      : req.policy.allowedPaths;
     const pathCheck = resolveBoundedPath(req.path, allowedRoots);
     if (!pathCheck.ok) {
       return {

@@ -15,3 +15,4 @@ export {
   type VaultKeySource,
 } from "./vault-crypto.js";
 export * from "./mcp-registry.js";
+export * from "./device-verification.js";
