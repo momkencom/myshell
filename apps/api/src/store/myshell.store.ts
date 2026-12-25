@@ -525,13 +525,12 @@ export class MyShellStore {
         : "pairing-code-already-used" };
     }
     const platform = input.platform ?? session.targetPlatform;
-    const cwd = process.cwd();
     const defaultPaths =
       platform === "windows"
-        ? ["C:/Users/Public/myshell-ro", cwd, "C:/"]
+        ? ["C:/Users/Public/myshell-ro"]
         : platform === "darwin"
-          ? ["/Users/shared/myshell-ro", cwd, "/"]
-          : ["/srv/myshell-ro", "/var/log", cwd, "/app/applet", "/"];
+          ? ["/Users/shared/myshell-ro"]
+          : ["/srv/myshell-ro", "/var/log"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {

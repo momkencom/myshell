@@ -9,6 +9,7 @@ import {
   parseAptListOutput,
   parseBrewOutdatedOutput,
   parseDnfCheckOutput,
+  resolveConfinedPath,
 } from "./files-and-commands.js";
 
 describe("agent allowlist-gated commands and confined files", () => {
@@ -32,6 +33,17 @@ describe("agent allowlist-gated commands and confined files", () => {
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it("does not implicitly allow the process working directory or applet root", () => {
+    const emptyPolicy = { ...policy, allowedPaths: [] };
+    expect(resolveConfinedPath(emptyPolicy, process.cwd())).toMatchObject({ ok: false, reason: "path-outside-allowlist" });
+    expect(resolveConfinedPath(emptyPolicy, "/app/applet")).toMatchObject({ ok: false, reason: "path-outside-allowlist" });
+  });
+
+  it("allows filesystem-wide access only when an explicit root alias is configured", () => {
+    const explicitRootPolicy = { ...policy, allowedPaths: ["root"] };
+    expect(resolveConfinedPath(explicitRootPolicy, "/etc/passwd")).toMatchObject({ ok: true });
   });
 
   it("executes allowlisted commands with execFile and no shell interpolation", async () => {

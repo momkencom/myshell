@@ -12,6 +12,14 @@ describe("evaluateDevicePolicy", () => {
     const cloud = { ...base, allowedPaths: ["/var/log/app", "/srv/work"] };
     expect(mergeDevicePolicies(local, cloud).allowedPaths).toEqual(["/var/log/app", "/srv/work/private"]);
   });
+  it("intersects explicit Allow All aliases with the other policy's scoped paths", () => {
+    const unrestricted = { ...base, allowedPaths: ["root"] };
+    const scoped = { ...base, allowedPaths: ["/srv/work/private"] };
+    expect(mergeDevicePolicies(unrestricted, scoped).allowedPaths).toEqual(["/srv/work/private"]);
+    expect(mergeDevicePolicies(scoped, unrestricted).allowedPaths).toEqual(["/srv/work/private"]);
+    expect(mergeDevicePolicies(unrestricted, { ...base, allowedPaths: ["*"] }).allowedPaths).toEqual(["*"]);
+  });
+
   it("denies all paths when the allowlists do not overlap", () => {
     const local = { ...base, allowedPaths: ["/var/log"] };
     const cloud = { ...base, allowedPaths: ["/srv/work"] };
@@ -30,6 +38,13 @@ describe("evaluateDevicePolicy", () => {
   it("denies blocked commands", () => expect(evaluateDevicePolicy({ ...base, mode: "full", shellEnabled: true }, { risk: "destructive", command: "rm -rf /", approvalGranted: true })).toEqual({ allowed: false, reason: "blocked-command" }));
   it("enforces path boundaries", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work-evil/file" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
   it("allows descendants of the filesystem root when root is explicitly allowlisted", () => expect(evaluateDevicePolicy({ ...base, allowedPaths: ["/"], mode: "full" }, { risk: "read", path: "/var/log/syslog" })).toEqual({ allowed: true, reason: "permitted" }));
+  it("supports explicit Allow All aliases without granting them by default", () => {
+    for (const rootAlias of ["/", "*", "all", "root"]) {
+      expect(evaluateDevicePolicy({ ...base, allowedPaths: [rootAlias] }, { risk: "read", path: "/etc/passwd" })).toEqual({ allowed: true, reason: "permitted" });
+    }
+    expect(evaluateDevicePolicy({ ...base, allowedPaths: [] }, { risk: "read", path: "/etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" });
+  });
+
   it("rejects traversal outside an allowlisted directory", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work/../etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
   it("requires approval for sensitive actions", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "write", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "approval-required" }));
   it("permits approved scoped writes", () => expect(evaluateDevicePolicy({ ...base, mode: "restricted" }, { risk: "write", path: "/srv/work/a.txt", approvalGranted: true })).toEqual({ allowed: true, reason: "permitted" }));

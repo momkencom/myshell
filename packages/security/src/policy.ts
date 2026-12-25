@@ -54,7 +54,13 @@ function normalizePolicyPath(value: string): string {
   return normalized || (slashed.startsWith("/") ? "/" : ".");
 }
 
+function isUniversalAllowedPath(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === "/" || normalized === "*" || normalized === "all" || normalized === "root";
+}
+
 function pathContains(parent: string, child: string): boolean {
+  if (isUniversalAllowedPath(parent)) return true;
   const p = normalizePolicyPath(parent);
   const c = normalizePolicyPath(child);
   if (p === "/") return c.startsWith("/");
@@ -121,8 +127,7 @@ export function mergeDevicePolicies(local: DevicePolicy, cloud: DevicePolicy): D
   };
 }
 function isWithinAllowedPath(candidate: string, allowed: string): boolean {
-  const trimmed = allowed.trim().toLowerCase();
-  if (trimmed === "/" || trimmed === "*" || trimmed === "all" || trimmed === "root") return true;
+  if (isUniversalAllowedPath(allowed)) return true;
   const c = normalizePolicyPath(candidate);
   const a = normalizePolicyPath(allowed);
   if (a === "/") return c.startsWith("/");

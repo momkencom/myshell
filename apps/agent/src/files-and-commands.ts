@@ -127,7 +127,7 @@ function resolveAllowedRoots(policy: DevicePolicyConfig): string[] {
   ) {
     return [path.resolve("/")];
   }
-  const roots: string[] = [process.cwd(), "/app/applet"];
+  const roots: string[] = [];
   for (const entry of policy.allowedPaths) {
     const resolved = path.resolve(entry);
     try {

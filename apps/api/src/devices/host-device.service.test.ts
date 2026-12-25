@@ -10,6 +10,7 @@ import {
   buildHostDeviceId,
   detectHostPlatform,
   getHostMachineInfo,
+  getDefaultHostPaths,
   HostDeviceService,
   isHostDeviceAllowed,
 } from "./host-device.service.js";
@@ -48,6 +49,17 @@ describe("HostDeviceService", () => {
     expect(machine.hostname.length).toBeGreaterThan(0);
     expect(machine.cpus).toBeGreaterThan(0);
     expect(machine.totalMemMb).toBeGreaterThan(0);
+  });
+
+  it("keeps default host allowlists scoped and excludes filesystem roots", () => {
+    expect(getDefaultHostPaths("linux")).toEqual(["/srv/myshell-ro", "/var/log"]);
+    expect(getDefaultHostPaths("darwin")).toEqual(["/Users/shared/myshell-ro"]);
+    expect(getDefaultHostPaths("windows")).toEqual(["C:/Users/Public/myshell-ro"]);
+    for (const platform of ["linux", "darwin", "windows"] as const) {
+      expect(getDefaultHostPaths(platform)).not.toContain("/");
+      expect(getDefaultHostPaths(platform)).not.toContain("C:/");
+      expect(getDefaultHostPaths(platform)).not.toContain("*");
+    }
   });
 
   it("rejects non-admin enrollment when MYSHELL_ALLOW_HOST_DEVICE is not enabled", async () => {
@@ -156,6 +168,8 @@ describe("HostDeviceService", () => {
     );
     expect(enrolledAgent.error).toBeUndefined();
     expect(enrolledAgent.device?.trustLevel).toBe(4);
+    expect(enrolledAgent.device?.policy.allowedPaths).toEqual(["/srv/myshell-ro", "/var/log"]);
+    expect(enrolledAgent.device?.policy.allowedPaths).not.toContain("/");
     service.stopLocalClient();
   });
 });
