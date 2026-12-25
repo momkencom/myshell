@@ -52,7 +52,8 @@ async function requestMcp(
     });
     if (truncated) throw new Error("mcp-response-too-large");
     if (response.status === 202 && id === null) {
-      return { sessionId: response.headers.get("mcp-session-id") ?? sessionId };
+      const nextSessionId = response.headers.get("mcp-session-id") ?? sessionId;
+      return nextSessionId ? { sessionId: nextSessionId } : {};
     }
     if (!response.ok) throw new Error("mcp-http-" + response.status);
     const contentType = response.headers.get("content-type") ?? "";
@@ -63,9 +64,10 @@ async function requestMcp(
     if (envelope.jsonrpc !== "2.0") throw new Error("mcp-invalid-jsonrpc-envelope");
     if (envelope.error) throw new Error("mcp-provider-error-" + String(envelope.error.code ?? "unknown") + ":" + String(envelope.error.message ?? "unknown"));
     if (id !== null && (!envelope.result || typeof envelope.result !== "object")) throw new Error("mcp-missing-result");
+    const nextSessionId = response.headers.get("mcp-session-id") ?? sessionId;
     return {
       ...(envelope.result ? { result: envelope.result } : {}),
-      sessionId: response.headers.get("mcp-session-id") ?? sessionId,
+      ...(nextSessionId ? { sessionId: nextSessionId } : {}),
     };
   } finally {
     clearTimeout(timeout);
