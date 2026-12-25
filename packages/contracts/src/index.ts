@@ -870,6 +870,96 @@ export interface SshConnectionRecord {
   updatedAt: string;
 }
 
+export type DiscoveredAssetKind = "mcp_http" | "mcp_stdio" | "skill" | "cli";
+export type DiscoveredAssetStatus = "pending" | "approved" | "rejected" | "disabled";
 
+export interface DiscoveredAssetRecord {
+  id: string;
+  deviceId: string;
+  assetKey: string;
+  kind: DiscoveredAssetKind;
+  name: string;
+  sourcePath: string;
+  sourceLabel: string;
+  transport?: "streamable-http" | "sse" | "stdio" | null;
+  endpointHost?: string | null;
+  endpointUrl?: string | null;
+  command?: string | null;
+  args?: string[];
+  envKeyNames?: string[];
+  headerNames?: string[];
+  version?: string | null;
+  summary?: string | null;
+  status: DiscoveredAssetStatus;
+  linkedServerId?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  lastSeenAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
+export interface DeviceTaskScheduleRecord {
+  id: string;
+  name: string;
+  kind: "toolchain" | "mcp_configs" | "disk" | "agent_health" | "discovery";
+  intervalMinutes: number;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  lastStatus?: "ok" | "warn" | "fail" | null;
+  nextRunAt?: string | null;
+}
+
+export interface DeviceTaskRunRecord {
+  id: string;
+  deviceId: string;
+  scheduleId: string;
+  scheduleName: string;
+  kind: string;
+  status: "ok" | "warn" | "fail";
+  summary: string;
+  durationMs: number;
+  findings: Array<{ label: string; status: "ok" | "warn" | "fail"; detail?: string }>;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface DeviceLogEntryRecord {
+  timestamp: string;
+  level: "info" | "warn" | "error";
+  component: string;
+  message: string;
+}
+
+export interface DeviceDiscoveryIngestPayload {
+  scannedAt: string;
+  assets: Array<{
+    assetKey: string;
+    kind: DiscoveredAssetKind;
+    name: string;
+    sourcePath: string;
+    sourceLabel: string;
+    transport?: "streamable-http" | "sse" | "stdio";
+    endpointHost?: string;
+    endpointUrl?: string;
+    command?: string;
+    args?: string[];
+    envKeyNames?: string[];
+    headerNames?: string[];
+    version?: string;
+    summary?: string;
+  }>;
+  taskRuns?: Array<{
+    id: string;
+    scheduleId: string;
+    scheduleName: string;
+    kind: string;
+    status: "ok" | "warn" | "fail";
+    summary: string;
+    durationMs: number;
+    findings?: Array<{ label: string; status: "ok" | "warn" | "fail"; detail?: string }>;
+    startedAt: string;
+    finishedAt: string;
+  }>;
+}
 

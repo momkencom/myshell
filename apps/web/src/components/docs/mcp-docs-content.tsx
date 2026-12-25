@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useLocale } from "@/components/providers";
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Download, FileCode2, Sparkles } from "lucide-react";
 import type { McpDocScopeInfo, McpToolsReferenceData } from "@/lib/mcp-tools-docs";
 import { CodeBlock, McpDocsShell } from "./mcp-docs-shell";
 import { McpTryItPanel } from "./mcp-try-it-panel";
@@ -13,12 +13,12 @@ interface McpDocsContentProps {
   summary: McpToolsReferenceData["summary"];
 }
 
-type ClientTab = "curl" | "config" | "fetch";
+type ClientTab = "chatgpt" | "codex" | "claude" | "gemini" | "generic" | "curl" | "fetch";
 
 export function McpDocsContent({ scopes, summary }: McpDocsContentProps) {
   const { locale } = useLocale();
   const ar = locale === "ar";
-  const [clientTab, setClientTab] = React.useState<ClientTab>("curl");
+  const [clientTab, setClientTab] = React.useState<ClientTab>("chatgpt");
   const [tryItToken, setTryItToken] = React.useState("");
   const [origin, setOrigin] = React.useState("https://your-myshell-host");
 
@@ -53,6 +53,54 @@ export function McpDocsContent({ scopes, summary }: McpDocsContentProps) {
     "method": "tools/list"
   }'`;
 
+  const chatgptConfig = JSON.stringify(
+    {
+      name: "MyShell",
+      server_url: endpoint,
+      auth_header: "Authorization: Bearer msh_tok_YOUR_TOKEN",
+      protocol_version: "2025-11-25",
+    },
+    null,
+    2,
+  );
+
+  const codexConfig = `[mcp_servers.myshell]
+url = "${endpoint}"
+bearer_token_env_var = "MYSHELL_MCP_TOKEN"
+startup_timeout_sec = 20`;
+
+  const claudeConfig = JSON.stringify(
+    {
+      mcpServers: {
+        myshell: {
+          type: "http",
+          url: endpoint,
+          headers: {
+            Authorization: "Bearer msh_tok_YOUR_TOKEN",
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const geminiConfig = JSON.stringify(
+    {
+      mcpServers: {
+        myshell: {
+          httpUrl: endpoint,
+          headers: {
+            Authorization: "Bearer msh_tok_YOUR_TOKEN",
+            Accept: "application/json, text/event-stream",
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
   const jsonConfigExample = JSON.stringify(
     {
       mcpServers: {
@@ -61,6 +109,7 @@ export function McpDocsContent({ scopes, summary }: McpDocsContentProps) {
           url: endpoint,
           headers: {
             Authorization: "Bearer msh_tok_YOUR_TOKEN",
+            Accept: "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-11-25",
           },
         },
@@ -69,6 +118,30 @@ export function McpDocsContent({ scopes, summary }: McpDocsContentProps) {
     null,
     2,
   );
+
+  const bundledSkills = [
+    {
+      slug: "myshell-fleet",
+      path: "skills/myshell-fleet/SKILL.md",
+      desc: ar
+        ? "استعراض الأجهزة المتصلة ومقاييس الأداء وحالة الأنفاق."
+        : "Inspect connected hosts, telemetry, jobs, and active tunnel status.",
+    },
+    {
+      slug: "myshell-discovery",
+      path: "skills/myshell-discovery/SKILL.md",
+      desc: ar
+        ? "مراجعة خوادم MCP والمهارات وأدوات CLI المكتشفة قبل تفعيلها."
+        : "Review locally discovered HTTP/stdio MCP servers, skills, and CLIs before approval.",
+    },
+    {
+      slug: "myshell-diagnostics",
+      path: "skills/myshell-diagnostics/SKILL.md",
+      desc: ar
+        ? "تشخيص الفحوصات المجدولة للأدوات وإعدادات MCP والمساحة وصحة الوكيل."
+        : "Inspect scheduled toolchain, MCP config, disk, and agent health runs.",
+    },
+  ];
 
   const fetchExample = `const response = await fetch("${endpoint}", {
   method: "POST",
@@ -330,27 +403,31 @@ console.log(data.result);`;
 
             {/* 2. Client Setup */}
             <section id="clients" className="scroll-mt-24 space-y-5">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-3">
                 <div className="space-y-1.5">
                   <h2 className="text-2xl font-bold tracking-tight">
                     {ar ? "2. إعداد عملاء MCP" : "2. Client Setup"}
                   </h2>
                   <p className="text-sm text-muted-foreground">
                     {ar
-                      ? "أمثلة جاهزة لـ curl أو ملفات إعداد العملاء أو Node.js."
-                      : "Ready-to-copy snippets for curl, desktop client configs, and Node.js."}
+                      ? "إعدادات جاهزة لـ ChatGPT وCodex وClaude وGemini وأي عميل MCP يدعم Streamable HTTP."
+                      : "Copy-ready configurations for ChatGPT, Codex, Claude, Gemini, and any Streamable HTTP MCP client."}
                   </p>
                 </div>
 
                 <div
                   role="tablist"
-                  aria-label={ar ? "نوع المثال" : "Snippet format"}
-                  className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 shrink-0"
+                  aria-label={ar ? "اختر العميل" : "Select MCP client"}
+                  className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1"
                 >
                   {(
                     [
+                      ["chatgpt", "ChatGPT"],
+                      ["codex", "Codex"],
+                      ["claude", "Claude"],
+                      ["gemini", "Gemini"],
+                      ["generic", ar ? "كل العملاء" : "All MCP"],
                       ["curl", "curl"],
-                      ["config", ar ? "إعداد JSON" : "JSON Config"],
                       ["fetch", "Node / fetch"],
                     ] as const
                   ).map(([key, label]) => (
@@ -372,15 +449,111 @@ console.log(data.result);`;
                 </div>
               </div>
 
+              {clientTab === "chatgpt" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "في ChatGPT: الإعدادات ← Apps & Connectors ← إنشاء موصل. أدخل عنوان /mcp ورمز Bearer؛ تُعرض واجهات ui:// التفاعلية تلقائياً داخل المحادثة."
+                      : "In ChatGPT Settings → Apps & Connectors → Create Connector, enter the /mcp URL and your Bearer token. Interactive ui:// widgets render directly inside chat."}
+                  </p>
+                  <CodeBlock title="ChatGPT Apps / Connector · Streamable HTTP" code={chatgptConfig} lang="json" />
+                </div>
+              )}
+              {clientTab === "codex" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "أضف الإعداد التالي إلى ~/.codex/config.toml مع ضبط المتغير MYSHELL_MCP_TOKEN، أو حمّل حزمة الإضافة بالأسفل."
+                      : "Add this entry to ~/.codex/config.toml and export MYSHELL_MCP_TOKEN, or install the downloadable Codex plugin pack below."}
+                  </p>
+                  <CodeBlock title="~/.codex/config.toml" code={codexConfig} lang="toml" />
+                </div>
+              )}
+              {clientTab === "claude" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "مناسب لـ Claude Desktop أو عبر الأمر: claude mcp add --transport http myshell"
+                      : "Paste into Claude Desktop MCP config or add via Claude Code with HTTP transport."}
+                  </p>
+                  <CodeBlock title="Claude Desktop / Claude Code" code={claudeConfig} lang="json" />
+                </div>
+              )}
+              {clientTab === "gemini" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "ادمج الإدخال التالي داخل ~/.gemini/settings.json تحت القسم mcpServers."
+                      : "Merge this entry into ~/.gemini/settings.json under mcpServers."}
+                  </p>
+                  <CodeBlock title="~/.gemini/settings.json" code={geminiConfig} lang="json" />
+                </div>
+              )}
+              {clientTab === "generic" && (
+                <CodeBlock title="mcp.json · Streamable HTTP" code={jsonConfigExample} lang="json" />
+              )}
               {clientTab === "curl" && (
                 <CodeBlock title="curl · tools/list" code={curlExample} lang="bash" />
-              )}
-              {clientTab === "config" && (
-                <CodeBlock title="mcp.json · Streamable HTTP" code={jsonConfigExample} lang="json" />
               )}
               {clientTab === "fetch" && (
                 <CodeBlock title="Node.js · tools/call" code={fetchExample} lang="typescript" />
               )}
+
+              {/* OpenAI / Codex Plugin Pack & Bundled Skills */}
+              <div className="overflow-hidden rounded-lg border border-border bg-card">
+                <div className="flex flex-col gap-3 border-b border-border bg-surface-mica/60 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="size-4 text-primary" aria-hidden="true" />
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {ar
+                          ? "حزمة إضافة OpenAI / Codex ومهارات SKILL.md"
+                          : "OpenAI / Codex Plugin Pack & Bundled Skills"}
+                      </h3>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {ar
+                        ? "تشمل plugin.json و.codex-plugin/plugin.json و.mcp.json و3 مهارات SKILL.md وواجهات ui:// التفاعلية."
+                        : "Includes plugin.json, .codex-plugin/plugin.json, .mcp.json, 3 SKILL.md playbooks, and interactive ui:// widgets."}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href="/v1/mcp/plugin-pack.zip"
+                      download="myshell-mcp-plugin.zip"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="size-3.5" aria-hidden="true" />
+                      {ar ? "تنزيل الحزمة (.zip)" : "Download Plugin Pack (.zip)"}
+                    </a>
+                    <a
+                      href="/v1/mcp/plugin-manifest"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-accent transition-colors whitespace-nowrap"
+                    >
+                      {ar ? "عرض البيان" : "Manifest JSON"}
+                      <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>
+                <ul className="divide-y divide-border">
+                  {bundledSkills.map((skill) => (
+                    <li key={skill.slug} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                          <FileCode2 className="size-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                          <span className="font-mono">{skill.slug}</span>
+                          <span className="font-normal text-muted-foreground">· {skill.desc}</span>
+                        </div>
+                      </div>
+                      <code className="font-mono text-[11px] text-muted-foreground shrink-0" dir="ltr">
+                        {skill.path}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </section>
 
             {/* 3. Protocol & Required Headers */}
@@ -451,7 +624,11 @@ console.log(data.result);`;
                   (HTTP <span className="font-mono tabular-nums">202</span>) ·{" "}
                   <code className="font-mono text-xs text-foreground">ping</code>{" "}
                   · <code className="font-mono text-xs text-foreground">tools/list</code>{" "}
-                  · <code className="font-mono text-xs text-foreground">tools/call</code>
+                  · <code className="font-mono text-xs text-foreground">tools/call</code>{" "}
+                  · <code className="font-mono text-xs text-foreground">resources/list</code>{" "}
+                  · <code className="font-mono text-xs text-foreground">resources/read</code>{" "}
+                  · <code className="font-mono text-xs text-foreground">prompts/list</code>{" "}
+                  · <code className="font-mono text-xs text-foreground">prompts/get</code>
                 </p>
               </div>
             </section>

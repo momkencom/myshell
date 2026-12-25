@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DiscoveredAssetsPanel } from "./discovered-assets-panel";
 
 type McpServer = {
   id: string;
@@ -199,6 +200,8 @@ export function McpServerRegistrySection() {
           <p className="mt-2 text-xs text-muted-foreground">{ar ? "يتم اكتشاف الأدوات الحقيقية من الخادم. يبدأ كل وصول للأدوات معطلاً حتى يراجعه مسؤول." : "Tools are discovered from the real provider. Every discovered tool starts disabled until an administrator reviews it."}</p>
         </CardContent>
       </Card>
+
+      <DiscoveredAssetsPanel onGatewayChanged={() => void loadServers()} />
 
       <div className="flex items-center justify-between gap-3"><h3 className="font-semibold">{ar ? "الخوادم المسجلة" : "Registered servers"}</h3><Button variant="outline" size="sm" onClick={() => void loadServers()}><RefreshCw className="mr-2 size-4" />{ar ? "تحديث" : "Refresh"}</Button></div>
       {loading ? <p className="text-sm text-muted-foreground">{ar ? "جارٍ التحميل..." : "Loading..."}</p> : servers.length === 0 ? <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{ar ? "لا توجد خوادم MCP مسجلة بعد." : "No MCP servers registered yet."}</p> : (

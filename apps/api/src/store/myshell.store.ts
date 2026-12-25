@@ -3150,7 +3150,7 @@ export class MyShellStore {
     }
   }
 
-  private async appendAudit(
+  async appendAudit(
     userUid: string,
     event: Omit<AuditEventRecord, "id" | "timestamp">,
   ): Promise<AuditEventRecord> {

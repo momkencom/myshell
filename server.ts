@@ -386,7 +386,7 @@ async function bootstrap() {
 
   rootApp.use(async (req, res, nextFn) => {
     const pathname = req.url.split("?")[0] ?? "/";
-    if (pathname === "/.well-known/oauth-protected-resource" || pathname.startsWith("/.well-known/oauth-protected-resource/") || pathname === "/.well-known/oauth-authorization-server" || pathname === "/oauth/register" || pathname === "/oauth/authorize" || pathname === "/oauth/token" || pathname === "/v1" || pathname.startsWith("/v1/")) {
+    if (pathname === "/.well-known/myshell-plugin.json" || pathname === "/.well-known/oauth-protected-resource" || pathname.startsWith("/.well-known/oauth-protected-resource/") || pathname === "/.well-known/oauth-authorization-server" || pathname === "/oauth/register" || pathname === "/oauth/authorize" || pathname === "/oauth/token" || pathname === "/v1" || pathname.startsWith("/v1/")) {
       return apiApp(req, res, nextFn);
     }
 

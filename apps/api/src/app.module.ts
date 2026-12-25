@@ -27,6 +27,8 @@ import { ServicesController } from "./services/services.controller.js";
 import { SchedulesController } from "./schedules/schedules.controller.js";
 import { McpSuiteController } from "./mcp/mcp-suite.controller.js";
 import { McpRegistryController } from "./mcp/mcp-registry.controller.js";
+import { DiscoveryController } from "./mcp/discovery.controller.js";
+import { PluginPackController } from "./mcp/plugin-pack.controller.js";
 
 @Module({
   controllers: [
@@ -51,6 +53,8 @@ import { McpRegistryController } from "./mcp/mcp-registry.controller.js";
     SchedulesController,
     McpSuiteController,
     McpRegistryController,
+    DiscoveryController,
+    PluginPackController,
   ],
   providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService, MonitoringSchedulerService],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService],

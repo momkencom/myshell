@@ -16,3 +16,5 @@ export {
 } from "./vault-crypto.js";
 export * from "./mcp-registry.js";
 export * from "./device-verification.js";
+export * from "./discovered-assets.js";
+

@@ -12,9 +12,19 @@ import {
   type TermalinParityToolSpec,
 } from "@myshell/security";
 import type { MyShellStore } from "../store/myshell.store.js";
-import { listEnabledRemoteReadOnlyMcpTools } from "@myshell/database";
+import {
+  listDeviceTaskRuns,
+  listDiscoveredAssets,
+  listEnabledRemoteReadOnlyMcpTools,
+} from "@myshell/database";
 import { executeRemoteReadOnlyMcpTool } from "./mcp-registry.service.js";
 import { executeMcpSuiteTool, type McpSuiteStore } from "./mcp-suite-executor.js";
+import {
+  getUiResourceMeta,
+  MYSHELL_UI_RESOURCES,
+  TOOL_UI_TEMPLATE_MAP,
+} from "./mcp-apps-ui.js";
+import { MYSHELL_BUNDLED_SKILLS } from "./openai-plugin-pack.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_HTTP_SESSIONS = 500;
@@ -89,7 +99,9 @@ interface ToolEntry {
     name: string;
     description: string;
     inputSchema: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
     annotations?: McpToolAnnotations;
+    _meta?: Record<string, unknown>;
   };
 }
 
@@ -104,6 +116,8 @@ const CORE_TOOL_META: Record<
   "myshell.list_jobs": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.get_job": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.list_mcp_connections": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.list_discovered_assets": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.list_device_task_runs": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.list_vault_refs": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.request_secret": { effect: "change", risk: "write", idempotent: false, openWorld: false },
   "myshell.request_approval": { effect: "change", risk: "write", idempotent: false, openWorld: false },
@@ -235,6 +249,52 @@ const TOOL_CATALOG: ToolEntry[] = [
       name: "myshell.get_account_limits",
       description: "Get read-only workspace counts, pending approvals, secret requests, and schedule awaiting-confirmation counters.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    scope: "connections:read",
+    definition: {
+      name: "myshell.list_discovered_assets",
+      description: "List locally discovered MCP servers (HTTP & stdio), SKILL.md modules, and CLI tools reported by agent-go. Items stay pending until approved by the workspace owner.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", maxLength: 128 },
+          kind: { type: "string", enum: ["mcp_http", "mcp_stdio", "skill", "cli"] },
+          status: { type: "string", enum: ["pending", "approved", "rejected", "disabled"] },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: "object",
+        properties: {
+          assets: { type: "array", items: { type: "object" } },
+          total: { type: "integer" },
+          pendingCount: { type: "integer" },
+        },
+      },
+    },
+  },
+  {
+    scope: "metrics:read",
+    definition: {
+      name: "myshell.list_device_task_runs",
+      description: "List recent scheduled toolchain, MCP config validation, disk headroom, and agent health check runs recorded in client devices' local embedded databases.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", maxLength: 128 },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: "object",
+        properties: {
+          taskRuns: { type: "array", items: { type: "object" } },
+          total: { type: "integer" },
+        },
+      },
     },
   },
   {
@@ -1498,6 +1558,18 @@ function buildSuiteToolSchema(spec: TermalinParityToolSpec): Record<string, unkn
 for (const entry of TOOL_CATALOG) {
   const coreMeta = CORE_TOOL_META[entry.definition.name] ?? { effect: "read", risk: "read" as const };
   entry.definition.annotations = buildToolAnnotations(entry.definition.name, coreMeta);
+  const uiSpec = TOOL_UI_TEMPLATE_MAP[entry.definition.name];
+  if (uiSpec) {
+    entry.definition._meta = {
+      "openai/outputTemplate": uiSpec.uri,
+      "openai/toolInvocation/invoking": uiSpec.invoking,
+      "openai/toolInvocation/invoked": uiSpec.invoked,
+      "openai/widgetAccessible": true,
+      ui: {
+        resourceUri: uiSpec.uri,
+      },
+    };
+  }
 }
 
 for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
@@ -1697,8 +1769,10 @@ function safeDevice(device: Awaited<ReturnType<MyShellStore["getDevice"]>>) {
 }
 
 function textResult(payload: unknown, isError = false) {
+  const isStructured = !isError && payload !== null && typeof payload === "object" && !Array.isArray(payload);
   return {
     content: [{ type: "text" as const, text: typeof payload === "string" ? payload : JSON.stringify(payload) }],
+    ...(isStructured ? { structuredContent: payload as Record<string, unknown> } : {}),
     ...(isError ? { isError: true } : {}),
   };
 }
@@ -1752,6 +1826,38 @@ async function executeTool(
     const device = await store.getDevice(uid, id);
     if (!device) return textResult("Device not found.", true);
     return textResult({ device: safeDevice(device) });
+  }
+
+  if (name === "myshell.list_discovered_assets") {
+    const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : undefined;
+    const kind =
+      args.kind === "mcp_http" || args.kind === "mcp_stdio" || args.kind === "skill" || args.kind === "cli"
+        ? args.kind
+        : undefined;
+    const status =
+      args.status === "pending" || args.status === "approved" || args.status === "rejected" || args.status === "disabled"
+        ? args.status
+        : undefined;
+    const assets = listDiscoveredAssets(uid, {
+      ...(deviceId ? { deviceId } : {}),
+      ...(kind ? { kind } : {}),
+      ...(status ? { status } : {}),
+    });
+    return textResult({
+      assets,
+      total: assets.length,
+      pendingCount: assets.filter((a) => a.status === "pending").length,
+    });
+  }
+
+  if (name === "myshell.list_device_task_runs") {
+    const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : undefined;
+    const limit = typeof args.limit === "number" ? Math.max(1, Math.min(100, Math.floor(args.limit))) : 25;
+    const taskRuns = listDeviceTaskRuns(uid, deviceId || undefined, limit);
+    return textResult({
+      taskRuns,
+      total: taskRuns.length,
+    });
   }
 
   if (name === "myshell.get_device_metrics") {
@@ -2249,10 +2355,14 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
           id,
           result: {
             protocolVersion,
-            capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "myshell", version: "0.2.0" },
+            capabilities: {
+              tools: { listChanged: false },
+              resources: { listChanged: false },
+              prompts: { listChanged: false },
+            },
+            serverInfo: { name: "myshell", version: "0.3.0" },
             instructions:
-              "Scoped MyShell workspace endpoint: read-only devices, metrics, jobs, manual MCP connection discovery, Vault metadata refs, plus human-in-the-loop links for approvals, secret entry, and paused schedule proposals. Present returned clickable web approval links directly in chat. Never exposes secret values or unrestricted writes.",
+              "Scoped MyShell workspace MCP server: devices, telemetry, jobs, approval-gated local discovery (HTTP/stdio MCPs, skills, CLIs), scheduled health check runs from each client's local database, Vault metadata refs, human-in-the-loop approval links, bundled SKILL.md prompts, and interactive ui:// widgets for ChatGPT Apps & MCP Apps hosts. Never exposes secret values.",
           },
         });
         return;
@@ -2338,6 +2448,86 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
           clientTrustLevel,
         );
         sendJson(res, 200, { jsonrpc: "2.0", id, result });
+        return;
+      }
+
+      if (method === "resources/list") {
+        sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resources: MYSHELL_UI_RESOURCES.map((r) => ({
+              uri: r.uri,
+              name: r.name,
+              description: r.description,
+              mimeType: r.mimeType,
+              _meta: getUiResourceMeta(r.uri),
+            })),
+          },
+        });
+        return;
+      }
+
+      if (method === "resources/read") {
+        const params = isRecord(rpc.params) ? rpc.params : {};
+        const uri = typeof params.uri === "string" ? params.uri : "";
+        const resource = MYSHELL_UI_RESOURCES.find((r) => r.uri === uri);
+        if (!resource) {
+          sendJson(res, 200, rpcError(id, -32002, `Resource not found: ${uri}`));
+          return;
+        }
+        sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: resource.uri,
+                mimeType: resource.mimeType,
+                text: resource.html,
+                _meta: getUiResourceMeta(resource.uri),
+              },
+            ],
+          },
+        });
+        return;
+      }
+
+      if (method === "prompts/list") {
+        sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            prompts: MYSHELL_BUNDLED_SKILLS.map((s) => ({
+              name: s.slug,
+              description: s.description,
+            })),
+          },
+        });
+        return;
+      }
+
+      if (method === "prompts/get") {
+        const params = isRecord(rpc.params) ? rpc.params : {};
+        const promptName = typeof params.name === "string" ? params.name : "";
+        const skill = MYSHELL_BUNDLED_SKILLS.find((s) => s.slug === promptName);
+        if (!skill) {
+          sendJson(res, 200, rpcError(id, -32602, `Prompt not found: ${promptName}`));
+          return;
+        }
+        sendJson(res, 200, {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            description: skill.description,
+            messages: [
+              {
+                role: "user",
+                content: { type: "text", text: skill.markdown },
+              },
+            ],
+          },
+        });
         return;
       }
 

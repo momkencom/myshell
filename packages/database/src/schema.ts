@@ -1141,3 +1141,54 @@ export const deviceSetupKeys = sqliteTable("device_setup_keys", {
 }, (table) => [
   index("idx_device_setup_keys_user").on(table.userUid, table.createdAt),
 ]);
+
+export const discoveredAssets = sqliteTable("discovered_assets", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
+  assetKey: text("asset_key").notNull(),
+  kind: text("kind").notNull(),
+  name: text("name").notNull(),
+  sourcePath: text("source_path").notNull(),
+  sourceLabel: text("source_label").notNull(),
+  transport: text("transport"),
+  endpointHost: text("endpoint_host"),
+  endpointUrl: text("endpoint_url"),
+  command: text("command"),
+  args: text("args_json", { mode: "json" }).$type<string[]>(),
+  envKeyNames: text("env_key_names_json", { mode: "json" }).$type<string[]>(),
+  headerNames: text("header_names_json", { mode: "json" }).$type<string[]>(),
+  version: text("version"),
+  summary: text("summary"),
+  status: text("status").notNull().default("pending"),
+  linkedServerId: text("linked_server_id"),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: text("reviewed_at"),
+  lastSeenAt: text("last_seen_at").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uq_discovered_assets_user_device_key").on(table.userUid, table.deviceId, table.assetKey),
+  index("idx_discovered_assets_user_status").on(table.userUid, table.status, table.kind),
+  index("idx_discovered_assets_device").on(table.userUid, table.deviceId, table.status),
+]);
+
+export const deviceTaskRuns = sqliteTable("device_task_runs", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  deviceId: text("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
+  scheduleId: text("schedule_id").notNull(),
+  scheduleName: text("schedule_name").notNull(),
+  kind: text("kind").notNull(),
+  status: text("status").notNull(),
+  summary: text("summary").notNull(),
+  durationMs: integer("duration_ms").notNull().default(0),
+  findings: text("findings_json", { mode: "json" }).$type<
+    Array<{ label: string; status: "ok" | "warn" | "fail"; detail?: string }>
+  >(),
+  startedAt: text("started_at").notNull(),
+  finishedAt: text("finished_at").notNull(),
+}, (table) => [
+  index("idx_device_task_runs_user_device").on(table.userUid, table.deviceId, table.finishedAt),
+]);
+

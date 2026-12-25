@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"myshell/agent-go/internal/config"
+	"myshell/agent-go/internal/discovery"
 	"myshell/agent-go/internal/metrics"
 )
 
@@ -711,7 +712,14 @@ func executePluginTool(input ExecutionInput) ExecutionOutput {
 	}
 	switch input.ToolName {
 	case "plugin.discover-local", "plugin.discover":
-		out, _ := json.Marshal(map[string]any{"plugins": []any{}, "host": "go-agent"})
+		snap := discovery.Scan("")
+		out, _ := json.Marshal(map[string]any{
+			"scannedAt": snap.ScannedAt,
+			"assets":    snap.Assets,
+			"plugins":   snap.Assets,
+			"warnings":  snap.Warnings,
+			"host":      "go-agent",
+		})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	case "plugin.check-prereqs":
 		checks := map[string]bool{}

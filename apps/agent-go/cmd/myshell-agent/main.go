@@ -11,10 +11,13 @@ import (
 	"time"
 
 	"myshell/agent-go/internal/config"
+	"myshell/agent-go/internal/discovery"
+	"myshell/agent-go/internal/localdb"
 	"myshell/agent-go/internal/metrics"
 	"myshell/agent-go/internal/qr"
 	"myshell/agent-go/internal/relay"
 	"myshell/agent-go/internal/runtime"
+	"myshell/agent-go/internal/scheduler"
 	"myshell/agent-go/internal/service"
 	"myshell/agent-go/internal/updater"
 	"myshell/agent-go/internal/verify"
@@ -41,6 +44,12 @@ func main() {
 		err = cmdRepair(args)
 	case "update", "upgrade":
 		err = cmdUpdate(args)
+	case "discover":
+		err = cmdDiscover(args)
+	case "schedule":
+		err = cmdSchedule(args)
+	case "logs":
+		err = cmdLogs(args)
 	case "verify-device":
 		err = cmdVerifyDevice(args)
 	case "enroll":
@@ -79,18 +88,35 @@ func printUsage() {
 Commands:
   pair            Pair this device via --code (2HYD-3DJD3), --web, --qr, --setup-key, or --token
   repair          Re-pair an existing device and rotate its credential using --code (2HYD-3DJD3)
+  discover        Scan local HTTP/stdio MCP servers, skills, and CLI tools (--sync to gateway)
+  schedule        Manage local health-check schedules (list|run|add|enable|disable|remove)
+  logs            View local embedded database logs (--limit N --level info|warn|error)
   update          Download, verify (SHA-256), and install the latest agent binary
   upgrade         Alias for update
   verify-device   Verify this device via code, web URL, optional QR code, and Ed25519 key
   enroll          Alias for pair
   key-verify      Run an Ed25519 public-key challenge verification against the server
-  run             Connect outbound WSS relay and execute policy-gated MCP tools
+  run             Connect outbound WSS relay, run local scheduler, and execute MCP tools
   status          Display stored device credentials, key fingerprint, and policy mode
   doctor          Verify local config, identity key, metrics, and server connectivity
   service         Manage background service (install|start|stop|restart|status|uninstall)
   token           Update stored agent credential (set)
   skills          Manage local SKILL.md modules (list|load|install|uninstall)
   version         Print agent version and platform`)
+}
+
+func postPairSetup(creds config.Credentials) {
+	store, err := localdb.OpenDefault()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: unable to initialize local store: %v\n", err)
+		return
+	}
+	runs, err := scheduler.SetupDefaults(store, true, &creds)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: unable to configure default schedules: %v\n", err)
+		return
+	}
+	fmt.Printf("Configured %d local scheduled health checks (stored in %s)\n", len(runs), store.Dir())
 }
 
 func saveSelectedPolicy(fullAccess bool, readOnly bool, allowedPaths string) error {
@@ -207,7 +233,8 @@ func cmdVerifyDevice(args []string) error {
 	}
 	fmt.Printf("Device ID : %s\n", creds.DeviceID)
 	fmt.Printf("Method    : %s\n", creds.VerificationMethod)
-	fmt.Println("Run 'myshell-agent run' or 'myshell-agent service install && myshell-agent service start'.")
+	postPairSetup(creds)
+	fmt.Println("Run 'myshell run' or 'myshell service install && myshell service start'.")
 	return nil
 }
 
@@ -297,6 +324,7 @@ func cmdEnroll(args []string) error {
 		fmt.Printf("Enrolled device %s (%s) via %s\n", creds.DeviceID, res.Device.Name, method)
 	}
 	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
+	postPairSetup(creds)
 	return nil
 }
 
@@ -346,6 +374,7 @@ func cmdRepair(args []string) error {
 	}
 	fmt.Printf("Re-paired device %s (%s)\n", creds.DeviceID, res.Device.Name)
 	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
+	postPairSetup(creds)
 	fmt.Println("Run 'myshell service restart' to reconnect with the rotated credential.")
 	return nil
 }
@@ -402,10 +431,165 @@ func cmdRun() error {
 	defer cancel()
 
 	client := relay.NewClient(creds, config.LoadPolicy)
+	var store *localdb.Store
+	if s, err := localdb.OpenDefault(); err == nil {
+		store = s
+		_ = store.AppendLog("info", "agent", "Starting myshell relay agent")
+		scheduler.StartLoop(ctx, store, creds)
+	}
 	client.OnState = func(state string) {
 		fmt.Printf("[%s] relay=%s device=%s\n", time.Now().UTC().Format(time.RFC3339), state, creds.DeviceID)
+		if store != nil {
+			_ = store.AppendLog("info", "relay", "state="+state)
+		}
 	}
 	return client.Run(ctx)
+}
+
+func cmdDiscover(args []string) error {
+	fs := flag.NewFlagSet("discover", flag.ExitOnError)
+	syncFlag := fs.Bool("sync", false, "Sync redacted discovery results to the MyShell gateway")
+	_ = fs.Parse(args)
+
+	snap := discovery.Scan("")
+	if store, err := localdb.OpenDefault(); err == nil {
+		_ = store.SaveDiscovery(snap)
+		_ = store.AppendLog("info", "discovery", fmt.Sprintf("Scanned %d local assets", len(snap.Assets)))
+	}
+	mcpCnt, skillCnt, cliCnt := 0, 0, 0
+	for _, a := range snap.Assets {
+		switch a.Kind {
+		case "mcp_http", "mcp_stdio":
+			mcpCnt++
+		case "skill":
+			skillCnt++
+		case "cli":
+			cliCnt++
+		}
+		fmt.Printf("  %-10s %-22s %s (%s)\n", a.Kind, a.Name, a.SourcePath, a.SourceLabel)
+	}
+	fmt.Printf("Discovered %d MCP servers, %d skills, %d CLI tools\n", mcpCnt, skillCnt, cliCnt)
+	for _, w := range snap.Warnings {
+		fmt.Printf("Warning: %s\n", w)
+	}
+	if *syncFlag {
+		creds, err := config.LoadCredentials()
+		if err != nil {
+			return err
+		}
+		var runs []localdb.TaskRun
+		if store, err := localdb.OpenDefault(); err == nil {
+			runs = store.ListTaskRuns(20, "")
+		}
+		if err := discovery.SyncToGateway(creds, snap, runs); err != nil {
+			return err
+		}
+		fmt.Println("Synced redacted discovery snapshot to gateway (awaiting owner approval).")
+	}
+	return nil
+}
+
+func cmdSchedule(args []string) error {
+	store, err := localdb.OpenDefault()
+	if err != nil {
+		return err
+	}
+	if err := store.SeedDefaultSchedules(scheduler.DefaultSchedules()); err != nil {
+		return err
+	}
+	if len(args) == 0 || args[0] == "list" {
+		fmt.Printf("Local store: %s\n", store.Dir())
+		for _, sc := range store.ListSchedules() {
+			state := "enabled"
+			if !sc.Enabled {
+				state = "paused"
+			}
+			last := sc.LastStatus
+			if last == "" {
+				last = "never"
+			}
+			fmt.Printf("  %-22s every %3dm  %-8s last=%-6s %s\n", sc.ID, sc.IntervalMinutes, state, last, sc.Name)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "run":
+		var credsPtr *config.Credentials
+		if c, err := config.LoadCredentials(); err == nil {
+			credsPtr = &c
+		}
+		target := ""
+		if len(args) >= 2 {
+			target = args[1]
+		}
+		ran := 0
+		for _, sc := range store.ListSchedules() {
+			if target != "" && sc.ID != target {
+				continue
+			}
+			run := scheduler.ExecuteSchedule(sc, store, credsPtr)
+			fmt.Printf("[%s] %s: %s (%dms)\n", run.Status, run.ScheduleID, run.Summary, run.DurationMs)
+			ran++
+		}
+		if target != "" && ran == 0 {
+			return fmt.Errorf("schedule not found: %s", target)
+		}
+		return nil
+	case "enable", "disable":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: myshell schedule %s <id>", args[0])
+		}
+		return store.SetScheduleEnabled(args[1], args[0] == "enable")
+	case "remove":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: myshell schedule remove <id>")
+		}
+		return store.RemoveSchedule(args[1])
+	case "add":
+		fs := flag.NewFlagSet("schedule add", flag.ExitOnError)
+		id := fs.String("id", "", "Schedule ID")
+		name := fs.String("name", "", "Display name")
+		kind := fs.String("kind", "toolchain", "Check kind: toolchain|mcp_configs|disk|agent_health|discovery")
+		interval := fs.Int("interval", 120, "Interval in minutes")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*id) == "" {
+			return fmt.Errorf("usage: myshell schedule add --id <id> --kind <kind> --interval <minutes>")
+		}
+		display := *name
+		if display == "" {
+			display = *id
+		}
+		return store.UpsertSchedule(localdb.Schedule{
+			ID:              strings.TrimSpace(*id),
+			Name:            display,
+			Kind:            strings.TrimSpace(*kind),
+			IntervalMinutes: *interval,
+			Enabled:         true,
+		})
+	default:
+		return fmt.Errorf("unknown schedule subcommand: %s", args[0])
+	}
+}
+
+func cmdLogs(args []string) error {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	limit := fs.Int("limit", 40, "Number of log entries")
+	level := fs.String("level", "", "Filter level: info|warn|error")
+	_ = fs.Parse(args)
+
+	store, err := localdb.OpenDefault()
+	if err != nil {
+		return err
+	}
+	entries := store.TailLogs(*limit, strings.TrimSpace(*level))
+	if len(entries) == 0 {
+		fmt.Println("No local logs recorded yet.")
+		return nil
+	}
+	for _, e := range entries {
+		fmt.Printf("[%s] %-5s %-22s %s\n", e.Timestamp, e.Level, e.Component, e.Message)
+	}
+	return nil
 }
 
 func cmdStatus() error {
