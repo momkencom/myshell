@@ -19,6 +19,8 @@ type McpServer = {
 };
 type McpTool = {
   id: string;
+  connectorId?: string | null;
+  deviceId?: string | null;
   name: string;
   description: string;
   status: string;
@@ -175,7 +177,7 @@ export function McpServerRegistrySection() {
                   <div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="size-4" />{ar ? "كتالوج الأدوات وسياسة الوصول" : "Tool catalog & access policy"}</div>
                   {(tools[server.id] ?? []).length === 0 ? <p className="text-xs text-muted-foreground">{ar ? "لم يتم اكتشاف أدوات." : "No tools discovered."}</p> : (tools[server.id] ?? []).map((tool) => (
                     <div key={tool.id} className="flex flex-wrap items-start justify-between gap-3 rounded-md border p-3">
-                      <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span>{tool.name}</span><span className="rounded border px-1.5 py-0.5 text-[10px]">{tool.status}</span><span className="text-[10px] text-muted-foreground">{tool.risk} · v{tool.version}</span></div><p className="mt-1 text-xs text-muted-foreground">{tool.description}</p><p className="mt-1 text-[10px] text-muted-foreground">{ar ? "الصلاحيات" : "Permissions"}: {(tool.permissions ?? []).join(", ") || (ar ? "غير محددة" : "Not declared by provider")} · {tool.executionTimeoutMs} ms</p><pre className="mt-2 max-h-28 overflow-auto rounded bg-muted p-2 text-[10px]">{JSON.stringify(tool.inputSchema, null, 2)}</pre></div>
+                      <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span>{tool.name}</span><span className="rounded border px-1.5 py-0.5 text-[10px]">{tool.status}</span><span className="text-[10px] text-muted-foreground">{tool.risk} · v{tool.version}</span></div><p className="mt-1 text-xs text-muted-foreground">{tool.description}</p><p className="mt-1 text-[10px] text-muted-foreground">{ar ? "الصلاحيات" : "Permissions"}: {(tool.permissions ?? []).join(", ") || (ar ? "غير محددة" : "Not declared by provider")} · {tool.executionTimeoutMs} ms</p><p className="mt-1 text-[10px] text-muted-foreground">{ar ? "الموصل" : "Connector"}: {tool.connectorId ?? "—"} · {ar ? "الجهاز" : "Device"}: {tool.deviceId ?? "—"} · {ar ? "آخر اكتشاف" : "Last discovery"}: {new Date(tool.lastDiscoveredAt).toLocaleString()}</p><p className="mt-1 text-[10px] text-muted-foreground">{ar ? "آخر تنفيذ" : "Last execution"}: {(() => { const last = executions[server.id]?.find((entry) => entry.toolId === tool.id); return last ? `${last.status} · ${new Date(last.startedAt).toLocaleString()}` : (ar ? "لم ينفذ بعد" : "Never executed"); })()}</p><pre className="mt-2 max-h-28 overflow-auto rounded bg-muted p-2 text-[10px]">{JSON.stringify(tool.inputSchema, null, 2)}</pre></div>
                       <div className="flex items-center gap-2">{tool.enabled ? <span className="text-xs text-emerald-600">{ar ? "مفعّلة للقراءة" : "Read enabled"}</span> : <span className="text-xs text-muted-foreground">{ar ? "معطلة افتراضياً" : "Disabled by default"}</span>}{user?.isAdmin && <Button size="sm" variant="outline" disabled={busy === tool.id || tool.status !== "available"} onClick={() => void setToolPolicy(server.id, tool, !tool.enabled)}>{tool.enabled ? (ar ? "تعطيل" : "Disable") : (ar ? "السماح بالقراءة" : "Allow read")}</Button>}</div>
                     </div>
                   ))}
