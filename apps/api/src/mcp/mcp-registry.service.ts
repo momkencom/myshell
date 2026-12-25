@@ -4,6 +4,8 @@ import {
   mcpServers,
   refreshDiscoveredMcpTools,
   setMcpServerStatus,
+  getDiscoveredMcpToolForExecution,
+  recordMcpToolExecution,
   type DiscoveredMcpTool,
 } from "@myshell/database";
 import { fetchDirectService } from "../proxy-transport.js";
@@ -137,5 +139,120 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string) 
   } catch (error) {
     setMcpServerStatus(userUid, serverId, "degraded");
     throw error;
+  }
+}
+
+
+function redactMcpValue(value: unknown, depth = 0): unknown {
+  if (depth > 12) return "[truncated]";
+  if (Array.isArray(value)) return value.slice(0, 100).map((item) => redactMcpValue(item, depth + 1));
+  if (!value || typeof value !== "object") return typeof value === "string" ? value.slice(0, 4000) : value;
+  const output: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
+    output[key] = /(secret|password|token|authorization|credential|api[_-]?key|private[_-]?key)/i.test(key)
+      ? "[REDACTED]"
+      : redactMcpValue(item, depth + 1);
+  }
+  return output;
+}
+
+function validateRemoteToolArguments(schema: Record<string, unknown>, value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("mcp-tool-arguments-must-be-object");
+  const properties = schema.properties && typeof schema.properties === "object" && !Array.isArray(schema.properties)
+    ? schema.properties as Record<string, Record<string, unknown>> : {};
+  const required = Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === "string") : [];
+  const args = value as Record<string, unknown>;
+  for (const key of required) if (!(key in args)) throw new Error("mcp-tool-required-argument-missing:" + key);
+  if (schema.additionalProperties === false) {
+    for (const key of Object.keys(args)) if (!(key in properties)) throw new Error("mcp-tool-unknown-argument:" + key);
+  }
+  for (const [key, item] of Object.entries(args)) {
+    const rule = properties[key];
+    if (!rule) continue;
+    const type = rule.type;
+    const valid = type === "object" ? Boolean(item && typeof item === "object" && !Array.isArray(item))
+      : type === "array" ? Array.isArray(item)
+      : type === "integer" ? Number.isInteger(item)
+      : type === "number" ? typeof item === "number" && Number.isFinite(item)
+      : type === "string" ? typeof item === "string"
+      : type === "boolean" ? typeof item === "boolean"
+      : type === "null" ? item === null
+      : true;
+    if (!valid) throw new Error("mcp-tool-argument-type-invalid:" + key);
+    if (typeof item === "string") {
+      if (typeof rule.minLength === "number" && item.length < rule.minLength) throw new Error("mcp-tool-argument-too-short:" + key);
+      if (typeof rule.maxLength === "number" && item.length > rule.maxLength) throw new Error("mcp-tool-argument-too-long:" + key);
+    }
+    if (typeof item === "number") {
+      if (typeof rule.minimum === "number" && item < rule.minimum) throw new Error("mcp-tool-argument-below-minimum:" + key);
+      if (typeof rule.maximum === "number" && item > rule.maximum) throw new Error("mcp-tool-argument-above-maximum:" + key);
+    }
+    if (Array.isArray(item)) {
+      if (typeof rule.minItems === "number" && item.length < rule.minItems) throw new Error("mcp-tool-array-too-short:" + key);
+      if (typeof rule.maxItems === "number" && item.length > rule.maxItems) throw new Error("mcp-tool-array-too-long:" + key);
+    }
+    if (Array.isArray(rule.enum) && !rule.enum.some((candidate) => JSON.stringify(candidate) === JSON.stringify(item))) {
+      throw new Error("mcp-tool-argument-enum-invalid:" + key);
+    }
+    if (type === "object") validateRemoteToolArguments(rule, item);
+    if (type === "array" && rule.items && typeof rule.items === "object" && !Array.isArray(rule.items)) {
+      const itemRule = rule.items as Record<string, unknown>;
+      for (const entry of item as unknown[]) {
+        if (itemRule.type === "string" && typeof entry !== "string") throw new Error("mcp-tool-array-item-invalid:" + key);
+        if (itemRule.type === "number" && (typeof entry !== "number" || !Number.isFinite(entry))) throw new Error("mcp-tool-array-item-invalid:" + key);
+        if (itemRule.type === "object") validateRemoteToolArguments(itemRule, entry);
+      }
+    }
+  }
+}
+
+/** Executes only workspace-enabled remote tools explicitly classified as read-only. */
+export async function executeRemoteReadOnlyMcpTool(
+  userUid: string,
+  serverId: string,
+  toolId: string,
+  args: Record<string, unknown>,
+) {
+  const record = getDiscoveredMcpToolForExecution(userUid, serverId, toolId);
+  if (!record) throw new Error("mcp-tool-not-found");
+  const { tool, server } = record;
+  if (!server.enabled || server.status !== "ready") throw new Error("mcp-server-not-ready");
+  if (tool.status !== "available" || !tool.enabled || tool.risk !== "read") {
+    throw new Error("mcp-tool-not-enabled-for-read-only-execution");
+  }
+  validateRemoteToolArguments(tool.inputSchema, args);
+  const startedAt = new Date().toISOString();
+  const started = Date.now();
+  const safeArgs = redactMcpValue(args) as Record<string, unknown>;
+  const executionId = recordMcpToolExecution({
+    userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+    status: "running", argumentsRedacted: safeArgs, startedAt,
+  });
+  try {
+    const init = await requestMcp(server.endpoint, 1, "initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+    });
+    const protocolVersion = String(init.result?.protocolVersion ?? "");
+    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId);
+    const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId);
+    const result = response.result ?? {};
+    if (result.isError === true) throw new Error("mcp-provider-tool-error");
+    const safeResult = redactMcpValue(result) as Record<string, unknown>;
+    recordMcpToolExecution({
+      id: executionId, userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+      status: "completed", argumentsRedacted: safeArgs, resultRedacted: safeResult,
+      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+    });
+    return { executionId, tool: tool.name, result: safeResult, durationMs: Date.now() - started };
+  } catch (error) {
+    const code = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
+      ? error.message : "mcp-tool-execution-failed";
+    recordMcpToolExecution({
+      id: executionId, userUid, serverId, toolId, deviceId: tool.deviceId ?? undefined,
+      status: "failed", argumentsRedacted: safeArgs, errorCode: code,
+      durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
+    });
+    throw new Error(code);
   }
 }
