@@ -25,6 +25,11 @@ describe("myshell CLI argument parser", () => {
     expect(parsed.flags.get("yes")).toBe(true);
     expect(parsed.flags.get("json")).toBe(true);
   });
+
+  it("ignores the conventional pnpm argument separator", () => {
+    const parsed = parseCliArgs(["--", "version"]);
+    expect(parsed.group).toBe("version");
+  });
 });
 
 describe("agent version metadata", () => {

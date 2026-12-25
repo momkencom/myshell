@@ -27,6 +27,7 @@ export function parseCliArgs(argv: string[]): ParsedCommand {
   const flags = new Map<string, string | boolean>();
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
+    if (token === "--") continue;
     if (!token.startsWith("--")) {
       positional.push(token);
       continue;
