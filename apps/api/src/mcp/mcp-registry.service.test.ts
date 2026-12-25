@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
 vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
 
-import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
-import { executeApprovedRemoteMcpTool, executeRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, registerMcpServer, setDiscoveredMcpToolPolicy } from "@myshell/database";
+import { cancelRemoteMcpExecution, executeApprovedRemoteMcpTool, executeRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
@@ -123,6 +123,52 @@ describe("remote MCP discovery service", () => {
     expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(2);
   });
 
+
+  it("queues asynchronous executions and persists their terminal status", async () => {
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "tools/call") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "async-result" }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({ userUid: uid, name: "async-call-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    await refreshRemoteMcpServer(uid, server.id);
+    const tool = listDiscoveredMcpTools(uid, server.id)[0]!;
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
+    const queued = await executeRemoteMcpTool(uid, server.id, tool.id, { q: "hello" }, undefined, { asynchronous: true });
+    expect(queued).toMatchObject({ status: "queued", tool: "lookup" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const execution = listMcpToolExecutions(uid, server.id).find((item) => item.id === queued.executionId);
+    expect(execution?.status).toBe("completed");
+    expect(execution?.resultRedacted).toMatchObject({ content: [{ text: "async-result" }] });
+  });
+
+  it("cancels an asynchronous execution and persists cancellation", async () => {
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; signal: AbortSignal }) => {
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "tools/call") return await new Promise((resolve, reject) => {
+        if (input.signal.aborted) return reject(new Error("upstream-request-aborted"));
+        input.signal.addEventListener("abort", () => reject(new Error("upstream-request-aborted")), { once: true });
+      });
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({ userUid: uid, name: "async-cancel-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    await refreshRemoteMcpServer(uid, server.id);
+    const tool = listDiscoveredMcpTools(uid, server.id)[0]!;
+    setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
+    const queued = await executeRemoteMcpTool(uid, server.id, tool.id, { q: "hello" }, undefined, { asynchronous: true });
+    if (!queued.executionId) throw new Error("async-execution-id-missing");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const cancelled = cancelRemoteMcpExecution(uid, server.id, queued.executionId);
+    expect(cancelled).toMatchObject({ cancelled: true, status: "cancelled" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(listMcpToolExecutions(uid, server.id).find((item) => item.id === queued.executionId)?.status).toBe("cancelled");
+  });
 
   it("resolves Vault credentials and sends bearer auth on every Streamable HTTP request", async () => {
     const authorizationHeaders: string[] = [];

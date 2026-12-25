@@ -21,12 +21,14 @@ import {
 import { AdminSessionGuard, CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
-import { executeRemoteMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { cancelRemoteMcpExecution, executeRemoteMcpTool, recoverInterruptedRemoteMcpExecutions, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 @UseGuards(LocalSessionGuard)
 @Controller("v1/mcp/servers")
 export class McpRegistryController {
-  constructor(private readonly store: MyShellStore) {}
+  constructor(private readonly store: MyShellStore) {
+    recoverInterruptedRemoteMcpExecutions();
+  }
 
   private resolveCredential = async (uid: string, ref: string) =>
     ref.startsWith("vault:/")
@@ -122,7 +124,7 @@ export class McpRegistryController {
     @CurrentUid() uid: string,
     @Param("id") id: string,
     @Param("toolId") toolId: string,
-    @Body() body: { arguments?: Record<string, unknown> },
+    @Body() body: { arguments?: Record<string, unknown>; asynchronous?: boolean },
   ) {
     const args = body?.arguments ?? {};
     if (!args || typeof args !== "object" || Array.isArray(args)) {
@@ -133,10 +135,24 @@ export class McpRegistryController {
         approvalStore: this.store,
         ...(process.env["APP_URL"]?.trim() ? { approvalBaseUrl: process.env["APP_URL"].trim() } : {}),
         requestedBy: "dashboard",
+        asynchronous: body?.asynchronous === true,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
       if (message === "mcp-tool-not-found") throw new NotFoundException({ error: message });
+      throw new BadRequestException({ error: message });
+    }
+  }
+
+  @Delete(":id/executions/:executionId")
+  cancelExecution(@CurrentUid() uid: string, @Param("id") id: string, @Param("executionId") executionId: string) {
+    try {
+      return cancelRemoteMcpExecution(uid, id, executionId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "mcp-execution-cancel-failed";
+      if (message === "mcp-server-not-found" || message === "mcp-execution-not-found") {
+        throw new NotFoundException({ error: message });
+      }
       throw new BadRequestException({ error: message });
     }
   }

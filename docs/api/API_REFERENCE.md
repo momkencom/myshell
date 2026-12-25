@@ -30,12 +30,13 @@ All routes below require `LocalSessionGuard` unless noted. Data is scoped to the
 | Method | Route | Purpose |
 |---|---|---|
 | GET | `/v1/mcp/servers` | List registered MCP servers (credential references are not returned). |
-| POST | `/v1/mcp/servers` | Register a `streamable-http` or `sse` endpoint; optional `deviceId` must belong to the current workspace and binds write/destructive approvals. Registration validates the URL; SSE refresh is currently unavailable. |
+| POST | `/v1/mcp/servers` | Register a `streamable-http` or `sse` endpoint; optional `deviceId` must belong to the current workspace and binds write/destructive approvals. Registration validates the URL; SSE registration is accepted for forward compatibility, but SSE discovery/execution remains unsupported and fails closed. |
 | POST | `/v1/mcp/servers/:id/refresh` | Initialize a Streamable HTTP server and refresh its discovered tool/schema snapshot. |
 | GET | `/v1/mcp/servers/:id/tools` | List discovered tools and their policy/status metadata. |
 | PATCH | `/v1/mcp/servers/:id/tools/:toolId/policy` | Admin-only (`AdminSessionGuard`): set enabled/risk. Write/destructive classifications are executable only through the owner-approval workflow. |
-| POST | `/v1/mcp/servers/:id/tools/:toolId/call` | Execute an enabled remote tool; write/destructive calls create owner approval requests or require an exact-tool grant. Persist an execution record. |
-| GET | `/v1/mcp/servers/:id/executions` | List recent execution records for a server. |
+| POST | `/v1/mcp/servers/:id/tools/:toolId/call` | Execute an enabled remote tool; write/destructive calls create owner approval requests or require an exact-tool grant. Set `asynchronous: true` to return a queued execution ID immediately and persist its redacted execution record; poll execution history for status. Queued work is process-local and is marked failed after a restart rather than replayed. |
+| GET | `/v1/mcp/servers/:id/executions` | List recent execution records and persisted queued/running/terminal status for a server. |
+| DELETE | `/v1/mcp/servers/:id/executions/:executionId` | Cancel a queued/running asynchronous execution. Terminal executions are left unchanged. |
 | DELETE | `/v1/mcp/servers/:id` | Disable a registered server. |
 
 The primary MCP Streamable HTTP endpoint lists enabled remote read-only tools to tokens with `connections:read`, and enabled write/destructive tools only when the token has both `connections:read` and `connections:execute`. Names are `myshell.remote_mcp.<server-id>.<tool-id>`. Write/destructive calls create a human approval request or require an exact server/tool/schema-version grant. SSE and asynchronous remote job dispatch remain unavailable.
