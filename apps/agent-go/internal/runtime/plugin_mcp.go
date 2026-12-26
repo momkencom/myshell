@@ -106,10 +106,9 @@ func pluginWorkingDirectory(payload map[string]any) (string, error) {
 	}
 	subdir := pluginPayloadString(payload, "workingSubdir", "")
 	if subdir != "" {
-		target := filepath.Clean(filepath.Join(base, subdir))
-		rel, relErr := filepath.Rel(base, target)
-		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return "", errors.New("plugin-subdir-escape-blocked")
+		target, targetErr := resolvePluginSubdirectory(base, subdir)
+		if targetErr != nil {
+			return "", targetErr
 		}
 		base = target
 	}
