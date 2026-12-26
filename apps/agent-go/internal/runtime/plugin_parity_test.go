@@ -10,33 +10,24 @@ import (
 	"myshell/agent-go/internal/config"
 )
 
-func TestUnsupportedPluginOperationsFailClosed(t *testing.T) {
-	policy := config.DevicePolicy{
-		Mode:         "full",
-		ShellEnabled: true,
-	}
-
-	for _, tool := range []string{
-		"plugin.install",
-		"plugin.start",
-		"plugin.restart",
-		"plugin.logs",
+func TestPluginOperationsFailClosedOnMissingRequiredConfiguration(t *testing.T) {
+	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true}
+	for _, test := range []struct {
+		tool string
+		payload map[string]any
+		reason string
+	}{
+		{tool: "plugin.install", payload: map[string]any{"sourceType": "catalog"}, reason: "invalid-plugin-slug"},
+		{tool: "plugin.start", payload: map[string]any{"pluginId": "missing-command"}, reason: "plugin-command-required"},
+		{tool: "plugin.invoke", payload: map[string]any{"pluginId": "unknown", "transport": "unknown"}, reason: "plugin-transport-not-implemented"},
 	} {
-		t.Run(tool, func(t *testing.T) {
-			got := Execute(ExecutionInput{
-				ToolName:      tool,
-				Risk:          "write",
-				Policy:        policy,
-				PluginPayload: map[string]any{"pluginId": "plugin-test"},
-			})
-			if got.Allowed {
-				t.Fatalf("%s must not report success before implementation: %+v", tool, got)
-			}
-			if got.Reason != "plugin-operation-not-implemented" {
-				t.Fatalf("unexpected denial reason for %s: %q", tool, got.Reason)
+		t.Run(test.tool, func(t *testing.T) {
+			got := Execute(ExecutionInput{ToolName: test.tool, Risk: "write", ApprovalGranted: true, Policy: policy, PluginPayload: test.payload})
+			if got.Allowed || got.Reason != test.reason {
+				t.Fatalf("%s must reject incomplete configuration: %+v", test.tool, got)
 			}
 			if got.Output != "" {
-				t.Fatalf("denied %s returned output: %q", tool, got.Output)
+				t.Fatalf("denied %s returned output: %q", test.tool, got.Output)
 			}
 		})
 	}
