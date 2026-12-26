@@ -325,6 +325,17 @@ func executePluginInstall(payload map[string]any) ExecutionOutput {
 				}
 				logs = append(logs, strings.TrimSpace(stdout), strings.TrimSpace(stderr))
 			} else {
+				gitDir := filepath.Join(pluginDir, ".git")
+				if info, statErr := os.Lstat(gitDir); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+					return ExecutionOutput{Allowed: false, Reason: "plugin-git-metadata-symlink-blocked"}
+				}
+				remoteCode, remoteURL, _, remoteErr := runPluginCommand("git", []string{"remote", "get-url", "origin"}, pluginDir, env, 15*time.Second)
+				if remoteErr != nil || remoteCode != 0 {
+					return ExecutionOutput{Allowed: false, Reason: "plugin-git-origin-unavailable"}
+				}
+				if _, validateErr := validatePluginRepositoryURL(strings.TrimSpace(remoteURL)); validateErr != nil {
+					return ExecutionOutput{Allowed: false, Reason: validateErr.Error()}
+				}
 				code, stdout, stderr, runErr := runPluginCommand("git", []string{"pull", "--ff-only"}, pluginDir, env, 2*time.Minute)
 				if runErr != nil || code != 0 {
 					return ExecutionOutput{Allowed: false, Reason: "git-pull-failed"}
