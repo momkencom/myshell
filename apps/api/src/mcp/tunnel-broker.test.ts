@@ -205,8 +205,22 @@ describe("TunnelBrokerService", () => {
 
     const rejectedDuringOutage = await new Promise<boolean>((resolve) => {
       const client = net.connect({ host: "127.0.0.1", port: openRes.tunnel.localPort });
-      client.once("connect", () => { client.destroy(); resolve(false); });
-      client.once("error", () => resolve(true));
+      let settled = false;
+      const finish = (rejected: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        client.destroy();
+        resolve(rejected);
+      };
+      const timeout = setTimeout(() => finish(false), 500);
+      client.once("connect", () => {
+        // The TCP handshake may complete before the broker immediately
+        // destroys the socket while the agent is offline.
+        client.once("close", () => finish(true));
+        client.once("data", () => finish(false));
+      });
+      client.once("error", () => finish(true));
     });
     expect(rejectedDuringOutage).toBe(true);
     expect(getLiveTunnelBrokerCount()).toBe(1);
