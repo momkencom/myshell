@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   BadRequestException,
   Body,
@@ -504,6 +505,80 @@ export class DevicesController {
       agentToken: result.agentToken,
       ...(result.repaired ? { repaired: true } : {}),
     };
+  }
+
+  @Get("agents/policy")
+  async getAgentPolicy(
+    @Headers("authorization") authHeader: string | undefined,
+    @Headers("x-myshell-device-id") declaredDeviceId: string | undefined,
+  ) {
+    const rawToken =
+      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+        ? authHeader.slice("Bearer ".length).trim()
+        : "";
+    const verified = await this.store.verifyAgentToken(rawToken);
+    if (!verified) {
+      throw new UnauthorizedException({ error: "unauthorized-invalid-agent-token" });
+    }
+    if (declaredDeviceId && declaredDeviceId !== verified.deviceId) {
+      throw new UnauthorizedException({ error: "unauthorized-device-mismatch" });
+    }
+    const device = await this.store.getDevice(verified.userUid, verified.deviceId);
+    if (!device || device.status === "revoked") {
+      throw new NotFoundException({ error: "device-not-found-or-revoked" });
+    }
+    const policy = await this.store.getPolicy(verified.userUid, verified.deviceId);
+    if (!policy) throw new NotFoundException({ error: "device-policy-not-found" });
+    const revision = crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ deviceId: verified.deviceId, policy }))
+      .digest("hex");
+    return { deviceId: verified.deviceId, revision, policy };
+  }
+
+  @Post("agents/policy/applied")
+  async acknowledgeAgentPolicy(
+    @Headers("authorization") authHeader: string | undefined,
+    @Body() body: { deviceId?: string; revision?: string },
+  ) {
+    const rawToken =
+      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+        ? authHeader.slice("Bearer ".length).trim()
+        : "";
+    const verified = await this.store.verifyAgentToken(rawToken);
+    if (!verified) {
+      throw new UnauthorizedException({ error: "unauthorized-invalid-agent-token" });
+    }
+    if (body?.deviceId !== verified.deviceId ||
+        typeof body?.revision !== "string" ||
+        !/^[a-f0-9]{64}$/.test(body.revision)) {
+      throw new BadRequestException({ error: "invalid-policy-acknowledgment" });
+    }
+    const device = await this.store.getDevice(verified.userUid, verified.deviceId);
+    if (!device || device.status === "revoked") {
+      throw new NotFoundException({ error: "device-not-found-or-revoked" });
+    }
+    const policy = await this.store.getPolicy(verified.userUid, verified.deviceId);
+    if (!policy) throw new NotFoundException({ error: "device-policy-not-found" });
+    const currentRevision = crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ deviceId: verified.deviceId, policy }))
+      .digest("hex");
+    if (currentRevision !== body.revision) {
+      throw new BadRequestException({ error: "policy-revision-stale" });
+    }
+    await this.store.appendAudit(verified.userUid, {
+      deviceId: verified.deviceId,
+      deviceName: device.name,
+      toolGroup: "security",
+      action: "policy.applied",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `revision=${body.revision}`,
+      actor: verified.deviceId,
+      lifecycleState: "completed",
+    });
+    return { ok: true, deviceId: verified.deviceId, revision: body.revision };
   }
 
   @Post("agents/heartbeat")

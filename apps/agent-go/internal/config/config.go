@@ -158,6 +158,7 @@ var (
 	allowedPolicyModes = map[string]bool{
 		"read-only": true,
 		"workspace": true,
+		"restricted": true,
 		"full":      true,
 	}
 )

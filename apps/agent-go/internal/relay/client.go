@@ -156,11 +156,13 @@ type Client struct {
 	GetPolicy     func() config.DevicePolicy
 	OnState       func(state string)
 	OnUpgraded    func()
+	OnPolicySyncError func(error)
 	tunnelManager *runtime.TunnelManager
 	mu            sync.Mutex
 	consumed      map[string]int64
 	activeExecs   int
 	maxConcurrent int
+	policyRevision string
 }
 
 func (c *Client) resolvedVersion() string {
@@ -329,6 +331,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if err := c.completeSocketProof(conn); err != nil {
 		return err
 	}
+	c.syncPolicy(ctx)
 	c.emitState("connected")
 
 	done := make(chan struct{})
@@ -365,6 +368,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				c.syncPolicy(ctx)
 				if err := sendHeartbeat(); err != nil {
 					_ = conn.Close(1011, "heartbeat-write-failed")
 					return
@@ -425,6 +429,19 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 		c.dispatchExecute(conn, msg.Envelope)
 	}
+}
+
+func (c *Client) syncPolicy(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	revision, err := syncCloudPolicy(ctx, c.Creds, c.policyRevision)
+	if err != nil {
+		if c.OnPolicySyncError != nil {
+			c.OnPolicySyncError(err)
+		}
+		return
+	}
+	c.policyRevision = revision
 }
 
 func (c *Client) pruneConsumedLocked(nowMs int64) {
