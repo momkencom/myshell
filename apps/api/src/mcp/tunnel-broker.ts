@@ -145,7 +145,7 @@ async function teardownBroker(
       approvalGranted: true,
       source: "internal" as const,
       policy: {
-        mode: "read-only" as const,
+        mode: "restricted" as const,
         shellEnabled: false,
         allowedPaths: [],
         blockedCommands: [],
@@ -258,7 +258,7 @@ export async function openLocalTunnelBroker(params: {
       }),
       approvalGranted: true,
       source: "internal" as const,
-      policy: params.device.policy,
+      policy: { ...params.device.policy, mode: "restricted" as const, shellEnabled: false },
     });
     const probeRes = await params.relay.dispatchToLiveAgent(probeEnvelope, 5_000);
     if (probeRes.result?.allowed && probeRes.result.output) {
