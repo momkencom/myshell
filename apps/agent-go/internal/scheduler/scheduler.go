@@ -210,7 +210,14 @@ func ExecuteSchedule(sc localdb.Schedule, store *localdb.Store, syncCreds *confi
 	} else if status == "fail" {
 		level = "error"
 	}
-	_ = store.AppendLog(level, "schedule:"+sc.ID, summary)
+	_ = store.AppendAudit(localdb.LogEntry{
+		Level:     level,
+		Component: "schedule:" + sc.ID,
+		Actor:     "scheduler",
+		Action:    sc.Kind,
+		Decision:  status,
+		Message:   summary,
+	})
 	return run
 }
 

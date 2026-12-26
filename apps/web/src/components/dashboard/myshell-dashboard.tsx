@@ -70,9 +70,7 @@ import {
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
-import { ServiceConnectionsSection } from "./service-connections-section";
-import { McpToolSuiteSection } from "./mcp-tool-suite-section";
-import { McpServerRegistrySection } from "./mcp-server-registry-section";
+import { McpConnectionsPage } from "./mcp/mcp-connections-page";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -1687,11 +1685,7 @@ export function MyShellDashboard() {
                   />
                 )}
                 {activeTab === "mcpConnections" && (
-                  <>
-                    <McpServerRegistrySection />
-                    <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
-                    <McpToolSuiteSection devices={overview.devices} />
-                  </>
+                  <McpConnectionsPage devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "telemetry" && (
                   <TelemetrySection

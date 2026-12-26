@@ -111,12 +111,13 @@ func postPairSetup(creds config.Credentials) {
 		fmt.Fprintf(os.Stderr, "Warning: unable to initialize local store: %v\n", err)
 		return
 	}
+	defer store.Close()
 	runs, err := scheduler.SetupDefaults(store, true, &creds)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: unable to configure default schedules: %v\n", err)
 		return
 	}
-	fmt.Printf("Configured %d local scheduled health checks (stored in %s)\n", len(runs), store.Dir())
+	fmt.Printf("Configured %d local scheduled health checks (SQLite DB: %s)\n", len(runs), store.DBPath())
 }
 
 func saveSelectedPolicy(fullAccess bool, readOnly bool, allowedPaths string) error {
@@ -434,13 +435,28 @@ func cmdRun() error {
 	var store *localdb.Store
 	if s, err := localdb.OpenDefault(); err == nil {
 		store = s
-		_ = store.AppendLog("info", "agent", "Starting myshell relay agent")
+		defer store.Close()
+		_ = store.AppendAudit(localdb.LogEntry{
+			Level:     "info",
+			Component: "agent",
+			Actor:     creds.DeviceID,
+			Action:    "agent.start",
+			Decision:  "ok",
+			Message:   "Starting myshell relay agent",
+		})
 		scheduler.StartLoop(ctx, store, creds)
 	}
 	client.OnState = func(state string) {
 		fmt.Printf("[%s] relay=%s device=%s\n", time.Now().UTC().Format(time.RFC3339), state, creds.DeviceID)
 		if store != nil {
-			_ = store.AppendLog("info", "relay", "state="+state)
+			_ = store.AppendAudit(localdb.LogEntry{
+				Level:     "info",
+				Component: "relay",
+				Actor:     creds.DeviceID,
+				Action:    "relay.state",
+				Decision:  state,
+				Message:   "state=" + state,
+			})
 		}
 	}
 	return client.Run(ctx)
@@ -452,9 +468,19 @@ func cmdDiscover(args []string) error {
 	_ = fs.Parse(args)
 
 	snap := discovery.Scan("")
+	var cachedRuns []localdb.TaskRun
 	if store, err := localdb.OpenDefault(); err == nil {
 		_ = store.SaveDiscovery(snap)
-		_ = store.AppendLog("info", "discovery", fmt.Sprintf("Scanned %d local assets", len(snap.Assets)))
+		_ = store.AppendAudit(localdb.LogEntry{
+			Level:     "info",
+			Component: "discovery",
+			Actor:     "cli",
+			Action:    "discover.scan",
+			Decision:  "ok",
+			Message:   fmt.Sprintf("Scanned %d local assets", len(snap.Assets)),
+		})
+		cachedRuns = store.ListTaskRuns(20, "")
+		_ = store.Close()
 	}
 	mcpCnt, skillCnt, cliCnt := 0, 0, 0
 	for _, a := range snap.Assets {
@@ -468,7 +494,7 @@ func cmdDiscover(args []string) error {
 		}
 		fmt.Printf("  %-10s %-22s %s (%s)\n", a.Kind, a.Name, a.SourcePath, a.SourceLabel)
 	}
-	fmt.Printf("Discovered %d MCP servers, %d skills, %d CLI tools\n", mcpCnt, skillCnt, cliCnt)
+	fmt.Printf("Discovered %d MCP servers, %d skills, %d CLIs\n", mcpCnt, skillCnt, cliCnt)
 	for _, w := range snap.Warnings {
 		fmt.Printf("Warning: %s\n", w)
 	}
@@ -477,11 +503,7 @@ func cmdDiscover(args []string) error {
 		if err != nil {
 			return err
 		}
-		var runs []localdb.TaskRun
-		if store, err := localdb.OpenDefault(); err == nil {
-			runs = store.ListTaskRuns(20, "")
-		}
-		if err := discovery.SyncToGateway(creds, snap, runs); err != nil {
+		if err := discovery.SyncToGateway(creds, snap, cachedRuns); err != nil {
 			return err
 		}
 		fmt.Println("Synced redacted discovery snapshot to gateway (awaiting owner approval).")
@@ -494,11 +516,12 @@ func cmdSchedule(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	if err := store.SeedDefaultSchedules(scheduler.DefaultSchedules()); err != nil {
 		return err
 	}
 	if len(args) == 0 || args[0] == "list" {
-		fmt.Printf("Local store: %s\n", store.Dir())
+		fmt.Printf("SQLite store: %s\n", store.DBPath())
 		for _, sc := range store.ListSchedules() {
 			state := "enabled"
 			if !sc.Enabled {
@@ -581,13 +604,18 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer store.Close()
 	entries := store.TailLogs(*limit, strings.TrimSpace(*level))
 	if len(entries) == 0 {
-		fmt.Println("No local logs recorded yet.")
+		fmt.Println("No local audit logs recorded yet.")
 		return nil
 	}
 	for _, e := range entries {
-		fmt.Printf("[%s] %-5s %-22s %s\n", e.Timestamp, e.Level, e.Component, e.Message)
+		meta := e.Component
+		if e.Action != "" {
+			meta += " (" + e.Action + ")"
+		}
+		fmt.Printf("[%s] %-5s %-28s %s\n", e.Timestamp, e.Level, meta, e.Message)
 	}
 	return nil
 }

@@ -163,7 +163,10 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     expect(manifests.mcpUrl).toBe("https://shell.momken.com/mcp");
     expect(manifests.codexPlugin.skills).toBe("./skills/");
     expect(manifests.codexPlugin.mcpServers).toBe("./.mcp.json");
+    expect(manifests.aiPlugin.schema_version).toBe("v1");
+    expect(manifests.aiPlugin.mcp.url).toBe("https://shell.momken.com/mcp");
     expect(manifests.skills.length).toBe(3);
+    expect(manifests.widgets.length).toBe(3);
 
     const clients = buildClientSetupConfigs(origin);
     expect(clients.chatgpt.mcpUrl).toBe("https://shell.momken.com/mcp");
@@ -177,7 +180,15 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     expect(zip.readUInt32LE(0)).toBe(0x04034b50);
     const zipText = zip.toString("utf8");
     expect(zipText).toContain(".codex-plugin/plugin.json");
+    expect(zipText).toContain(".well-known/ai-plugin.json");
+    expect(zipText).toContain("clients/chatgpt-connector.json");
+    expect(zipText).toContain("clients/codex-config.toml");
+    expect(zipText).toContain("clients/claude-desktop.json");
+    expect(zipText).toContain("clients/gemini-settings.json");
     expect(zipText).toContain("skills/myshell-discovery/SKILL.md");
+    expect(zipText).toContain("widgets/device-fleet.html");
+    expect(zipText).toContain("widgets/discovery-review.html");
+    expect(zipText).toContain("widgets/health-checks.html");
     expect(zipText).toContain("https://shell.momken.com/mcp");
   });
 

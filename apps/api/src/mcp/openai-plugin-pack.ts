@@ -1,8 +1,10 @@
 /**
  * OpenAI / Codex / portable Agent Plugin manifests, bundled SKILL.md pack,
  * client setup configurations (ChatGPT, Codex, Claude, Gemini, Generic),
- * and a zero-dependency pure-Node ZIP builder.
+ * interactive ui:// MCP Apps widgets, and a zero-dependency pure-Node ZIP builder.
  */
+
+import { MYSHELL_UI_RESOURCES } from "./mcp-apps-ui.js";
 
 export interface BundledSkillFile {
   slug: string;
@@ -95,11 +97,33 @@ export function buildPluginManifests(origin: string) {
     },
   };
 
+  const aiPlugin = {
+    schema_version: "v1",
+    name_for_human: "MyShell",
+    name_for_model: "myshell",
+    description_for_human:
+      "Connect AI assistants to MyShell devices, discovery reviews, and scheduled diagnostics.",
+    description_for_model: codexPlugin.description,
+    auth: { type: "bearer" },
+    mcp: {
+      url: mcpUrl,
+      transport: "streamable-http",
+      protocol_version: "2025-11-25",
+    },
+    widgets: MYSHELL_UI_RESOURCES.map((w) => ({
+      uri: w.uri,
+      name: w.name,
+      mimeType: w.mimeType,
+      path: `widgets/${w.uri.replace("ui://myshell/", "")}`,
+    })),
+  };
+
   return {
     origin: cleanOrigin,
     mcpUrl,
     codexPlugin,
     portablePlugin,
+    aiPlugin,
     mcpJson,
     skills: MYSHELL_BUNDLED_SKILLS.map((s) => ({
       slug: s.slug,
@@ -107,6 +131,7 @@ export function buildPluginManifests(origin: string) {
       description: s.description,
       path: `skills/${s.slug}/SKILL.md`,
     })),
+    widgets: aiPlugin.widgets,
   };
 }
 
@@ -229,17 +254,28 @@ function crc32(buf: Buffer): number {
 
 export function buildPluginZipBuffer(origin: string): Buffer {
   const manifests = buildPluginManifests(origin);
+  const clients = buildClientSetupConfigs(origin);
   const files: Array<{ name: string; content: string }> = [
     { name: "plugin.json", content: JSON.stringify(manifests.portablePlugin, null, 2) + "\n" },
     { name: ".codex-plugin/plugin.json", content: JSON.stringify(manifests.codexPlugin, null, 2) + "\n" },
+    { name: ".well-known/ai-plugin.json", content: JSON.stringify(manifests.aiPlugin, null, 2) + "\n" },
     { name: ".mcp.json", content: JSON.stringify(manifests.mcpJson, null, 2) + "\n" },
+    { name: "clients/chatgpt-connector.json", content: clients.chatgpt.snippet + "\n" },
+    { name: "clients/codex-config.toml", content: clients.codex.snippet },
+    { name: "clients/claude-desktop.json", content: clients.claude.snippet + "\n" },
+    { name: "clients/gemini-settings.json", content: clients.gemini.snippet + "\n" },
+    { name: "clients/mcp-streamable-http.json", content: clients.generic.snippet + "\n" },
     ...MYSHELL_BUNDLED_SKILLS.map((s) => ({
       name: `skills/${s.slug}/SKILL.md`,
       content: s.markdown,
     })),
+    ...MYSHELL_UI_RESOURCES.map((w) => ({
+      name: `widgets/${w.uri.replace("ui://myshell/", "")}`,
+      content: w.html,
+    })),
     {
       name: "README.md",
-      content: `# MyShell MCP Plugin\n\nMCP Endpoint: ${manifests.mcpUrl}\n\nReplace \`msh_tok_YOUR_TOKEN\` in \`.mcp.json\` with a scoped token generated inside MyShell.\n`,
+      content: `# MyShell MCP Plugin\n\nMCP Endpoint: ${manifests.mcpUrl}\n\nIncludes:\n- OpenAI / Codex plugin manifests (\`plugin.json\`, \`.codex-plugin/plugin.json\`, \`.well-known/ai-plugin.json\`)\n- Client configs under \`clients/\` for ChatGPT, Codex CLI, Claude Desktop/Code, Gemini CLI, and Streamable HTTP\n- 3 workflow playbooks under \`skills/*/SKILL.md\`\n- Interactive \`ui://\` MCP Apps HTML widgets under \`widgets/\`\n\nReplace \`msh_tok_YOUR_TOKEN\` with a scoped Bearer token generated inside MyShell.\n`,
     },
   ];
 

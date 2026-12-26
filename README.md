@@ -1,38 +1,49 @@
 # MyShell
 
-Your AI. Your Machines. Your Control.
+> **Your AI. Your Machines. Your Control.**
 
-MyShell is a cloud-hosted control plane for user-owned Linux, Windows and macOS devices. Agents connect outbound; device-side policy remains authoritative and cannot be weakened by cloud requests.
+MyShell is an open, trust-gated control plane and Model Context Protocol (MCP) gateway for user-owned Linux, Windows, and macOS devices. Agents connect outbound via WebSocket/HTTPS; local device policy remains strictly authoritative and cannot be weakened by cloud control plane requests.
 
-**Current scope:** SQLite-backed dashboard and API foundation with local email/password authentication. Remote command execution remains disabled in this foundation build. This is a Development preview, not a production release.
+---
 
-## Monorepo
-- `apps/api` — account, device, policy and job API
-- `apps/mcp` — remote MCP Streamable HTTP foundation
-- `apps/agent` — cross-platform device agent
-- `apps/web` — SaaS dashboard
-- `packages/contracts` — shared protocol types
-- `packages/security` — local policy primitives
-- `packages/database` — SQLite-backed Drizzle repository
-- `packages/relay` — authenticated cloud/device relay
-- `packages/platform-adapters` — OS adapters
-- `docs` — architecture and security decisions
+## Architecture & Monorepo Structure
 
-## Account security
+- **`apps/api/`** — NestJS backend powering authentication, device enrollments, scoped MCP tokens, vault-backed read-only database connections, local asset discovery (HTTP & stdio MCP servers, skills, CLIs), alerts, uptime checks, cost trackers, encrypted backups, ephemeral loopback tunnels, and remote desktop capture.
+- **`apps/web/`** — Next.js 15+ App Router SaaS dashboard with a modular, tabbed MCP Tool Suite (`/mcp-connections`), Dialog and Sheet CRUD workflows, and OpenAI / Codex plugin bundle zip downloads.
+- **`apps/admin/`** — Dedicated admin portal for live WebSocket device health telemetry and latency sparklines with CSS hover transitions.
+- **`apps/agent-go/`** — Pure-Go 1.27+ (`CGO_ENABLED=0`) lightweight client daemon featuring terminal QR code pairing (e.g. `2HYD-3DJD3`), automated scheduling checks (toolchain, MCP configs, disk health, agent telemetry), local SQLite storage (`modernc.org/sqlite`) for logs and task results, and local MCP asset discovery.
+- **`packages/contracts/`** — Shared TypeScript protocol interfaces and type contracts.
+- **`packages/database/`** — SQLite / PostgreSQL Drizzle ORM schema definitions and migration scripts.
+- **`packages/relay/`** — Authenticated cloud/device WebSocket relay tunnel protocol.
+- **`packages/security/`** — Policy evaluation and read-only enforcement primitives.
+- **`packages/platform-adapters/`** — OS adapter interfaces.
 
-Users can change their password from the key icon in the dashboard account area. The change endpoint verifies the current password, requires a new password of at least 12 characters, revokes all previous sessions for that account, and issues a replacement session cookie. Password reset by email and MFA are not yet available; this branch is not a production authentication release.
+---
 
-## Development
-Requirements: Node.js 24+ and pnpm 10+.
+## OpenAI, ChatGPT, Codex, Claude & Gemini Plugin Integration
+
+MyShell fully complies with the OpenAI Developer Plugin and Model Context Protocol specifications:
+
+1. **Manifests & Configs**:
+   - `GET /v1/mcp/plugin-manifest` — Returns portable (`plugin.json`), Codex (`.codex-plugin/plugin.json`), ChatGPT (`.well-known/ai-plugin.json`), and `.mcp.json` specifications.
+   - `GET /v1/mcp/plugin-pack.zip` — Downloads a complete ZIP archive containing all manifests, client setup configuration snippets (`clients/`), bundled `SKILL.md` playbooks (`skills/`), and interactive `ui://` MCP Apps UI widgets (`widgets/`).
+2. **Supported Clients**:
+   - **ChatGPT Apps & Connectors**: Streamable HTTP endpoint with Bearer token auth and interactive `ui://` chat UI widgets.
+   - **OpenAI Codex CLI & Plugin**: Native TOML config snippet and bundled skill pack.
+   - **Claude Desktop & Claude Code**: SSE / Streamable HTTP config snippet.
+   - **Gemini CLI**: JSON settings snippet.
+   - **Generic MCP Clients**: Full 2025-11-25 MCP protocol support.
+
+---
+
+## Development & Build
 
 ```sh
 corepack enable
 pnpm install
-pnpm typecheck
-pnpm --filter @myshell/web build
-pnpm test
+pnpm dev
 ```
 
-SQLite is stored at `SQLITE_PATH` (default `./data/myshell.sqlite`). The Docker Compose deployment mounts a named volume at `/app/data`. Set `NODE_ENV=production` behind HTTPS so session cookies are Secure.
-
-Secrets belong in environment variables and must never be committed. New devices default to read-only. Shell execution is disabled in this foundation build.
+- **Build**: `npm run build`
+- **Lint / Typecheck**: `npm run lint`
+- **Test**: `npm test`

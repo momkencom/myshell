@@ -5,6 +5,7 @@ import {
   Activity,
   Ban,
   Check,
+  ChevronRight,
   Radar,
   RefreshCw,
   Search,
@@ -21,6 +22,14 @@ import type {
 } from "@myshell/contracts";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 
 type DeviceLite = {
   id: string;
@@ -83,7 +92,11 @@ function errorMessage(data: unknown, fallback: string) {
     : fallback;
 }
 
-export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?: () => void }) {
+export function DiscoveredAssetsPanel({
+  onGatewayChanged,
+}: {
+  onGatewayChanged?: (() => Promise<void> | void) | undefined;
+}) {
   const { locale } = useLocale();
   const { user } = useAuth();
   const ar = locale === "ar";
@@ -100,6 +113,13 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
   const [loading, setLoading] = React.useState(true);
   const [scanning, setScanning] = React.useState(false);
   const [busyAssetId, setBusyAssetId] = React.useState<string | null>(null);
+  const [inspectedAssetId, setInspectedAssetId] = React.useState<string | null>(null);
+  const [inspectedRun, setInspectedRun] = React.useState<DeviceTaskRunRecord | null>(null);
+
+  const inspectedAsset = React.useMemo(
+    () => assets.find((a) => a.id === inspectedAssetId) ?? null,
+    [assets, inspectedAssetId],
+  );
 
   const loadAll = React.useCallback(async () => {
     try {
@@ -262,6 +282,7 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
           <Button
             size="sm"
             variant="outline"
+            className="whitespace-nowrap"
             disabled={scanning || !selectedDeviceId}
             onClick={() => void handleScan()}
           >
@@ -402,14 +423,12 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                   (asset.command
                     ? `${asset.command}${asset.args?.length ? ` ${asset.args.join(" ")}` : ""}`
                     : asset.sourcePath);
-                const keyNames = [
-                  ...(asset.envKeyNames ?? []),
-                  ...(asset.headerNames ?? []),
-                ];
+                const keyNames = [...(asset.envKeyNames ?? []), ...(asset.headerNames ?? [])];
                 return (
                   <li
                     key={asset.id}
-                    className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-start sm:justify-between hover:bg-muted/20 transition-colors"
+                    onClick={() => setInspectedAssetId(asset.id)}
+                    className="flex cursor-pointer flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-start sm:justify-between hover:bg-muted/20 transition-colors"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -430,10 +449,7 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                         )}
                       </div>
 
-                      <p
-                        className="break-all font-mono text-xs text-muted-foreground"
-                        dir="ltr"
-                      >
+                      <p className="break-all font-mono text-xs text-muted-foreground" dir="ltr">
                         {detail}
                       </p>
 
@@ -448,9 +464,7 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                             </span>
                           </>
                         )}
-                        {asset.linkedServerId && (
-                          <> · {ar ? "مسجّل في البوابة" : "Registered in gateway"}</>
-                        )}
+                        {asset.linkedServerId && <> · {ar ? "مسجّل في البوابة" : "Registered in gateway"}</>}
                       </p>
 
                       {asset.kind === "mcp_stdio" && !user?.isAdmin && asset.status === "pending" && (
@@ -462,7 +476,10 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                       )}
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div
+                      className="flex shrink-0 flex-wrap items-center gap-1.5"
+                      onClick={(event) => event.stopPropagation()}
+                    >
                       {asset.status !== "approved" && (
                         <Button
                           size="sm"
@@ -496,6 +513,14 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                           {ar ? "تعطيل" : "Disable"}
                         </Button>
                       )}
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label={ar ? "عرض التفاصيل" : "Inspect asset"}
+                        onClick={() => setInspectedAssetId(asset.id)}
+                      >
+                        <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+                      </Button>
                     </div>
                   </li>
                 );
@@ -510,8 +535,8 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
           </p>
           <p className="text-xs text-muted-foreground">
             {ar
-              ? "بعد الاقتران ينشئ agent-go قاعدة بيانات محلية ويفحص الأدوات وإعدادات MCP والمساحة وصحة الوكيل تلقائياً."
-              : "After pairing, agent-go automatically schedules toolchain, MCP config, disk, and agent health checks into its local embedded store."}
+              ? "بعد الاقتران ينشئ agent-go قاعدة بيانات SQLite محلية ويفحص الأدوات وإعدادات MCP والمساحة وصحة الوكيل تلقائياً."
+              : "After pairing, agent-go automatically schedules toolchain, MCP config, disk, and agent health checks into its embedded SQLite store."}
           </p>
         </div>
       ) : (
@@ -529,7 +554,11 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
             </thead>
             <tbody className="divide-y divide-border">
               {taskRuns.map((run) => (
-                <tr key={run.id} className="hover:bg-muted/20 transition-colors">
+                <tr
+                  key={run.id}
+                  onClick={() => setInspectedRun(run)}
+                  className="cursor-pointer hover:bg-muted/20 transition-colors"
+                >
                   <td className="px-5 py-2.5 font-medium text-foreground whitespace-nowrap">
                     <span className="inline-flex items-center gap-1.5">
                       {run.kind === "toolchain" ? (
@@ -548,9 +577,7 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
                   <td className={`px-4 py-2.5 font-medium uppercase whitespace-nowrap ${taskStatusClass(run.status)}`}>
                     {run.status}
                   </td>
-                  <td className="px-4 py-2.5 text-muted-foreground max-w-md truncate">
-                    {run.summary}
-                  </td>
+                  <td className="px-4 py-2.5 text-muted-foreground max-w-md truncate">{run.summary}</td>
                   <td className="px-4 py-2.5 text-end font-mono tabular-nums text-muted-foreground whitespace-nowrap">
                     {run.durationMs} ms
                   </td>
@@ -563,6 +590,181 @@ export function DiscoveredAssetsPanel({ onGatewayChanged }: { onGatewayChanged?:
           </table>
         </div>
       )}
+
+      {/* Discovered Asset Detail Sheet */}
+      <Sheet open={Boolean(inspectedAsset)} onOpenChange={(open) => !open && setInspectedAssetId(null)}>
+        <SheetContent side="right" className="w-full sm:max-w-xl overflow-y-auto">
+          {inspectedAsset && (
+            <>
+              <SheetHeader className="border-b border-border pb-4 pe-10">
+                <SheetTitle className="flex items-center gap-2 text-base">
+                  <span
+                    className={`inline-block size-2 rounded-full ${statusDotClass(inspectedAsset.status)}`}
+                    aria-hidden="true"
+                  />
+                  <span>{inspectedAsset.name}</span>
+                </SheetTitle>
+                <SheetDescription>
+                  {kindLabel(inspectedAsset.kind, ar)} · {statusLabel(inspectedAsset.status, ar)}
+                  {inspectedAsset.version ? ` · v${inspectedAsset.version}` : ""}
+                </SheetDescription>
+              </SheetHeader>
+
+              <div className="space-y-4 p-4 text-xs">
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-muted-foreground">{ar ? "الجهاز" : "Device"}</dt>
+                    <dd className="mt-0.5 font-medium text-foreground">
+                      {deviceNameById.get(inspectedAsset.deviceId) ?? inspectedAsset.deviceId}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{ar ? "مصدر الاكتشاف" : "Source"}</dt>
+                    <dd className="mt-0.5 font-medium text-foreground">{inspectedAsset.sourceLabel}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-muted-foreground">{ar ? "المسار المصدري" : "Source path"}</dt>
+                    <dd className="mt-0.5 break-all rounded bg-muted/50 px-2.5 py-1.5 font-mono" dir="ltr">
+                      {inspectedAsset.sourcePath}
+                    </dd>
+                  </div>
+                  {inspectedAsset.endpointUrl && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-muted-foreground">{ar ? "نقطة النهاية" : "Endpoint URL"}</dt>
+                      <dd className="mt-0.5 break-all rounded bg-muted/50 px-2.5 py-1.5 font-mono" dir="ltr">
+                        {inspectedAsset.endpointUrl}
+                      </dd>
+                    </div>
+                  )}
+                  {inspectedAsset.command && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-muted-foreground">{ar ? "أمر التشغيل" : "Command"}</dt>
+                      <dd className="mt-0.5 break-all rounded bg-muted/50 px-2.5 py-1.5 font-mono" dir="ltr">
+                        {inspectedAsset.command}
+                        {inspectedAsset.args?.length ? ` ${inspectedAsset.args.join(" ")}` : ""}
+                      </dd>
+                    </div>
+                  )}
+                  {(inspectedAsset.envKeyNames?.length || inspectedAsset.headerNames?.length) ? (
+                    <div className="sm:col-span-2">
+                      <dt className="text-muted-foreground">
+                        {ar ? "أسماء المفاتيح والترويسات (القيم مخفية محلياً)" : "Redacted env / header keys (secret values never uploaded)"}
+                      </dt>
+                      <dd className="mt-0.5 font-mono text-foreground" dir="ltr">
+                        {[...(inspectedAsset.envKeyNames ?? []), ...(inspectedAsset.headerNames ?? [])].join(", ")}
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div>
+                    <dt className="text-muted-foreground">{ar ? "آخر رصد" : "Last seen"}</dt>
+                    <dd className="mt-0.5 font-mono tabular-nums">
+                      {new Date(inspectedAsset.lastSeenAt).toLocaleString()}
+                    </dd>
+                  </div>
+                  {inspectedAsset.linkedServerId && (
+                    <div>
+                      <dt className="text-muted-foreground">{ar ? "معرّف البوابة المرتبط" : "Linked gateway server"}</dt>
+                      <dd className="mt-0.5 font-mono">{inspectedAsset.linkedServerId}</dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+
+              <SheetFooter className="border-t border-border sm:flex-row sm:justify-end">
+                {inspectedAsset.status !== "approved" && (
+                  <Button
+                    size="sm"
+                    disabled={busyAssetId === inspectedAsset.id}
+                    onClick={() => void handleReview(inspectedAsset, "approved")}
+                  >
+                    <Check className="me-1.5 size-3.5" aria-hidden="true" />
+                    {ar ? "موافقة وتفعيل" : "Approve"}
+                  </Button>
+                )}
+                {inspectedAsset.status === "pending" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAssetId === inspectedAsset.id}
+                    onClick={() => void handleReview(inspectedAsset, "rejected")}
+                  >
+                    <X className="me-1.5 size-3.5" aria-hidden="true" />
+                    {ar ? "رفض" : "Reject"}
+                  </Button>
+                )}
+                {inspectedAsset.status === "approved" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAssetId === inspectedAsset.id}
+                    onClick={() => void handleReview(inspectedAsset, "disabled")}
+                  >
+                    <Ban className="me-1.5 size-3.5" aria-hidden="true" />
+                    {ar ? "تعطيل" : "Disable"}
+                  </Button>
+                )}
+              </SheetFooter>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      {/* Scheduled Task Run Detail Sheet */}
+      <Sheet open={Boolean(inspectedRun)} onOpenChange={(open) => !open && setInspectedRun(null)}>
+        <SheetContent side="right" className="w-full sm:max-w-xl overflow-y-auto">
+          {inspectedRun && (
+            <>
+              <SheetHeader className="border-b border-border pb-4 pe-10">
+                <SheetTitle className="flex items-center gap-2 text-base">
+                  <span>{inspectedRun.scheduleName}</span>
+                </SheetTitle>
+                <SheetDescription>
+                  {deviceNameById.get(inspectedRun.deviceId) ?? inspectedRun.deviceId} ·{" "}
+                  <span className={`font-semibold uppercase ${taskStatusClass(inspectedRun.status)}`}>
+                    {inspectedRun.status}
+                  </span>{" "}
+                  · {inspectedRun.durationMs} ms
+                </SheetDescription>
+              </SheetHeader>
+
+              <div className="space-y-4 p-4 text-xs">
+                <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-1">
+                  <p className="font-medium text-foreground">{inspectedRun.summary}</p>
+                  <p className="text-[11px] font-mono text-muted-foreground tabular-nums">
+                    {new Date(inspectedRun.startedAt).toLocaleString()} →{" "}
+                    {new Date(inspectedRun.finishedAt).toLocaleString()}
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="font-semibold text-foreground">
+                    {ar ? "تفاصيل الفحص" : "Check findings"}
+                  </h4>
+                  {(inspectedRun.findings ?? []).length === 0 ? (
+                    <p className="text-muted-foreground">
+                      {ar ? "لا توجد نتائج فرعية مسجلة." : "No individual finding rows recorded for this run."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border rounded-lg border border-border">
+                      {(inspectedRun.findings ?? []).map((f, index) => (
+                        <div key={`${f.label}-${index}`} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="font-mono font-medium text-foreground">{f.label}</p>
+                            {f.detail && <p className="mt-0.5 break-all text-muted-foreground">{f.detail}</p>}
+                          </div>
+                          <span className={`shrink-0 font-semibold uppercase ${taskStatusClass(f.status)}`}>
+                            {f.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
     </section>
   );
 }
