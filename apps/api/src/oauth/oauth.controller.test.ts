@@ -62,7 +62,7 @@ describe("MCP OAuth resource metadata and scopes", () => {
   it("publishes full 25-scope and 130-tool metadata via getSupportedScopes", () => {
     const { controller } = controllerWithStore();
     const meta = controller.getSupportedScopes();
-    expect(meta.totalTools).toBe(132);
+    expect(meta.totalTools).toBe(138);
     expect(meta.scopes.length).toBe(MCP_SUPPORTED_SCOPES.length);
   });
 

@@ -17,7 +17,7 @@ interface CacheEntry<T> {
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const HTTP_TIMEOUT_MS = 20_000;
 const HTTP_DETAIL_TIMEOUT_MS = 10_000;
-const SKILLS_API_BASE = "https://www.skills.sh";
+const SKILLS_API_BASE = "https://skills.sh";
 const SOURCE_SLUG_PATTERN = /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._-]{1,100}$/;
 const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 

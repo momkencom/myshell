@@ -59,6 +59,19 @@ export function DevicesSection({
   const [platformFilter, setPlatformFilter] = React.useState<"all" | Platform>("all");
   const [modeFilter, setModeFilter] = React.useState<"all" | DeviceMode>("all");
   const [latestReleaseVersion, setLatestReleaseVersion] = React.useState<string | null>(null);
+  const [density, setDensity] = React.useState<"compact" | "normal" | "relaxed">(() => {
+    if (typeof window !== "undefined") {
+      const saved = localStorage.getItem("myshell_devices_table_density");
+      if (saved === "compact" || saved === "normal" || saved === "relaxed") return saved;
+    }
+    return "normal";
+  });
+
+  React.useEffect(() => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("myshell_devices_table_density", density);
+    }
+  }, [density]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -177,22 +190,47 @@ export function DevicesSection({
         <p className="text-xs text-muted-foreground tabular-nums" role="status" aria-live="polite">
           {filtered.length} / {devices.length} {t.filters.results}
         </p>
-        {(search || statusFilter !== "all" || platformFilter !== "all" || modeFilter !== "all") && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSearch("");
-              setStatusFilter("all");
-              setPlatformFilter("all");
-              setModeFilter("all");
-            }}
-            className="min-h-[36px]"
-          >
-            {t.actions.clearFilters}
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {/* Table Density Toggle */}
+          <div role="group" aria-label={t.table.density} className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5 text-xs">
+            {(["compact", "normal", "relaxed"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDensity(d)}
+                aria-pressed={density === d}
+                className={`min-h-[32px] px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  density === d
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {d === "compact"
+                  ? t.table.densityCompact
+                  : d === "normal"
+                    ? t.table.densityNormal
+                    : t.table.densityRelaxed}
+              </button>
+            ))}
+          </div>
+
+          {(search || statusFilter !== "all" || platformFilter !== "all" || modeFilter !== "all") && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setStatusFilter("all");
+                setPlatformFilter("all");
+                setModeFilter("all");
+              }}
+              className="min-h-[36px]"
+            >
+              {t.actions.clearFilters}
+            </Button>
+          )}
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -299,12 +337,19 @@ export function DevicesSection({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((device) => (
-                  <TableRow
-                    key={device.id}
-                    onClick={() => router.push(`/devices/${encodeURIComponent(device.id)}`)}
-                    className="h-12 cursor-pointer"
-                  >
+                {filtered.map((device) => {
+                  const rowHeight =
+                    density === "compact"
+                      ? "h-9 py-1"
+                      : density === "relaxed"
+                        ? "h-16 py-3"
+                        : "h-12 py-2";
+                  return (
+                    <TableRow
+                      key={device.id}
+                      onClick={() => router.push(`/devices/${encodeURIComponent(device.id)}`)}
+                      className={`${rowHeight} cursor-pointer transition-colors`}
+                    >
                     <TableCell>
                       <div className="font-medium text-sm">{device.name}</div>
                       <div dir="ltr" className="text-xs text-muted-foreground font-mono">
@@ -454,8 +499,9 @@ export function DevicesSection({
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
-              </TableBody>
+                );
+              })}
+            </TableBody>
             </Table>
           </div>
         </>

@@ -384,6 +384,10 @@ export const dictionaries = {
       toolGroup: "مجموعة الأدوات",
       toolsCount: "عدد الأدوات",
       approval: "الموافقة",
+      density: "كثافة الجدول",
+      densityCompact: "مضغوط",
+      densityNormal: "عادي",
+      densityRelaxed: "مريح",
     },
     statusLabels: {
       online: "متصل",
@@ -1130,6 +1134,10 @@ export const dictionaries = {
       toolGroup: "Tool Group",
       toolsCount: "Tools",
       approval: "Approval",
+      density: "Table Density",
+      densityCompact: "Compact",
+      densityNormal: "Normal",
+      densityRelaxed: "Relaxed",
     },
     statusLabels: {
       online: "Online",

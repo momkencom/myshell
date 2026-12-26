@@ -1,5 +1,4 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { test, assert } from "vitest";
 import { EventEmitter } from "node:events";
 import { isChildRunning, signalChildIfRunning } from "./child-process-lifecycle.mjs";
 
