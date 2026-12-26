@@ -204,7 +204,9 @@ func TestValidateCommandEnforcesBlockedAndAllowedRules(t *testing.T) {
 	}
 	cases := []struct{ command, want string }{
 		{"rm -rf workspace", "command-blocked-by-policy"},
+		{"/usr/bin/rm -rf workspace", "command-blocked-by-policy"},
 		{"git status --short", ""},
+		{"/usr/bin/git status --short", ""},
 		{"git commit -m test", "command-not-allowlisted"},
 		{"echo safe && rm -rf workspace", "shell-metacharacters-not-allowed"},
 		{"", "command-required"},
