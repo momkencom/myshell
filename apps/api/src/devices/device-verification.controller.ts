@@ -421,12 +421,23 @@ export class DeviceVerificationController {
     if (typeof body?.publicKey === "string" && body.publicKey.trim()) {
       const checked = verifyEd25519RawPublicKey(body.publicKey);
       if (!checked.ok) throw new BadRequestException({ error: checked.error });
-      updateDeviceVerificationMetadata({
-        deviceId: verified.deviceId,
-        publicKey: checked.normalized,
-        publicKeyFingerprint: checked.fingerprint,
-        verificationMethod: "token",
-      });
+      const existingKey = getDevicePublicKey(verified.deviceId);
+      if (!existingKey || existingKey.status === "revoked") {
+        throw new NotFoundException({ error: "device-not-found-or-revoked" });
+      }
+      if (existingKey.publicKey && existingKey.publicKey !== checked.normalized) {
+        throw new UnauthorizedException({ error: "device-public-key-already-bound" });
+      }
+      // A bearer token may bootstrap a missing key once, but cannot rotate an
+      // already-bound identity. Rotation must use the separate re-pair flow.
+      if (!existingKey.publicKey) {
+        updateDeviceVerificationMetadata({
+          deviceId: verified.deviceId,
+          publicKey: checked.normalized,
+          publicKeyFingerprint: checked.fingerprint,
+          verificationMethod: "token",
+        });
+      }
     }
 
     const device = await this.store.recordAgentHeartbeat(verified.deviceId);
