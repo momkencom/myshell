@@ -234,7 +234,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 		// The server's WebSocket implementation automatically answers control
 		// pings. A missing pong/read for 75s is treated as a dead relay and the
 		// outer Run loop reconnects with bounded exponential backoff.
-		if err := conn.SetReadDeadline(time.Now().Add(75 * time.Second)); err != nil {
+		if err := conn.SetReadTimeout(75 * time.Second); err != nil {
 			return err
 		}
 		raw, err := conn.ReadText()
