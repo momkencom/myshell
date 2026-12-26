@@ -186,6 +186,41 @@ func pluginLogsResult(pluginID string) ExecutionOutput {
 	return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 }
 
+func validatePluginRepositoryURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		parsed.Port() != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return nil, errors.New("plugin-repo-requires-https")
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	allowed := map[string]bool{"github.com": true}
+	for _, configured := range strings.Split(os.Getenv("MYSHELL_PLUGIN_GIT_HOST_ALLOWLIST"), ",") {
+		configured = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(configured)), ".")
+		if configured != "" && !strings.ContainsAny(configured, "/:@\\\\") {
+			allowed[configured] = true
+		}
+	}
+	if !allowed[host] {
+		return nil, errors.New("plugin-repo-host-not-allowed")
+	}
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(segments) != 2 {
+		return nil, errors.New("invalid-plugin-repository-path")
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." ||
+			strings.Contains(segment, "..") || strings.ContainsAny(segment, "\\\\%\\r\\n\\x00") {
+			return nil, errors.New("invalid-plugin-repository-path")
+		}
+		for _, r := range segment {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+				return nil, errors.New("invalid-plugin-repository-path")
+			}
+		}
+	}
+	return parsed, nil
+}
+
 func executePluginInstall(payload map[string]any) ExecutionOutput {
 	sourceType := pluginPayloadString(payload, "sourceType", "")
 	if sourceType == "local" {
@@ -214,9 +249,9 @@ func executePluginInstall(payload map[string]any) ExecutionOutput {
 	sourceURL := pluginPayloadString(payload, "sourceUrl", "")
 	if sourceType == "github" || sourceType == "catalog" {
 		if sourceURL != "" {
-			parsed, parseErr := url.Parse(sourceURL)
-			if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-				return ExecutionOutput{Allowed: false, Reason: "plugin-repo-requires-https"}
+			parsed, parseErr := validatePluginRepositoryURL(sourceURL)
+			if parseErr != nil {
+				return ExecutionOutput{Allowed: false, Reason: parseErr.Error()}
 			}
 			if _, statErr := os.Stat(filepath.Join(pluginDir, ".git")); statErr != nil {
 				ref := pluginPayloadString(payload, "sourceRef", "")
