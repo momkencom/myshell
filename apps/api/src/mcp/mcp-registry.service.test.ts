@@ -55,7 +55,7 @@ describe("remote MCP discovery service", () => {
     setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool.id, enabled: true, risk: "read" });
     const result = await executeRemoteReadOnlyMcpTool(uid, server.id, tool.id, { q: "hello" });
     expect(result.tool).toBe("lookup");
-    expect(result.result.content).toBeTruthy();
+    expect(result.result?.content).toBeTruthy();
     expect(JSON.stringify(result.result)).not.toContain("ghp_123456789012345678901234567890123456");
     expect(fetchDirectServiceMock).toHaveBeenCalledTimes(6);
   });
