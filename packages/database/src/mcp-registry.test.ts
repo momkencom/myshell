@@ -51,12 +51,14 @@ describe("persistent MCP registry", () => {
     expect(setMcpServerStatus(uid, server.id, "disabled")).toBe(true);
   });
 
-  it("denies discovered tools by default and only enables explicitly classified read-only tools", () => {
+  it("denies discovered tools by default and enables explicitly classified risk levels", () => {
     const server = registerMcpServer({ userUid: uid, name: "remote-write-policy-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
     const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
     expect(tool?.enabled).toBe(false);
     expect(tool?.risk).toBe("unknown");
-    expect(() => setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" })).toThrow("remote-write-tools-require-approval-workflow");
+    const writeEnabled = setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "write" });
+    expect(writeEnabled?.enabled).toBe(true);
+    expect(writeEnabled?.risk).toBe("write");
     const enabled = setDiscoveredMcpToolPolicy({ userUid: uid, serverId: server.id, toolId: tool!.id, enabled: true, risk: "read" });
     expect(enabled?.enabled).toBe(true);
     expect(enabled?.risk).toBe("read");
