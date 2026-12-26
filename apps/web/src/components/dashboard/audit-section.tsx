@@ -275,6 +275,14 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
                             {apr.command ?? apr.path}
                           </div>
                         )}
+                        {apr.payload?.source === "remote_mcp" && apr.payload.remoteMcpArguments && (
+                          <pre dir="ltr" className="max-h-28 overflow-auto rounded-md border bg-muted/40 p-2 text-[11px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-all">
+                            {JSON.stringify(apr.payload.remoteMcpArguments, null, 2)}
+                          </pre>
+                        )}
+                        {apr.payload?.source === "remote_mcp" && (
+                          <div className="text-xs text-muted-foreground">{apr.reason}</div>
+                        )}
                         <div className="text-[11px] text-muted-foreground tabular-nums">
                           {t.approvals.requestedBy}: {apr.requestedBy} · {formatClock(apr.createdAt, locale)}
                           {apr.status === "approved" && apr.duration && (
@@ -295,28 +303,32 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
                             <Check className="size-3.5" aria-hidden="true" />
                             <span>{ar ? "مرة واحدة" : "Allow once"}</span>
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === apr.id}
-                            onClick={() => void handleResolve(apr.id, "approve", "for_1h")}
-                            className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
-                          >
-                            <Clock className="size-3.5" aria-hidden="true" />
-                            <span>{ar ? "لساعة" : "For 1h"}</span>
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === apr.id}
-                            onClick={() => void handleResolve(apr.id, "approve", "always")}
-                            className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
-                          >
-                            <ShieldCheck className="size-3.5" aria-hidden="true" />
-                            <span>{ar ? "دائماً" : "Always"}</span>
-                          </Button>
+                          {!(apr.payload?.source === "remote_mcp" && apr.risk === "destructive") && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === apr.id}
+                                onClick={() => void handleResolve(apr.id, "approve", "for_1h")}
+                                className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
+                              >
+                                <Clock className="size-3.5" aria-hidden="true" />
+                                <span>{ar ? "لساعة" : "For 1h"}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === apr.id}
+                                onClick={() => void handleResolve(apr.id, "approve", "always")}
+                                className="min-h-[36px] px-2.5 text-xs whitespace-nowrap"
+                              >
+                                <ShieldCheck className="size-3.5" aria-hidden="true" />
+                                <span>{ar ? "دائماً" : "Always"}</span>
+                              </Button>
+                            </>
+                          )}
                           <Button
                             type="button"
                             size="sm"

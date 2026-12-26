@@ -40,6 +40,8 @@ type McpServer = {
   latencyHistory?: number[];
 };
 
+type McpRisk = "read" | "write" | "destructive";
+
 type McpTool = {
   id: string;
   connectorId?: string | null;
@@ -95,6 +97,7 @@ export function McpServerRegistrySection() {
   const [loading, setLoading] = React.useState(true);
   const [detailsLoading, setDetailsLoading] = React.useState(false);
   const [busy, setBusy] = React.useState<string | null>(null);
+  const [riskSelections, setRiskSelections] = React.useState<Record<string, McpRisk>>({});
   const [pingIntervalMinutes, setPingIntervalMinutes] = React.useState<number>(0);
   const [alertThresholdMs, setAlertThresholdMs] = React.useState<number>(500);
 
@@ -339,7 +342,7 @@ export function McpServerRegistrySection() {
     }
   };
 
-  const setToolPolicy = async (serverId: string, tool: McpTool, enabled: boolean) => {
+  const setToolPolicy = async (serverId: string, tool: McpTool, enabled: boolean, risk: McpRisk) => {
     if (!user?.isAdmin) return;
     setBusy(tool.id);
     try {
@@ -348,7 +351,7 @@ export function McpServerRegistrySection() {
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled, risk: "read" }),
+          body: JSON.stringify({ enabled, risk }),
         },
       );
       const data = (await response.json()) as { error?: string };
@@ -379,8 +382,8 @@ export function McpServerRegistrySection() {
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {ar
-              ? "يتم اكتشاف الأدوات الحقيقية من كل خادم وتبدأ معطّلة حتى تتم مراجعتها واعتمادها."
-              : "Discovered provider tools start disabled until an administrator reviews and enables read access."}
+              ? "تبدأ الأدوات المكتشفة معطّلة. يصنّف المسؤول مخاطر القراءة والكتابة والتدمير؛ وتتطلب الكتابة موافقة المالك والتنفيذ التدميري موافقة لمرة واحدة."
+              : "Discovered tools start disabled. Administrators classify read, write, or destructive risk; write calls require owner approval and destructive calls are one-shot."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -781,26 +784,48 @@ export function McpServerRegistrySection() {
                               </div>
                               <p className="mt-1 text-xs text-muted-foreground">{tool.description}</p>
                             </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <span
-                                className={`text-xs ${tool.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`}
-                              >
-                                {tool.enabled
-                                  ? ar
-                                    ? "مفعّلة للقراءة"
-                                    : "Read enabled"
-                                  : ar
-                                    ? "معطلة"
-                                    : "Disabled"}
-                              </span>
-                              {user?.isAdmin && (
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                              {tool.enabled ? (
+                                <span className="text-xs text-emerald-600 dark:text-emerald-400">
+                                  {tool.risk === "read"
+                                    ? (ar ? "مفعّلة للقراءة" : "Read enabled")
+                                    : tool.risk === "destructive"
+                                      ? (ar ? "مفعّلة · موافقة لمرة واحدة" : "Enabled · one-shot approval")
+                                      : (ar ? "مفعّلة · تتطلب موافقة المالك" : "Enabled · owner approval required")}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-muted-foreground">{ar ? "معطّلة افتراضياً" : "Disabled by default"}</span>
+                              )}
+                              {user?.isAdmin && !tool.enabled && (
+                                <>
+                                  <select
+                                    aria-label={ar ? `مستوى مخاطر ${tool.name}` : `Risk level for ${tool.name}`}
+                                    className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+                                    value={riskSelections[tool.id] ?? (tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read")}
+                                    onChange={(event) => setRiskSelections((current) => ({ ...current, [tool.id]: event.target.value as McpRisk }))}
+                                  >
+                                    <option value="read">{ar ? "قراءة فقط" : "Read only"}</option>
+                                    <option value="write">{ar ? "كتابة · موافقة المالك" : "Write · owner approval"}</option>
+                                    <option value="destructive">{ar ? "مدمّر · موافقة لمرة واحدة" : "Destructive · one-shot approval"}</option>
+                                  </select>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy === tool.id || tool.status !== "available"}
+                                    onClick={() => void setToolPolicy(selectedServer.id, tool, true, riskSelections[tool.id] ?? (tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read"))}
+                                  >
+                                    {ar ? "تفعيل السياسة" : "Enable policy"}
+                                  </Button>
+                                </>
+                              )}
+                              {user?.isAdmin && tool.enabled && (
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={busy === tool.id || tool.status !== "available"}
-                                  onClick={() => void setToolPolicy(selectedServer.id, tool, !tool.enabled)}
+                                  disabled={busy === tool.id}
+                                  onClick={() => void setToolPolicy(selectedServer.id, tool, false, tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read")}
                                 >
-                                  {tool.enabled ? (ar ? "تعطيل" : "Disable") : ar ? "السماح بالقراءة" : "Allow read"}
+                                  {ar ? "تعطيل" : "Disable"}
                                 </Button>
                               )}
                             </div>

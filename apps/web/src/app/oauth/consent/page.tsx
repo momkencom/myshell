@@ -24,6 +24,7 @@ const READ_ONLY_SCOPES = [
   "metrics:read",
   "jobs:read",
   "connections:read",
+  "connections:execute",
   "vault:metadata",
   "schedules:read",
   "monitoring:read",

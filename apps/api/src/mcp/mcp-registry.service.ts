@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import {
   db,
   mcpServers,
+  approvalGrants,
   refreshDiscoveredMcpTools,
   setMcpServerStatus,
   getDiscoveredMcpToolForExecution,
@@ -11,6 +12,7 @@ import {
 import { fetchDirectService } from "../proxy-transport.js";
 import { parseSseJsonRpcPayloads, redactSensitiveOutput } from "@myshell/security";
 import { runStdioMcpSession } from "./mcp-stdio-client.js";
+import type { ApprovalRequestRecord, OperationRisk } from "@myshell/contracts";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_TOOLS = 1000;
@@ -282,45 +284,131 @@ function validateRemoteToolArguments(schema: Record<string, unknown>, value: unk
 }
 
 /** Executes only workspace-enabled remote tools explicitly classified as read-only. */
-export async function executeRemoteReadOnlyMcpTool(
+export interface RemoteMcpApprovalStore {
+  createManualApprovalRequest(userUid: string, input: {
+    deviceId: string;
+    toolName: string;
+    risk?: OperationRisk;
+    reason?: string;
+    requestedBy: string;
+    payload?: {
+      source: "remote_mcp";
+      remoteMcpServerId: string;
+      remoteMcpToolId: string;
+      remoteMcpToolVersion: string;
+      remoteMcpArguments: Record<string, unknown>;
+    };
+  }): Promise<ApprovalRequestRecord | undefined>;
+}
+
+interface RemoteMcpExecutionOptions {
+  approvalStore?: RemoteMcpApprovalStore;
+  approvalBaseUrl?: string;
+  requestedBy?: string;
+  approvalGranted?: boolean;
+  readOnlyOnly?: boolean;
+  expectedToolVersion?: string;
+  expectedRisk?: OperationRisk;
+}
+
+function remoteMcpApprovalToolName(serverId: string, toolId: string, version: string): string {
+  return `remote_mcp.${serverId}.${toolId}.v${version}`;
+}
+
+/** Executes explicitly enabled remote tools; writes/destructive calls require owner approval. */
+export async function executeRemoteMcpTool(
   userUid: string,
   serverId: string,
   toolId: string,
   args: Record<string, unknown>,
   resolveCredential?: McpCredentialResolver,
+  options: RemoteMcpExecutionOptions = {},
 ) {
   const record = getDiscoveredMcpToolForExecution(userUid, serverId, toolId);
   if (!record) throw new Error("mcp-tool-not-found");
   const { tool, server } = record;
   if (!server.enabled || server.status !== "ready") throw new Error("mcp-server-not-ready");
-  if (tool.status !== "available" || !tool.enabled || tool.risk !== "read") {
+  if (options.expectedToolVersion && tool.version !== options.expectedToolVersion) throw new Error("mcp-tool-version-changed-after-approval");
+  if (options.expectedRisk && tool.risk !== options.expectedRisk) throw new Error("mcp-tool-risk-changed-after-approval");
+  if (options.readOnlyOnly && (tool.status !== "available" || !tool.enabled || tool.risk !== "read")) {
     throw new Error("mcp-tool-not-enabled-for-read-only-execution");
   }
+  if (tool.status !== "available" || !tool.enabled || !["read", "write", "destructive"].includes(tool.risk)) {
+    throw new Error("mcp-tool-not-enabled-for-execution");
+  }
   validateRemoteToolArguments(tool.inputSchema, args);
+
+  const safeArgs = redactMcpValue(args) as Record<string, unknown>;
+  const serializedArgs = JSON.stringify(args);
+  if (Buffer.byteLength(serializedArgs, "utf8") > 32 * 1024) throw new Error("mcp-tool-approval-arguments-too-large");
+  if (tool.risk !== "read" && JSON.stringify(safeArgs) !== serializedArgs && !options.approvalGranted) {
+    throw new Error("mcp-tool-approval-arguments-contain-sensitive-values");
+  }
+
+  if ((tool.risk === "write" || tool.risk === "destructive") && !options.approvalGranted) {
+    const deviceId = tool.deviceId ?? server.deviceId;
+    if (!deviceId) throw new Error("mcp-tool-approval-device-required");
+    const approvalToolName = remoteMcpApprovalToolName(serverId, toolId, tool.version);
+    const grants = db.select().from(approvalGrants).where(and(
+      eq(approvalGrants.userUid, userUid),
+      eq(approvalGrants.deviceId, deviceId),
+      eq(approvalGrants.status, "active"),
+      eq(approvalGrants.toolName, approvalToolName),
+    )).all();
+    const hasGrant = grants.some((grant) => {
+      if (grant.risk !== tool.risk) return false;
+      if (!grant.expiresAt) return true;
+      const expiresAt = Date.parse(grant.expiresAt);
+      return Number.isFinite(expiresAt) && expiresAt > Date.now();
+    });
+    if (!hasGrant) {
+      if (!options.approvalStore) throw new Error("mcp-tool-owner-approval-required");
+      const approval = await options.approvalStore.createManualApprovalRequest(userUid, {
+        deviceId,
+        toolName: approvalToolName,
+        risk: tool.risk as OperationRisk,
+        reason: `Remote MCP server ${server.name}: approval required for ${tool.name}.`,
+        requestedBy: options.requestedBy?.trim() || "remote-mcp-client",
+        payload: {
+          source: "remote_mcp",
+          remoteMcpServerId: serverId,
+          remoteMcpToolId: toolId,
+          remoteMcpToolVersion: tool.version,
+          remoteMcpArguments: safeArgs,
+        },
+      });
+      if (!approval) throw new Error("mcp-tool-approval-device-not-found");
+      const approvalUrl = `${options.approvalBaseUrl ?? ""}/audit?approval=${encodeURIComponent(approval.id)}`;
+      return {
+        requiresApproval: true as const,
+        approvalId: approval.id,
+        approvalUrl,
+        status: approval.status,
+        tool: tool.name,
+        server: server.name,
+        risk: tool.risk,
+        message: "Owner approval is required. The remote tool will run only after the owner approves this exact request.",
+      };
+    }
+  }
+
   const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
   const startedAt = new Date().toISOString();
   const started = Date.now();
-  const safeArgs = redactMcpValue(args) as Record<string, unknown>;
   const executionId = recordMcpToolExecution({
-    userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
+    userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
   try {
     let result: Record<string, unknown>;
     if (server.transport === "stdio") {
       const stdioRes = await runStdioMcpSession(
-        {
-          command: server.stdioCommand,
-          args: server.stdioArgs ?? [],
-          cwd: server.stdioCwd ?? undefined,
-        },
+        { command: server.stdioCommand, args: server.stdioArgs ?? [], cwd: server.stdioCwd ?? undefined },
         [{ method: "tools/call", params: { name: tool.name, arguments: args } }],
         { timeoutMs: tool.executionTimeoutMs },
       );
       const callRes = stdioRes.responses[0];
-      if (callRes?.error) {
-        throw new Error(`mcp-provider-error-${String(callRes.error.code ?? "unknown")}:${String(callRes.error.message ?? "unknown")}`);
-      }
+      if (callRes?.error) throw new Error(`mcp-provider-error-${String(callRes.error.code ?? "unknown")}:${String(callRes.error.message ?? "unknown")}`);
       result = callRes?.result ?? {};
     } else {
       const init = await requestMcp(server.endpoint, 1, "initialize", {
@@ -335,7 +423,7 @@ export async function executeRemoteReadOnlyMcpTool(
     if (result.isError === true) throw new Error("mcp-provider-tool-error");
     const safeResult = redactMcpValue(result) as Record<string, unknown>;
     recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
+      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
       status: "completed", argumentsRedacted: safeArgs, resultRedacted: safeResult,
       durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
     });
@@ -344,7 +432,7 @@ export async function executeRemoteReadOnlyMcpTool(
     const code = error instanceof Error && /^[a-z0-9:-]{1,128}$/i.test(error.message)
       ? error.message : "mcp-tool-execution-failed";
     recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ? { deviceId: tool.deviceId } : {}),
+      id: executionId, userUid, serverId, toolId, ...(tool.deviceId ?? server.deviceId ? { deviceId: tool.deviceId ?? server.deviceId! } : {}),
       status: "failed", argumentsRedacted: safeArgs, errorCode: code,
       durationMs: Date.now() - started, startedAt, completedAt: new Date().toISOString(),
     });
@@ -352,7 +440,34 @@ export async function executeRemoteReadOnlyMcpTool(
   }
 }
 
-/** Pings a registered MCP server to check reachability and response latency. */
+/** Executes a remote tool only after the owner approved its specific request. */
+export function executeApprovedRemoteMcpTool(
+  userUid: string,
+  serverId: string,
+  toolId: string,
+  toolVersion: string,
+  expectedRisk: OperationRisk,
+  args: Record<string, unknown>,
+  resolveCredential?: McpCredentialResolver,
+) {
+  return executeRemoteMcpTool(userUid, serverId, toolId, args, resolveCredential, {
+    approvalGranted: true,
+    expectedToolVersion: toolVersion,
+    expectedRisk,
+  });
+}
+
+/** Backwards-compatible read-only entry point. */
+export function executeRemoteReadOnlyMcpTool(
+  userUid: string,
+  serverId: string,
+  toolId: string,
+  args: Record<string, unknown>,
+  resolveCredential?: McpCredentialResolver,
+) {
+  return executeRemoteMcpTool(userUid, serverId, toolId, args, resolveCredential, { readOnlyOnly: true });
+}
+
 export async function pingRemoteMcpServer(userUid: string, serverId: string, resolveCredential?: McpCredentialResolver) {
   const server = db.select().from(mcpServers)
     .where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();

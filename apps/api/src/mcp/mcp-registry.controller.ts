@@ -23,7 +23,7 @@ import { validateStdioServerConfig } from "@myshell/security";
 import { AdminSessionGuard, CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
-import { executeRemoteReadOnlyMcpTool, pingRemoteMcpServer, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { executeRemoteMcpTool, pingRemoteMcpServer, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 
 @UseGuards(LocalSessionGuard)
@@ -41,7 +41,7 @@ export class McpRegistryController {
   }
 
   @Post()
-  register(
+  async register(
     @CurrentUid() uid: string,
     @CurrentUser() user: { uid: string; isAdmin?: boolean },
     @Body()
@@ -61,6 +61,9 @@ export class McpRegistryController {
     if (!name) throw new BadRequestException({ error: "mcp-server-name-required" });
     if (body.transport !== "streamable-http" && body.transport !== "sse" && body.transport !== "stdio") {
       throw new BadRequestException({ error: "unsupported-mcp-transport" });
+    }
+    if (body.deviceId && !(await this.store.getDevice(uid, body.deviceId))) {
+      throw new BadRequestException({ error: "device-not-found-or-not-owned" });
     }
     if (body.transport === "stdio") {
       if (!user?.isAdmin) {
@@ -176,7 +179,11 @@ export class McpRegistryController {
       throw new BadRequestException({ error: "mcp-tool-arguments-must-be-object" });
     }
     try {
-      return await executeRemoteReadOnlyMcpTool(uid, id, toolId, args, this.resolveCredential);
+      return await executeRemoteMcpTool(uid, id, toolId, args, this.resolveCredential, {
+        approvalStore: this.store,
+        ...(process.env["APP_URL"]?.trim() ? { approvalBaseUrl: process.env["APP_URL"].trim() } : {}),
+        requestedBy: "dashboard",
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
       if (message === "mcp-tool-not-found") throw new NotFoundException({ error: message });
