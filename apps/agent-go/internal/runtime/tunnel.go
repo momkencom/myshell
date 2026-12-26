@@ -129,7 +129,7 @@ func (m *TunnelManager) Close(tunnelID string) string {
 }
 
 func (m *TunnelManager) Probe(remotePort int) (string, error) {
-	if remotePort < 1 || remotePort > 65535 {
+	if remotePort < 1024 || remotePort > 65535 {
 		return "", fmt.Errorf("invalid-port")
 	}
 	start := time.Now()
@@ -162,6 +162,10 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 	key := frame.TunnelID + ":" + frame.StreamID
 	switch frame.Type {
 	case "tunnel_stream_open":
+		if frame.TunnelID == "" || frame.StreamID == "" || len(frame.StreamID) > 64 {
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "invalid-stream-id"})
+			return
+		}
 		m.mu.Lock()
 		binding, ok := m.bindings[frame.TunnelID]
 		if !ok || !binding.expiresAt.After(time.Now()) {
@@ -232,6 +236,14 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 		conn := m.streams[key]
 		m.mu.Unlock()
 		if conn == nil || frame.ChunkBase64 == "" { return }
+		if len(frame.ChunkBase64) > ((MaxTunnelChunkBytes+2)/3)*4 {
+			_ = conn.Close()
+			m.mu.Lock()
+			if m.streams[key] == conn { delete(m.streams, key) }
+			m.mu.Unlock()
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "stream-chunk-too-large"})
+			return
+		}
 		data, err := base64.StdEncoding.DecodeString(frame.ChunkBase64)
 		if err != nil || len(data) > MaxTunnelChunkBytes {
 			_ = conn.Close()
