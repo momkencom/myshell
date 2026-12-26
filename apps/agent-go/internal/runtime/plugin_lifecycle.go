@@ -41,7 +41,18 @@ func pluginDirectory(slug string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, slug), nil
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, slug)
+	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("plugin-directory-symlink-blocked")
+	}
+	return target, nil
 }
 
 func appendPluginLog(pluginID, stream, raw string) {
