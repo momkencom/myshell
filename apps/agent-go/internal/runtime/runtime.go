@@ -451,9 +451,14 @@ func execCommand(policy config.DevicePolicy, command string) ExecutionOutput {
 	if reason := validateCommand(policy, trimmed); reason != "" {
 		return ExecutionOutput{Allowed: false, Reason: reason}
 	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return ExecutionOutput{Allowed: false, Reason: "command-required"}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", trimmed)
+	// Execute argv directly; never route user-controlled commands through a shell.
+	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
