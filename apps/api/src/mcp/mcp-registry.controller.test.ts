@@ -8,7 +8,7 @@ describe("McpRegistryController device association", () => {
     const store = { getDevice: vi.fn(async () => undefined) } as unknown as MyShellStore;
     const controller = new McpRegistryController(store);
 
-    await expect(controller.register("owner-a", {
+    await expect(controller.register("owner-a", { uid: "owner-a" }, {
       name: "external-mcp",
       transport: "streamable-http",
       endpoint: "https://mcp.example.test/mcp",
