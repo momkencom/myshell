@@ -14,6 +14,7 @@ export const dictionaries = {
     nav: {
       overview: "نظرة عامة",
       devices: "الأجهزة",
+      marketplace: "سوق المهارات والـ MCP",
       files: "مدير الملفات",
       telemetry: "مراقبة الموارد",
       deviceDetail: "إدارة الجهاز",
@@ -759,6 +760,7 @@ export const dictionaries = {
     nav: {
       overview: "Overview",
       devices: "Devices",
+      marketplace: "Skills & MCP Market",
       files: "File Manager",
       telemetry: "Telemetry",
       deviceDetail: "Device Control",

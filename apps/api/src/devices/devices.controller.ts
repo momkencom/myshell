@@ -267,6 +267,74 @@ export class DevicesController {
   }
 
   @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/skills/check")
+  async checkDeviceSkills(@CurrentUid() uid: string, @Param("id") id: string) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.check",
+      toolGroup: "files",
+      risk: "read",
+      actor: uid,
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { skills: [], total: 0 };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/skills/update")
+  async updateDeviceSkills(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Body()
+    body?: {
+      name?: unknown;
+      source?: unknown;
+      sourceUrl?: unknown;
+    },
+  ) {
+    const device = await this.store.getDevice(uid, id);
+    if (!device) throw new NotFoundException({ error: "device-not-found", id });
+    const name = typeof body?.name === "string" ? body.name.trim() : undefined;
+    const source = typeof body?.source === "string" ? body.source.trim() : undefined;
+    const sourceUrl = typeof body?.sourceUrl === "string" ? body.sourceUrl.trim() : undefined;
+
+    const res = await this.store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.update",
+      toolGroup: "files",
+      risk: "write",
+      actor: uid,
+      ...(name ? { query: name } : {}),
+      ...(sourceUrl ? { url: sourceUrl } : {}),
+      content: JSON.stringify({
+        ...(name ? { name } : {}),
+        ...(source ? { source } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+      }),
+      approvalGranted: true,
+      source: "console",
+    });
+    if (!res.allowed) {
+      throw new BadRequestException({ error: res.reason });
+    }
+    try {
+      return JSON.parse(res.output ?? "{}");
+    } catch {
+      return { updated: true, name };
+    }
+  }
+
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/skills/install")
   async installDeviceSkill(
     @CurrentUid() uid: string,
@@ -277,8 +345,10 @@ export class DevicesController {
       description?: unknown;
       content?: unknown;
       files?: unknown;
+      source?: unknown;
       sourceUrl?: unknown;
       overwrite?: unknown;
+      useCli?: unknown;
     },
   ) {
     const device = await this.store.getDevice(uid, id);
@@ -286,14 +356,16 @@ export class DevicesController {
     const name = typeof body?.name === "string" ? body.name.trim() : "";
     const description = typeof body?.description === "string" ? body.description.trim() : undefined;
     const content = typeof body?.content === "string" ? body.content : undefined;
+    const source = typeof body?.source === "string" ? body.source.trim() : undefined;
     const sourceUrl = typeof body?.sourceUrl === "string" ? body.sourceUrl.trim() : undefined;
     const files =
       body?.files && typeof body.files === "object" && !Array.isArray(body.files)
         ? (body.files as Record<string, string>)
         : undefined;
     const overwrite = body?.overwrite === true;
+    const useCli = body?.useCli !== false;
 
-    if (!name || (!content && !files && !sourceUrl)) {
+    if (!name || (!content && !files && !sourceUrl && !source)) {
       throw new BadRequestException({ error: "skill-name-and-source-or-content-required" });
     }
 
@@ -310,8 +382,10 @@ export class DevicesController {
         ...(description ? { description } : {}),
         ...(content !== undefined ? { content } : {}),
         ...(files ? { files } : {}),
+        ...(source ? { source } : {}),
         ...(sourceUrl ? { sourceUrl } : {}),
         overwrite,
+        useCli,
       }),
       approvalGranted: true,
       source: "console",

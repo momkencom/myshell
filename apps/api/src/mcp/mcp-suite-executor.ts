@@ -546,6 +546,12 @@ const NATIVE_SUITE_SPECS: Record<
   "myshell.skills_install": { risk: "write", effect: "change" },
   "skills_uninstall": { risk: "destructive", effect: "change" },
   "myshell.skills_uninstall": { risk: "destructive", effect: "change" },
+  "skills_check_updates": { risk: "read", effect: "read" },
+  "myshell.skills_check_updates": { risk: "read", effect: "read" },
+  "skills_update": { risk: "write", effect: "change" },
+  "myshell.skills_update": { risk: "write", effect: "change" },
+  "skills_search": { risk: "read", effect: "read" },
+  "myshell.skills_search": { risk: "read", effect: "read" },
   // 21 computer tools (list_devices is handled in mcp-http.handler.ts)
   "run_command": { risk: "privileged", effect: "change" },
   "start_process": { risk: "privileged", effect: "change" },
@@ -691,6 +697,7 @@ async function executeMcpSuiteToolInner(params: {
   if (name === "skills_install" || name === "myshell.skills_install") {
     const skillName = strArg(args, "name");
     const deviceId = strArg(args, "deviceId");
+    const source = strArg(args, "source");
     const sourceUrl = strArg(args, "sourceUrl");
     const description = strArg(args, "description");
     const content = typeof args.content === "string" ? args.content : undefined;
@@ -699,9 +706,10 @@ async function executeMcpSuiteToolInner(params: {
         ? (args.files as Record<string, string>)
         : undefined;
     const overwrite = args.overwrite === true;
+    const useCli = args.useCli !== false;
 
-    if (!skillName || (!sourceUrl && !content && !files)) {
-      return textResult("name and either content, files, or sourceUrl are required.", true);
+    if (!skillName || (!sourceUrl && !content && !files && !source)) {
+      return textResult("name and either source, sourceUrl, content, or files are required.", true);
     }
     const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
     if (!device) {
@@ -741,8 +749,10 @@ async function executeMcpSuiteToolInner(params: {
         ...(description ? { description } : {}),
         ...(content !== undefined ? { content } : {}),
         ...(files ? { files } : {}),
+        ...(source ? { source } : {}),
         ...(sourceUrl ? { sourceUrl } : {}),
         overwrite,
+        useCli,
       }),
       approvalGranted: true,
       source: "mcp",
@@ -815,6 +825,134 @@ async function executeMcpSuiteToolInner(params: {
       deviceId: device.id,
       deviceName: device.name,
       ...parsed,
+    });
+  }
+
+  if (name === "skills_check_updates" || name === "myshell.skills_check_updates") {
+    const deviceId = strArg(args, "deviceId");
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_check_updates." },
+        true,
+      );
+    }
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.check",
+      toolGroup: "files",
+      risk: "read",
+      actor: tokenName,
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { output: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+    });
+  }
+
+  if (name === "skills_update" || name === "myshell.skills_update") {
+    const skillName = strArg(args, "name");
+    const source = strArg(args, "source");
+    const sourceUrl = strArg(args, "sourceUrl");
+    const deviceId = strArg(args, "deviceId");
+    const device = await resolveTargetSkillDevice(store, uid, deviceId || undefined);
+    if (!device) {
+      return textResult(
+        { error: deviceId ? "Device not found." : "No enrolled online device available for skills_update." },
+        true,
+      );
+    }
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "files",
+      risk: "write",
+      targetPath: skillName ? `~/.agents/skills/${skillName}` : "~/.agents/skills/*",
+      reason: `MCP ${name} requested updating ${skillName ? `skill '${skillName}'` : "all skills"}`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "skills.update",
+      toolGroup: "files",
+      risk: "write",
+      actor: tokenName,
+      ...(skillName ? { query: skillName } : {}),
+      ...(sourceUrl ? { url: sourceUrl } : {}),
+      content: JSON.stringify({
+        ...(skillName ? { name: skillName } : {}),
+        ...(source ? { source } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+      }),
+      approvalGranted: true,
+      source: "mcp",
+    });
+    if (!res.allowed) {
+      return textResult({ deviceId: device.id, name: skillName, error: res.reason }, true);
+    }
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(res.output ?? "{}") as Record<string, unknown>;
+    } catch {
+      parsed = { output: res.output ?? "" };
+    }
+    return textResult({
+      deviceId: device.id,
+      deviceName: device.name,
+      ...parsed,
+    });
+  }
+
+  if (name === "skills_search" || name === "myshell.skills_search") {
+    const q = strArg(args, "q") || strArg(args, "query");
+    const page = Math.max(0, Math.floor(numArg(args, "page", 0)));
+    if (process.env["NODE_ENV"] !== "test") {
+      try {
+        const url =
+          q.length >= 2
+            ? `https://skills.sh/api/search?q=${encodeURIComponent(q)}`
+            : `https://skills.sh/api/skills/all-time/${page}`;
+        const res = await fetch(url, {
+          headers: { "User-Agent": "MyShell-MCP/1.0", Accept: "application/json" },
+          signal: AbortSignal.timeout(1500),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as Record<string, unknown>;
+          return textResult(data);
+        }
+      } catch {
+        // fallback
+      }
+    }
+    return textResult({
+      query: q,
+      skills: [
+        { id: "anthropics/anthropic-quickstarts/computer-use", name: "Computer Use Assistant", source: "anthropics/anthropic-quickstarts", skillId: "computer-use", installs: 8940 },
+        { id: "modelcontextprotocol/servers/docker", name: "Docker Engine Operations", source: "modelcontextprotocol/servers", skillId: "docker", installs: 6320 },
+        { id: "myshell/agent-skills/systemctl-ops", name: "Systemctl Diagnostics", source: "myshell/agent-skills", skillId: "systemctl-ops", installs: 4190 },
+      ],
+      fallback: true,
     });
   }
 

@@ -141,6 +141,12 @@ const CORE_TOOL_META: Record<
   "myshell.skills_install": { effect: "change", risk: "write", idempotent: true, openWorld: true },
   "skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
   "myshell.skills_uninstall": { effect: "change", risk: "destructive", idempotent: true, openWorld: false },
+  "skills_check_updates": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "myshell.skills_check_updates": { effect: "read", risk: "read", idempotent: true, openWorld: false },
+  "skills_update": { effect: "change", risk: "write", idempotent: false, openWorld: true },
+  "myshell.skills_update": { effect: "change", risk: "write", idempotent: false, openWorld: true },
+  "skills_search": { effect: "read", risk: "read", idempotent: true, openWorld: true },
+  "myshell.skills_search": { effect: "read", risk: "read", idempotent: true, openWorld: true },
   "run_command": { effect: "change", risk: "write", idempotent: false, openWorld: false },
   "start_process": { effect: "change", risk: "write", idempotent: false, openWorld: false },
   "interact_with_process": { effect: "change", risk: "write", idempotent: false, openWorld: false },
@@ -642,7 +648,7 @@ const TOOL_CATALOG: ToolEntry[] = [
     definition: {
       name: "skills_install",
       description:
-        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, or a validated HTTPS/github: source URL.",
+        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, a validated HTTPS/github: source URL, or via npx skills add <source>.",
       inputSchema: {
         type: "object",
         properties: {
@@ -653,7 +659,9 @@ const TOOL_CATALOG: ToolEntry[] = [
             type: "object",
             additionalProperties: { type: "string" },
           },
+          source: { type: "string", minLength: 1, maxLength: 200 },
           sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          useCli: { type: "boolean" },
           overwrite: { type: "boolean" },
           deviceId: { type: "string", minLength: 1, maxLength: 128 },
         },
@@ -667,7 +675,7 @@ const TOOL_CATALOG: ToolEntry[] = [
     definition: {
       name: "myshell.skills_install",
       description:
-        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, or a validated HTTPS/github: source URL.",
+        "Install or update an Agent Skill into ~/.agents/skills from Markdown content, a file map, a validated HTTPS/github: source URL, or via npx skills add <source>.",
       inputSchema: {
         type: "object",
         properties: {
@@ -678,7 +686,9 @@ const TOOL_CATALOG: ToolEntry[] = [
             type: "object",
             additionalProperties: { type: "string" },
           },
+          source: { type: "string", minLength: 1, maxLength: 200 },
           sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          useCli: { type: "boolean" },
           overwrite: { type: "boolean" },
           deviceId: { type: "string", minLength: 1, maxLength: 128 },
         },
@@ -717,6 +727,108 @@ const TOOL_CATALOG: ToolEntry[] = [
           deviceId: { type: "string", minLength: 1, maxLength: 128 },
         },
         required: ["name"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "skills_check_updates",
+      description:
+        "Check for updates across installed Agent Skills using npx skills check or git commit hashes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "myshell.skills_check_updates",
+      description:
+        "Check for updates across installed Agent Skills using npx skills check or git commit hashes.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "skills_update",
+      description:
+        "Update installed Agent Skills on a device using npx skills update or native fallback.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          source: { type: "string", minLength: 1, maxLength: 200 },
+          sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:write",
+    definition: {
+      name: "myshell.skills_update",
+      description:
+        "Update installed Agent Skills on a device using npx skills update or native fallback.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1, maxLength: 80 },
+          source: { type: "string", minLength: 1, maxLength: 200 },
+          sourceUrl: { type: "string", minLength: 8, maxLength: 1024 },
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "skills_search",
+      description:
+        "Search or list discoverable AI agent skills from the skills.sh public catalog.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", maxLength: 100 },
+          q: { type: "string", maxLength: 100 },
+          page: { type: "number", minimum: 0 },
+          limit: { type: "number", minimum: 1, maximum: 50 },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "files:read",
+    definition: {
+      name: "myshell.skills_search",
+      description:
+        "Search or list discoverable AI agent skills from the skills.sh public catalog.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", maxLength: 100 },
+          q: { type: "string", maxLength: 100 },
+          page: { type: "number", minimum: 0 },
+          limit: { type: "number", minimum: 1, maximum: 50 },
+        },
         additionalProperties: false,
       },
     },

@@ -237,6 +237,10 @@ export interface AgentSkillSummary {
   hasReferences: boolean;
   files: string[];
   sourceUrl?: string;
+  source?: string;
+  installMethod?: "npx-skills" | "native" | "unknown";
+  computedHash?: string;
+  updateAvailable?: boolean;
   installedAt?: string;
   sizeBytes: number;
 }
@@ -246,6 +250,62 @@ export interface AgentSkillDetail extends AgentSkillSummary {
   content: string;
   loadedFile?: string;
   redactedCount?: number;
+}
+
+export interface SkillsCatalogItem {
+  id: string;
+  source: string;
+  skillId: string;
+  name: string;
+  installs: number;
+  weeklyInstalls?: number[];
+  isOfficial?: boolean;
+  url: string;
+  installUrl?: string;
+}
+
+export interface SkillSecurityAuditEntry {
+  provider: string;
+  slug: string;
+  status: string;
+  summary?: string;
+  riskLevel?: string;
+  auditedAt?: string;
+}
+
+export interface SkillsCatalogDetail {
+  id: string;
+  source: string;
+  skillId: string;
+  name: string;
+  installs?: number;
+  isOfficial?: boolean;
+  url: string;
+  description?: string;
+  hash?: string | null;
+  content: string;
+  frontmatter: Record<string, string>;
+  files: Array<{ path: string; sizeBytes?: number }>;
+  audits: SkillSecurityAuditEntry[];
+  resolvedSourceUrl?: string;
+}
+
+export interface MarketplaceDeviceSkillResult {
+  deviceId: string;
+  deviceName: string;
+  ok: boolean;
+  status: "succeeded" | "fallback-succeeded" | "failed" | "offline";
+  methodUsed?: "npx-skills" | "native";
+  output?: unknown;
+  error?: string;
+  durationMs: number;
+}
+
+export interface MarketplaceDeviceSkillBatchResult {
+  operation: "install" | "update" | "remove" | "check";
+  skillName: string;
+  source?: string;
+  results: MarketplaceDeviceSkillResult[];
 }
 
 export interface McpTokenPresetRecord {

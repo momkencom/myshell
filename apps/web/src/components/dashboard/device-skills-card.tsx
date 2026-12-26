@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import type { AgentSkillDetail, AgentSkillSummary, DeviceRecord } from "@myshell/contracts";
-import { BookOpen, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowUpRight, BookOpen, Download, Loader2, Plus, RefreshCw, Store, Trash2, X } from "lucide-react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,9 @@ export function DeviceSkillsCard({ device }: DeviceSkillsCardProps) {
   const [installOverwrite, setInstallOverwrite] = React.useState(true);
   const [installing, setInstalling] = React.useState(false);
   const [removingName, setRemovingName] = React.useState<string | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = React.useState(false);
+  const [updatingSkillName, setUpdatingSkillName] = React.useState<string | null>(null);
+  const [updatingAll, setUpdatingAll] = React.useState(false);
 
   const isRevoked = device.status === "revoked";
 
@@ -161,6 +165,65 @@ export function DeviceSkillsCard({ device }: DeviceSkillsCardProps) {
     }
   };
 
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/skills/check`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as { checked?: boolean; updatesCount?: number; error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (ar ? "فشل التحقق من التحديثات" : "Failed to check updates"));
+        return;
+      }
+      if (data.updatesCount && data.updatesCount > 0) {
+        toast.info(
+          ar
+            ? `يتوفر ${data.updatesCount} تحديث للمهارات`
+            : `${data.updatesCount} skill update(s) available`,
+        );
+      } else {
+        toast.success(ar ? "جميع المهارات محدثة لآخر إصدار" : "All skills up to date");
+      }
+      await loadSkills();
+    } catch {
+      toast.error(ar ? "فشل التحقق من التحديثات" : "Failed to check updates");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleUpdateSkill = async (skillName?: string) => {
+    if (skillName) setUpdatingSkillName(skillName);
+    else setUpdatingAll(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/skills/update`, {
+        method: "POST",
+        body: JSON.stringify(skillName ? { name: skillName } : {}),
+      });
+      const data = (await res.json()) as { updated?: boolean; error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (ar ? "فشل التحديث" : "Failed to update"));
+        return;
+      }
+      toast.success(
+        skillName
+          ? ar
+            ? `تم تحديث المهارة "${skillName}"`
+            : `Skill "${skillName}" updated`
+          : ar
+            ? "تم تحديث جميع المهارات"
+            : "All skills updated",
+      );
+      await loadSkills();
+    } catch {
+      toast.error(ar ? "فشل التحديث" : "Failed to update");
+    } finally {
+      setUpdatingSkillName(null);
+      setUpdatingAll(false);
+    }
+  };
+
   return (
     <Card className="gap-3 py-4 shadow-none">
       <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2 px-5 pb-0">
@@ -176,17 +239,42 @@ export function DeviceSkillsCard({ device }: DeviceSkillsCardProps) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <Link href="/marketplace">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs flex items-center gap-1.5"
+            >
+              <Store className="size-3.5 text-primary" aria-hidden="true" />
+              <span>{ar ? "سوق المهارات" : "Marketplace"}</span>
+              <ArrowUpRight className="size-3" />
+            </Button>
+          </Link>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={loading || isRevoked}
-            onClick={() => void loadSkills()}
+            disabled={loading || checkingUpdates || isRevoked}
+            onClick={() => void handleCheckUpdates()}
             className="h-8 text-xs"
           >
-            <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
-            <span>{ar ? "تحديث" : "Refresh"}</span>
+            <RefreshCw className={`size-3.5 ${checkingUpdates ? "animate-spin" : ""}`} aria-hidden="true" />
+            <span>{ar ? "فحص التحديثات" : "Check Updates"}</span>
           </Button>
+          {skills.some((s) => s.updateAvailable) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={updatingAll || isRevoked}
+              onClick={() => void handleUpdateSkill()}
+              className="h-8 text-xs border-amber-500/50 text-amber-600 dark:text-amber-400"
+            >
+              {updatingAll ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
+              <span>{ar ? "تحديث الكل" : "Update All"}</span>
+            </Button>
+          )}
           {!isRevoked && (
             <Button
               type="button"
@@ -307,6 +395,21 @@ export function DeviceSkillsCard({ device }: DeviceSkillsCardProps) {
                     <code dir="ltr" className="font-mono text-xs font-semibold text-foreground">
                       {skill.name}
                     </code>
+                    {skill.source && (
+                      <span className="font-mono text-[10px] text-muted-foreground truncate max-w-[200px]">
+                        ({skill.source})
+                      </span>
+                    )}
+                    {skill.installMethod && (
+                      <span className="rounded border px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground">
+                        {skill.installMethod === "npx-skills" ? "cli" : "native"}
+                      </span>
+                    )}
+                    {skill.updateAvailable && (
+                      <span className="rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.2 font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                        {ar ? "تحديث متوفر" : "update available"}
+                      </span>
+                    )}
                     {skill.files.length > 1 && (
                       <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
                         {skill.files.length} files
@@ -321,6 +424,23 @@ export function DeviceSkillsCard({ device }: DeviceSkillsCardProps) {
                   <p className="line-clamp-2 text-xs text-muted-foreground">{skill.description}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {skill.updateAvailable && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={updatingSkillName === skill.name}
+                      onClick={() => void handleUpdateSkill(skill.name)}
+                      className="h-7 text-xs border-amber-500/50 text-amber-600 dark:text-amber-400"
+                    >
+                      {updatingSkillName === skill.name ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="size-3" />
+                      )}
+                      <span>{ar ? "تحديث" : "Update"}</span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"

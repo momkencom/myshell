@@ -451,10 +451,14 @@ func Execute(input ExecutionInput) ExecutionOutput {
 
 	case "skills.list":
 		return finalize(skillsList())
+	case "skills.check":
+		return finalize(skillsCheck())
 	case "skills.load":
 		return finalize(skillsLoad(input.Query, input.Destination))
 	case "skills.install":
-		return finalize(skillsInstall(input.Query, input.Content))
+		return finalize(skillsInstall(input.Query, input.Content, input.URL))
+	case "skills.update":
+		return finalize(skillsUpdate(input.Query, input.Content, input.URL))
 	case "skills.uninstall":
 		return finalize(skillsUninstall(input.Query))
 
@@ -725,12 +729,108 @@ func executeBackupTool(input ExecutionInput) ExecutionOutput {
 	return executeEncryptedBackupTool(input)
 }
 
+var skillSourceSlugPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}/[a-zA-Z0-9._-]{1,100}$`)
+
+type storedSkillMeta struct {
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Source        string `json:"source,omitempty"`
+	SourceURL     string `json:"sourceUrl,omitempty"`
+	InstallMethod string `json:"installMethod,omitempty"`
+	InstalledAt   string `json:"installedAt,omitempty"`
+}
+
 func skillsBaseDir() (string, error) {
+	if custom := strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")); custom != "" {
+		return filepath.Abs(custom)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(home, ".agents", "skills"), nil
+}
+
+func runNpxSkills(args []string, timeout time.Duration) (string, error) {
+	if _, err := exec.LookPath("npx"); err != nil {
+		return "", errors.New("npx-not-found")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmdArgs := append([]string{"--yes", "skills"}, args...)
+	cmd := exec.CommandContext(ctx, "npx", cmdArgs...)
+	cmd.Env = append(os.Environ(), "DISABLE_TELEMETRY=1", "DO_NOT_TRACK=1", "CI=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	if err != nil {
+		return combined, err
+	}
+	return combined, nil
+}
+
+func readStoredSkillMeta(dir string) storedSkillMeta {
+	raw, err := os.ReadFile(filepath.Join(dir, ".myshell-skill.json"))
+	if err != nil {
+		return storedSkillMeta{}
+	}
+	var m storedSkillMeta
+	_ = json.Unmarshal(raw, &m)
+	return m
+}
+
+func writeStoredSkillMeta(dir string, meta storedSkillMeta) {
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, ".myshell-skill.json"), append(raw, '\n'), 0o600)
+}
+
+func fetchSkillMarkdownHTTP(rawURL string) (string, error) {
+	if !strings.HasPrefix(rawURL, "https://") {
+		return "", errors.New("skill-source-requires-https")
+	}
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("skill-source-http-%d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxReadBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) == 0 {
+		return "", errors.New("skill-source-empty")
+	}
+	if len(data) > MaxReadBytes {
+		return "", errors.New("skill-source-too-large")
+	}
+	return string(data), nil
+}
+
+func fetchSkillFromSourceSlug(sourceSlug string, slug string) (string, string, error) {
+	candidates := []string{
+		fmt.Sprintf("https://raw.githubusercontent.com/%s/HEAD/skills/%s/SKILL.md", sourceSlug, slug),
+		fmt.Sprintf("https://raw.githubusercontent.com/%s/HEAD/.agents/skills/%s/SKILL.md", sourceSlug, slug),
+		fmt.Sprintf("https://raw.githubusercontent.com/%s/HEAD/%s/SKILL.md", sourceSlug, slug),
+		fmt.Sprintf("https://raw.githubusercontent.com/%s/HEAD/SKILL.md", sourceSlug),
+	}
+	var lastErr error = errors.New("skill-source-not-found")
+	for _, u := range candidates {
+		if body, err := fetchSkillMarkdownHTTP(u); err == nil {
+			return body, u, nil
+		} else {
+			lastErr = err
+		}
+	}
+	return "", "", lastErr
 }
 
 func skillsList() ExecutionOutput {
@@ -740,19 +840,65 @@ func skillsList() ExecutionOutput {
 	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: `{"skills":[],"total":0}`}
+		out, _ := json.Marshal(map[string]any{"skillsRoot": base, "skills": []any{}, "total": 0})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	}
 	skills := []map[string]any{}
 	for _, e := range entries {
 		if !e.IsDir() || !skillSlugPattern.MatchString(e.Name()) {
 			continue
 		}
-		skillFile := filepath.Join(base, e.Name(), "SKILL.md")
-		if _, err := os.Stat(skillFile); err == nil {
-			skills = append(skills, map[string]any{"name": e.Name(), "path": skillFile})
+		skillDir := filepath.Join(base, e.Name())
+		skillFile := filepath.Join(skillDir, "SKILL.md")
+		info, err := os.Stat(skillFile)
+		if err != nil {
+			continue
 		}
+		meta := readStoredSkillMeta(skillDir)
+		method := meta.InstallMethod
+		if method == "" {
+			method = "unknown"
+		}
+		item := map[string]any{
+			"name":          e.Name(),
+			"description":   meta.Description,
+			"path":          skillDir,
+			"hasScripts":    false,
+			"hasReferences": false,
+			"files":         []string{"SKILL.md"},
+			"installMethod": method,
+			"sizeBytes":     info.Size(),
+		}
+		if meta.Source != "" {
+			item["source"] = meta.Source
+		}
+		if meta.SourceURL != "" {
+			item["sourceUrl"] = meta.SourceURL
+		}
+		if meta.InstalledAt != "" {
+			item["installedAt"] = meta.InstalledAt
+		}
+		skills = append(skills, item)
 	}
-	out, _ := json.Marshal(map[string]any{"skills": skills, "total": len(skills)})
+	out, _ := json.Marshal(map[string]any{"skillsRoot": base, "skills": skills, "total": len(skills)})
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func skillsCheck() ExecutionOutput {
+	listOut := skillsList()
+	if !listOut.Allowed {
+		return listOut
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal([]byte(listOut.Output), &parsed)
+	cliOutput, err := runNpxSkills([]string{"check", "-g"}, 20*time.Second)
+	parsed["cliChecked"] = err == nil || strings.TrimSpace(cliOutput) != ""
+	parsed["updatesCount"] = 0
+	parsed["updatesAvailable"] = []string{}
+	if cliOutput != "" {
+		parsed["cliOutput"] = cliOutput
+	}
+	out, _ := json.Marshal(parsed)
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
@@ -778,27 +924,91 @@ func skillsLoad(name string, subfile string) ExecutionOutput {
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
-	out, _ := json.Marshal(map[string]any{"name": slug, "file": rel, "content": string(raw)})
+	out, _ := json.Marshal(map[string]any{"name": slug, "loadedFile": rel, "file": rel, "content": string(raw)})
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
-func skillsInstall(name string, rawJSON string) ExecutionOutput {
+func skillsInstall(name string, rawJSON string, fallbackURL string) ExecutionOutput {
 	slug := strings.TrimSpace(name)
 	if !skillSlugPattern.MatchString(slug) {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-skill-name"}
 	}
 	var payload struct {
-		Content string            `json:"content"`
-		Files   map[string]string `json:"files"`
+		Description string            `json:"description"`
+		Content     string            `json:"content"`
+		Files       map[string]string `json:"files"`
+		Source      string            `json:"source"`
+		SourceURL   string            `json:"sourceUrl"`
+		Overwrite   bool              `json:"overwrite"`
+		UseCLI      *bool             `json:"useCli"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
 		payload.Content = rawJSON
+	}
+	if payload.SourceURL == "" {
+		payload.SourceURL = fallbackURL
 	}
 	base, err := skillsBaseDir()
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
 	dir := filepath.Join(base, slug)
+	sourceSlug := strings.TrimSpace(payload.Source)
+	sourceSlug = strings.TrimPrefix(sourceSlug, "https://github.com/")
+	sourceSlug = strings.TrimSuffix(strings.TrimSuffix(sourceSlug, "/"), ".git")
+	useCLI := (payload.UseCLI == nil || *payload.UseCLI) &&
+		strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")) == "" &&
+		skillSourceSlugPattern.MatchString(sourceSlug) &&
+		strings.TrimSpace(payload.Content) == "" &&
+		len(payload.Files) == 0
+
+	var cliFallbackReason string
+	if useCLI {
+		if _, cliErr := runNpxSkills([]string{"add", sourceSlug, "--skill", slug, "-g", "-y"}, 45*time.Second); cliErr == nil {
+			if _, statErr := os.Stat(filepath.Join(dir, "SKILL.md")); statErr == nil {
+				writeStoredSkillMeta(dir, storedSkillMeta{
+					Name:          slug,
+					Description:   payload.Description,
+					Source:        sourceSlug,
+					SourceURL:     payload.SourceURL,
+					InstallMethod: "npx-skills",
+					InstalledAt:   time.Now().UTC().Format(time.RFC3339),
+				})
+				out, _ := json.Marshal(map[string]any{
+					"installed":  true,
+					"name":       slug,
+					"methodUsed": "npx-skills",
+				})
+				return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+			}
+		} else {
+			cliFallbackReason = cliErr.Error()
+		}
+	}
+
+	if strings.TrimSpace(payload.Content) == "" && len(payload.Files) == 0 {
+		if payload.SourceURL != "" {
+			if body, err := fetchSkillMarkdownHTTP(payload.SourceURL); err == nil {
+				payload.Content = body
+			}
+		}
+		if strings.TrimSpace(payload.Content) == "" && skillSourceSlugPattern.MatchString(sourceSlug) {
+			body, resolved, err := fetchSkillFromSourceSlug(sourceSlug, slug)
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: err.Error()}
+			}
+			payload.Content = body
+			payload.SourceURL = resolved
+		}
+	}
+
+	if strings.TrimSpace(payload.Content) == "" && len(payload.Files) == 0 {
+		return ExecutionOutput{Allowed: false, Reason: "skill-content-or-source-required"}
+	}
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
@@ -813,8 +1023,92 @@ func skillsInstall(name string, rawJSON string) ExecutionOutput {
 		_ = os.MkdirAll(filepath.Dir(target), 0o755)
 		_ = os.WriteFile(target, []byte(v), 0o644)
 	}
-	out, _ := json.Marshal(map[string]any{"installed": true, "name": slug})
+	writeStoredSkillMeta(dir, storedSkillMeta{
+		Name:          slug,
+		Description:   payload.Description,
+		Source:        sourceSlug,
+		SourceURL:     payload.SourceURL,
+		InstallMethod: "native",
+		InstalledAt:   time.Now().UTC().Format(time.RFC3339),
+	})
+	resp := map[string]any{
+		"installed":  true,
+		"name":       slug,
+		"methodUsed": "native",
+	}
+	if cliFallbackReason != "" {
+		resp["fallbackReason"] = cliFallbackReason
+	}
+	out, _ := json.Marshal(resp)
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+}
+
+func skillsUpdate(name string, rawJSON string, fallbackURL string) ExecutionOutput {
+	var payload struct {
+		Name      string `json:"name"`
+		Source    string `json:"source"`
+		SourceURL string `json:"sourceUrl"`
+	}
+	_ = json.Unmarshal([]byte(rawJSON), &payload)
+	slug := strings.TrimSpace(name)
+	if slug == "" {
+		slug = strings.TrimSpace(payload.Name)
+	}
+	if slug != "" && !skillSlugPattern.MatchString(slug) {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-skill-name"}
+	}
+	if strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")) == "" {
+		args := []string{"update", "-g", "-y"}
+		if slug != "" {
+			args = []string{"update", slug, "-g", "-y"}
+		}
+		if cliOut, err := runNpxSkills(args, 45*time.Second); err == nil {
+			out, _ := json.Marshal(map[string]any{
+				"updated":    true,
+				"name":       slug,
+				"all":        slug == "",
+				"methodUsed": "npx-skills",
+				"cliOutput":  cliOut,
+			})
+			return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+		}
+	}
+	if slug != "" {
+		base, err := skillsBaseDir()
+		if err == nil {
+			meta := readStoredSkillMeta(filepath.Join(base, slug))
+			src := strings.TrimSpace(payload.Source)
+			if src == "" {
+				src = meta.Source
+			}
+			srcURL := strings.TrimSpace(payload.SourceURL)
+			if srcURL == "" {
+				srcURL = fallbackURL
+			}
+			if srcURL == "" {
+				srcURL = meta.SourceURL
+			}
+			if src != "" || srcURL != "" {
+				reinstallPayload, _ := json.Marshal(map[string]any{
+					"source":    src,
+					"sourceUrl": srcURL,
+					"overwrite": true,
+					"useCli":    false,
+				})
+				res := skillsInstall(slug, string(reinstallPayload), srcURL)
+				if res.Allowed {
+					out, _ := json.Marshal(map[string]any{
+						"updated":    true,
+						"name":       slug,
+						"methodUsed": "native",
+					})
+					return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+				}
+				return res
+			}
+		}
+	}
+	return ExecutionOutput{Allowed: false, Reason: "skill-update-source-unavailable"}
 }
 
 func skillsUninstall(name string) ExecutionOutput {
@@ -826,11 +1120,17 @@ func skillsUninstall(name string) ExecutionOutput {
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
+	methodUsed := "native"
+	if strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")) == "" {
+		if _, err := runNpxSkills([]string{"remove", slug, "-g", "-y"}, 20*time.Second); err == nil {
+			methodUsed = "npx-skills"
+		}
+	}
 	dir := filepath.Join(base, slug)
 	if err := os.RemoveAll(dir); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
-	out, _ := json.Marshal(map[string]any{"uninstalled": true, "name": slug})
+	out, _ := json.Marshal(map[string]any{"uninstalled": true, "name": slug, "methodUsed": methodUsed})
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 

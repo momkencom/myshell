@@ -35,6 +35,7 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Store,
   Sun,
   Terminal,
   Users,
@@ -71,6 +72,7 @@ import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
 import { McpConnectionsPage } from "./mcp/mcp-connections-page";
+import { MarketplaceSection } from "./marketplace-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -83,6 +85,7 @@ import { AllowedRootsSection } from "./allowed-roots-section";
 export type NavTab =
   | "overview"
   | "devices"
+  | "marketplace"
   | "telemetry"
   | "deviceDetail"
   | "mcpConnections"
@@ -96,6 +99,7 @@ export type NavTab =
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
+  marketplace: "/marketplace",
   telemetry: "/telemetry",
   mcpConnections: "/mcp-connections",
   vault: "/vault",
@@ -124,6 +128,7 @@ function resolveTabFromPath(pathname: string): {
     }
   }
   if (pathname === "/devices") return { tab: "devices" };
+  if (pathname === "/marketplace" || pathname.startsWith("/marketplace/")) return { tab: "marketplace" };
   if (pathname === "/telemetry") return { tab: "telemetry" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/schedules") return { tab: "schedules" };
@@ -663,6 +668,7 @@ export function MyShellDashboard() {
       items: [
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
+        { id: "marketplace", label: locale === "ar" ? "سوق المهارات والخوادم" : "Marketplace", icon: Store },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
         { id: "mcpConnections", label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
       ],
@@ -696,6 +702,7 @@ export function MyShellDashboard() {
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
+    { id: "marketplace", label: locale === "ar" ? "السوق" : "Market", icon: Store },
     { id: "mcpConnections", label: locale === "ar" ? "MCP" : "MCP", icon: Blocks },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
@@ -705,6 +712,13 @@ export function MyShellDashboard() {
   const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
+    marketplace: {
+      title: locale === "ar" ? "سوق مهارات الذكاء الاصطناعي وخوادم MCP" : "AI Skills & Official MCP Marketplace",
+      desc:
+        locale === "ar"
+          ? "استكشف وثبت مهارات الوكيل (~/.agents/skills) وتحديثاتها عبر npx skills وخوادم MCP الرسمية عبر أسطول أجهزتك."
+          : "Discover, audit, and batch deploy agent skills (~/.agents/skills) and official MCP servers across your fleet.",
+    },
     telemetry: { title: t.sections.telemetryTitle, desc: t.sections.telemetryDesc },
     deviceDetail: {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
@@ -1682,6 +1696,13 @@ export function MyShellDashboard() {
                     onInspectDevice={handleInspectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
                     onDevicesChanged={fetchOverview}
+                  />
+                )}
+                {activeTab === "marketplace" && (
+                  <MarketplaceSection
+                    devices={overview.devices}
+                    onDevicesChanged={fetchOverview}
+                    onNavigateToMcpConnections={() => navigateTab("mcpConnections")}
                   />
                 )}
                 {activeTab === "mcpConnections" && (

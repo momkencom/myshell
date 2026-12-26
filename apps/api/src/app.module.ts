@@ -29,6 +29,8 @@ import { McpSuiteController } from "./mcp/mcp-suite.controller.js";
 import { McpRegistryController } from "./mcp/mcp-registry.controller.js";
 import { DiscoveryController } from "./mcp/discovery.controller.js";
 import { PluginPackController } from "./mcp/plugin-pack.controller.js";
+import { MarketplaceController } from "./marketplace/marketplace.controller.js";
+import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.service.js";
 
 @Module({
   controllers: [
@@ -55,8 +57,17 @@ import { PluginPackController } from "./mcp/plugin-pack.controller.js";
     McpRegistryController,
     DiscoveryController,
     PluginPackController,
+    MarketplaceController,
   ],
-  providers: [MyShellStore, LocalSessionGuard, AdminSessionGuard, DeviceLivenessService, HostDeviceService, MonitoringSchedulerService],
-  exports: [MyShellStore, LocalSessionGuard, HostDeviceService],
+  providers: [
+    MyShellStore,
+    LocalSessionGuard,
+    AdminSessionGuard,
+    DeviceLivenessService,
+    HostDeviceService,
+    MonitoringSchedulerService,
+    SkillsMarketplaceService,
+  ],
+  exports: [MyShellStore, LocalSessionGuard, HostDeviceService, SkillsMarketplaceService],
 })
 export class AppModule {}

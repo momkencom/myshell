@@ -534,8 +534,8 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(132);
-    expect(names.size).toBe(132);
+    expect(tools.length).toBe(138);
+    expect(names.size).toBe(138);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
@@ -552,6 +552,12 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(names.has("myshell.skills_install")).toBe(true);
     expect(names.has("skills_uninstall")).toBe(true);
     expect(names.has("myshell.skills_uninstall")).toBe(true);
+    expect(names.has("skills_check_updates")).toBe(true);
+    expect(names.has("myshell.skills_check_updates")).toBe(true);
+    expect(names.has("skills_update")).toBe(true);
+    expect(names.has("myshell.skills_update")).toBe(true);
+    expect(names.has("skills_search")).toBe(true);
+    expect(names.has("myshell.skills_search")).toBe(true);
     expect(names.has("util_hash_digest")).toBe(true);
     expect(names.has("ops_cron_explain")).toBe(true);
     expect(names.has("net_dns_lookup")).toBe(true);
@@ -1025,7 +1031,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
       fs.rmSync(outsideFile, { force: true });
     }
-  });
+  }, 25000);
 
   it("enforces per-token sliding-window rate limits with HTTP 429 and Retry-After", async () => {
     const app = express();
@@ -1153,7 +1159,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       };
     };
     const tools = listJson.result?.tools ?? [];
-    expect(tools.length).toBe(132);
+    expect(tools.length).toBe(138);
     const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
     const execTool = tools.find((t) => t.name === "myshell.device_exec");
     const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");

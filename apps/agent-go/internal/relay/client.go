@@ -32,6 +32,7 @@ var (
 		"files.delete": true, "system.updates": true,
 		"agent.version": true, "agent.upgrade": true,
 		"skills.list": true, "skills.load": true, "skills.install": true, "skills.uninstall": true,
+		"skills.check": true, "skills.update": true,
 		"plugin.install": true, "plugin.start": true, "plugin.stop": true, "plugin.restart": true,
 		"plugin.health": true, "plugin.check-prereqs": true, "plugin.discover-local": true,
 		"plugin.discover": true, "plugin.invoke": true, "plugin.logs": true, "plugin.uninstall": true,
