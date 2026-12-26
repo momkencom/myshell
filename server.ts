@@ -8,7 +8,7 @@ import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
-import { computeEd25519Fingerprint, consumeChallenge, createDeviceKeyChallenge, getDevicePublicKey, getPendingChallenge } from "@myshell/database";
+import { computeEd25519Fingerprint, consumeChallenge, createDeviceKeyChallenge, getDevicePublicKey, getPendingChallenge } from "./packages/database/src/index.js";
 import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/index.js";
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
