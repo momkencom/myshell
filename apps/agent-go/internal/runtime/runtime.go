@@ -221,7 +221,26 @@ func normalizeCommandRule(command string) string {
 
 func commandMatchesRule(command string, rawRule string) bool {
 	rule := normalizeCommandRule(rawRule)
-	return rule != "" && (command == rule || strings.HasPrefix(command, rule+" "))
+	if rule == "" {
+		return false
+	}
+	if command == rule || strings.HasPrefix(command, rule+" ") {
+		return true
+	}
+	commandFields := strings.Fields(command)
+	ruleFields := strings.Fields(rule)
+	if len(commandFields) == 0 || len(ruleFields) == 0 {
+		return false
+	}
+	if filepath.Base(commandFields[0]) != filepath.Base(ruleFields[0]) {
+		return false
+	}
+	if len(ruleFields) == 1 {
+		return true
+	}
+	commandTail := strings.Join(commandFields[1:], " ")
+	ruleTail := strings.Join(ruleFields[1:], " ")
+	return commandTail == ruleTail || strings.HasPrefix(commandTail, ruleTail+" ")
 }
 
 func validateCommand(policy config.DevicePolicy, command string) string {
