@@ -1883,6 +1883,7 @@ export class MyShellStore implements OnModuleInit {
       command?: string;
       path?: string;
       requestedBy: string;
+      payload?: ApprovalExecutionPayload;
     },
   ): Promise<ApprovalRequestRecord | undefined> {
     const device = await this.repo.getDevice(userUid, input.deviceId);
@@ -1899,7 +1900,7 @@ export class MyShellStore implements OnModuleInit {
       reason: input.reason?.trim() || "approval-required",
       ...(input.command?.trim() ? { command: input.command.trim() } : {}),
       ...(input.path?.trim() ? { path: input.path.trim() } : {}),
-      payload: {
+      payload: input.payload ?? {
         source: "mcp",
         ...(input.command?.trim() ? { command: input.command.trim() } : {}),
         ...(input.path?.trim() ? { path: input.path.trim() } : {}),
@@ -1917,22 +1918,24 @@ export class MyShellStore implements OnModuleInit {
   ): Promise<{ approval?: ApprovalRequestRecord; job?: JobRecord; grant?: ApprovalGrantRecord }> {
     const existing = await this.repo.getApprovalRequest(userUid, id);
     if (!existing) return {};
+    const effectiveDuration: ApprovalDuration =
+      existing.payload?.source === "remote_mcp" && existing.risk === "destructive" ? "once" : duration;
     const expiresAt =
-      resolution === "approved" ? computeApprovalGrantExpiry(duration) : undefined;
+      resolution === "approved" ? computeApprovalGrantExpiry(effectiveDuration) : undefined;
     const resolved = await this.repo.resolveApprovalRequest(userUid, id, resolution, {
-      ...(resolution === "approved" ? { duration } : {}),
+      ...(resolution === "approved" ? { duration: effectiveDuration } : {}),
       ...(expiresAt ? { expiresAt } : {}),
     });
     if (!resolved) return {};
 
     let grant: ApprovalGrantRecord | undefined;
-    if (resolution === "approved" && (duration === "for_1h" || duration === "always")) {
+    if (resolution === "approved" && (effectiveDuration === "for_1h" || effectiveDuration === "always")) {
       grant = await this.repo.createApprovalGrant(userUid, {
         deviceId: resolved.deviceId,
         deviceName: resolved.deviceName,
         toolName: resolved.toolName,
         risk: resolved.risk,
-        duration,
+        duration: effectiveDuration as Exclude<ApprovalDuration, "once">,
         grantedBy: "workspace-owner",
         ...(expiresAt ? { expiresAt } : {}),
       });
@@ -1947,7 +1950,7 @@ export class MyShellStore implements OnModuleInit {
       decision: resolution === "approved" ? "permitted" : "denied",
       reason:
         resolution === "approved"
-          ? `owner-approved:${duration}`
+          ? `owner-approved:${effectiveDuration}`
           : "owner-rejected",
       actor: "workspace-owner",
       lifecycleState: resolution === "approved" ? "completed" : "rejected",
@@ -1966,6 +1969,8 @@ export class MyShellStore implements OnModuleInit {
           "Approval request rejected by workspace owner.",
         );
       }
+    } else if (resolved.payload?.source === "remote_mcp") {
+      // Remote MCP approvals execute against the approved upstream tool, never through the local device agent.
     } else {
       const device = await this.repo.getDevice(userUid, resolved.deviceId);
       if (device && (device.status === "offline" || !this.relay.hasLiveAgent(device.id))) {
