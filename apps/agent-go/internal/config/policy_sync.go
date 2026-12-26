@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -147,13 +148,26 @@ func intersectPolicyPath(a, b string) (string, bool) {
 		if lower == "*" || lower == "all" || lower == "root" {
 			return "/"
 		}
-		for strings.Contains(value, "//") {
-			value = strings.ReplaceAll(value, "//", "/")
+		if value == "" || HasControlChars(value) {
+			return ""
 		}
-		if len(value) > 1 {
-			value = strings.TrimSuffix(value, "/")
+		for _, segment := range strings.Split(value, "/") {
+			if segment == ".." {
+				return ""
+			}
 		}
-		return value
+		isUnixAbsolute := strings.HasPrefix(value, "/")
+		isWindowsAbsolute := len(value) >= 3 &&
+			((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) &&
+			value[1] == ':' && value[2] == '/'
+		if !isUnixAbsolute && !isWindowsAbsolute {
+			return ""
+		}
+		cleaned := path.Clean(value)
+		if cleaned == "." || cleaned == "" {
+			return ""
+		}
+		return cleaned
 	}
 	a, b = normalize(a), normalize(b)
 	if a == "" || b == "" {
