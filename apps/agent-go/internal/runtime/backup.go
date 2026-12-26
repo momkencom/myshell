@@ -79,6 +79,7 @@ func backupRootDirectory() (string, error) {
 		root = filepath.Join(cwd, "data", "backups")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil { return "", err }
+	if err := os.Chmod(root, 0o700); err != nil { return "", err }
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil { return "", err }
 	return filepath.Abs(real)
@@ -104,7 +105,7 @@ func buildBackupTar(entries []struct{name string; data []byte}) ([]byte, error) 
 	var buf bytes.Buffer
 	writer := tar.NewWriter(&buf)
 	for _, entry := range entries {
-		header := &tar.Header{Name: filepath.ToSlash(entry.name), Mode: 0o600, Size: int64(len(entry.data)), ModTime: time.Now().UTC(), Typeflag: tar.TypeReg, Format: tar.FormatUSTAR}
+		header := &tar.Header{Name: filepath.ToSlash(entry.name), Mode: 0o600, Size: int64(len(entry.data)), ModTime: time.Now().UTC(), Typeflag: tar.TypeReg, Format: tar.FormatPAX}
 		if err := writer.WriteHeader(header); err != nil { return nil, err }
 		if _, err := writer.Write(entry.data); err != nil { return nil, err }
 	}
@@ -148,7 +149,7 @@ func collectBackupFiles(source string) ([]struct{name string; data []byte}, erro
 
 func compressBackupArchive(plain []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	writer, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	writer, err := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
 	if err != nil { return nil, err }
 	if _, err := writer.Write(plain); err != nil { return nil, err }
 	if err := writer.Close(); err != nil { return nil, err }
@@ -179,8 +180,11 @@ func encryptBackupArchive(compressed []byte, password string) ([]byte, error) {
 }
 
 func decryptBackupArchive(encrypted []byte, password string) ([]byte, error) {
-	if len(encrypted) < backupHeaderBytes || !bytes.Equal(encrypted[:len(backupMagic)], backupMagic) {
-		return nil, errors.New("invalid-backup-archive-format")
+	if len(encrypted) < backupHeaderBytes {
+		return nil, errors.New("corrupt-archive-header")
+	}
+	if !bytes.Equal(encrypted[:len(backupMagic)], backupMagic) {
+		return nil, errors.New("invalid-archive-magic")
 	}
 	if len(password) < 16 { return nil, errors.New("missing-backup-encryption-key") }
 	saltStart := len(backupMagic)
