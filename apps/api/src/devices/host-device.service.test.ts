@@ -229,6 +229,7 @@ describe("HostDeviceService", () => {
     const store = new MyShellStore();
     expect(await store.getWorkspaceAllowedRoots(uid)).toEqual({ allowedRoots: [], mode: "paths" });
     await store.setWorkspaceTrustLevel(uid, 4);
+    expect(await store.getWorkspaceAllowedRoots(uid)).toEqual({ allowedRoots: [], mode: "paths" });
 
     const service = new HostDeviceService(store);
     const hostResult = await service.enrollHostDevice(
