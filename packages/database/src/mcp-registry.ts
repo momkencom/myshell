@@ -266,6 +266,20 @@ export function recordMcpToolExecution(input: {
   return id;
 }
 
+/** Claims queued work exactly once; cancelled or already-started work cannot reach the provider. */
+export function startMcpToolExecution(input: { id: string; userUid: string; serverId: string; startedAt?: string }) {
+  const result = db.update(mcpToolExecutions).set({
+    status: "running",
+    startedAt: input.startedAt ?? new Date().toISOString(),
+  }).where(and(
+    eq(mcpToolExecutions.id, input.id),
+    eq(mcpToolExecutions.userUid, input.userUid),
+    eq(mcpToolExecutions.serverId, input.serverId),
+    eq(mcpToolExecutions.status, "queued"),
+  )).run();
+  return result.changes === 1;
+}
+
 /** Atomically transitions only an in-flight execution to a terminal state. */
 export function transitionMcpToolExecution(input: {
   id: string;
