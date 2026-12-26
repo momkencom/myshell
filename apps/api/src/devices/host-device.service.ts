@@ -10,6 +10,7 @@ import {
   db,
   getSqliteFilePath,
   hashMcpToken,
+  computeEd25519Fingerprint,
   MyShellSqliteRepository,
 } from "@myshell/database";
 import { mergeDevicePolicies } from "@myshell/security";
@@ -248,6 +249,71 @@ export class HostDeviceService implements OnModuleDestroy {
     throw new Error("go-agent-binary-not-found");
   }
 
+  private ensureGoAgentIdentity(goAgentHome: string, deviceId: string): {
+    publicKeyBase64: string;
+    privateKeyBase64: string;
+    publicKeyFingerprint: string;
+  } {
+    const identityPath = path.join(goAgentHome, "identity.json");
+    const existingDevice = db.select({
+      publicKey: devices.publicKey,
+      publicKeyFingerprint: devices.publicKeyFingerprint,
+    }).from(devices).where(eq(devices.id, deviceId)).get();
+
+    let identity: { publicKeyBase64: string; privateKeyBase64: string };
+    if (fs.existsSync(identityPath)) {
+      const saved = JSON.parse(fs.readFileSync(identityPath, "utf8")) as {
+        publicKey?: unknown;
+        privateKey?: unknown;
+      };
+      if (typeof saved.publicKey !== "string" || typeof saved.privateKey !== "string") {
+        throw new Error("host-agent-identity-file-invalid");
+      }
+      const publicBytes = Buffer.from(saved.publicKey, "base64");
+      const privateBytes = Buffer.from(saved.privateKey, "base64");
+      if (publicBytes.length !== 32 || privateBytes.length !== 64) {
+        throw new Error("host-agent-identity-file-invalid");
+      }
+      identity = { publicKeyBase64: saved.publicKey, privateKeyBase64: saved.privateKey };
+    } else {
+      if (existingDevice?.publicKey) {
+        throw new Error("host-agent-identity-unavailable-repair-required");
+      }
+      const pair = crypto.generateKeyPairSync("ed25519");
+      const publicJwk = pair.publicKey.export({ format: "jwk" }) as { x?: string };
+      const privateJwk = pair.privateKey.export({ format: "jwk" }) as { d?: string };
+      if (!publicJwk.x || !privateJwk.d) throw new Error("host-agent-identity-generation-failed");
+      const publicBytes = Buffer.from(publicJwk.x, "base64url");
+      const seed = Buffer.from(privateJwk.d, "base64url");
+      if (publicBytes.length !== 32 || seed.length !== 32) throw new Error("host-agent-identity-generation-failed");
+      identity = {
+        publicKeyBase64: publicBytes.toString("base64"),
+        privateKeyBase64: Buffer.concat([seed, publicBytes]).toString("base64"),
+      };
+      writePrivateJsonAtomic(identityPath, {
+        publicKey: identity.publicKeyBase64,
+        privateKey: identity.privateKeyBase64,
+      });
+    }
+
+    const fingerprint = computeEd25519Fingerprint(identity.publicKeyBase64);
+    if (existingDevice?.publicKey && existingDevice.publicKey !== identity.publicKeyBase64) {
+      throw new Error("host-agent-identity-mismatch-repair-required");
+    }
+    if (!existingDevice?.publicKey) {
+      db.update(devices).set({
+        publicKey: identity.publicKeyBase64,
+        publicKeyFingerprint: fingerprint,
+      }).where(eq(devices.id, deviceId)).run();
+    } else if (existingDevice.publicKeyFingerprint !== fingerprint) {
+      throw new Error("host-agent-public-key-fingerprint-mismatch");
+    }
+    return {
+      ...identity,
+      publicKeyFingerprint: fingerprint,
+    };
+  }
+
   private async refreshGoAgentPolicy(
     userUid: string,
     deviceId: string,
@@ -283,10 +349,13 @@ export class HostDeviceService implements OnModuleDestroy {
     this.stopLocalClient();
     const goAgentHome = path.join(path.dirname(credFile), ".host-agent-go");
     fs.mkdirSync(goAgentHome, { recursive: true, mode: 0o700 });
+    const identity = this.ensureGoAgentIdentity(goAgentHome, deviceId);
     writePrivateJsonAtomic(path.join(goAgentHome, "credentials.json"), {
       serverUrl: `http://127.0.0.1:${port}`,
       deviceId,
       agentToken,
+      publicKey: identity.publicKeyBase64,
+      publicKeyFingerprint: identity.publicKeyFingerprint,
     });
     this.activeDeviceId = deviceId;
     try {
