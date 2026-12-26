@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"myshell/agent-go/internal/config"
@@ -44,6 +45,19 @@ func assetKey(parts ...string) string {
 	return hex.EncodeToString(h[:12])
 }
 
+func isSecretPathSegment(seg string) bool {
+	if len(seg) >= 24 && !strings.Contains(seg, ".") {
+		return true
+	}
+	lower := strings.ToLower(seg)
+	for _, prefix := range []string{"sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "msh_", "akia"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func sanitizeURL(raw string) (host, cleaned string) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -52,6 +66,29 @@ func sanitizeURL(raw string) (host, cleaned string) {
 	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
+	if u.Path != "" && u.Path != "/" {
+		parts := strings.Split(u.Path, "/")
+		redactRest := false
+		for i, seg := range parts {
+			if seg == "" {
+				continue
+			}
+			if redactRest {
+				parts[i] = "REDACTED"
+				continue
+			}
+			lower := strings.ToLower(seg)
+			if lower == "hooks" || lower == "webhook" || lower == "webhooks" || lower == "token" || lower == "secret" || lower == "apikey" || lower == "api-key" {
+				redactRest = true
+				continue
+			}
+			if isSecretPathSegment(seg) {
+				parts[i] = "REDACTED"
+			}
+		}
+		u.Path = strings.Join(parts, "/")
+		u.RawPath = ""
+	}
 	return u.Host, u.String()
 }
 
@@ -406,27 +443,60 @@ func detectVersion(binPath string) string {
 }
 
 func scanCLIs() []localdb.DiscoveredAsset {
-	var out []localdb.DiscoveredAsset
-	deadline := time.Now().Add(8 * time.Second)
+	type foundCLI struct {
+		bin  string
+		path string
+		ver  string
+	}
+	var found []foundCLI
 	for _, bin := range coreCLITools {
 		path, err := exec.LookPath(bin)
 		if err != nil {
 			continue
 		}
-		ver := ""
-		if time.Now().Before(deadline) {
-			ver = detectVersion(path)
-		}
-		out = append(out, localdb.DiscoveredAsset{
-			AssetKey:    assetKey("cli", bin),
+		found = append(found, foundCLI{bin: bin, path: path})
+	}
+	if len(found) == 0 {
+		return nil
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	jobs := make(chan int, len(found))
+	for i := range found {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := 4
+	if len(found) < workers {
+		workers = len(found)
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if time.Now().Before(deadline) {
+					found[i].ver = detectVersion(found[i].path)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	out := make([]localdb.DiscoveredAsset, len(found))
+	for i, item := range found {
+		out[i] = localdb.DiscoveredAsset{
+			AssetKey:    assetKey("cli", item.bin),
 			Kind:        "cli",
-			Name:        bin,
-			SourcePath:  path,
+			Name:        item.bin,
+			SourcePath:  item.path,
 			SourceLabel: "PATH",
-			Command:     path,
-			Version:     ver,
-			Summary:     fmt.Sprintf("Installed CLI tool (%s)", bin),
-		})
+			Command:     item.path,
+			Version:     item.ver,
+			Summary:     fmt.Sprintf("Installed CLI tool (%s)", item.bin),
+		}
 	}
 	return out
 }

@@ -448,7 +448,7 @@ export class MyShellStore implements OnModuleInit {
       return { ok: false, error: "device-revoked" };
     }
     const emitter = new EventEmitter();
-    let currentSimVersion = device.agentVersion || "1.0.0-go";
+    let currentSimVersion = device.agentVersion || "1.1.0-go";
     const relay = this.relay;
     const mockSocket = {
       readyState: 1,
@@ -1014,7 +1014,7 @@ export class MyShellStore implements OnModuleInit {
       hostname: input.hostname?.trim() || `${session.label}.local`,
       platform,
       status: "online",
-      agentVersion: "1.0.0-go",
+      agentVersion: "1.1.0-go",
       region: "me-central-1",
       lastHeartbeatAt: now,
       enrolledAt: now,
@@ -1078,7 +1078,7 @@ export class MyShellStore implements OnModuleInit {
       hostname: input.hostname.trim().slice(0, 128) || "remote.local",
       platform: input.platform,
       status: "online",
-      agentVersion: (input.agentVersion ?? "1.0.0-go").trim().slice(0, 32),
+      agentVersion: (input.agentVersion ?? "1.1.0-go").trim().slice(0, 32),
       region: "me-central-1",
       lastHeartbeatAt: now,
       enrolledAt: now,

@@ -17,10 +17,6 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { createHash } from "node:crypto";
-import {
-  isValidAdminSetupPassword,
-  isValidAdminSetupPasswordFormat,
-} from "./setup-key.js";
 import { assertSameOrigin } from "./origin.js";
 import { consumeAuthRateLimits, RateLimitExceededError } from "./rate-limit.js";
 import {
@@ -178,14 +174,6 @@ export class LocalAuthController {
         );
       }
       throw error;
-    }
-    const configuredPassword = process.env["MYSHELL_ADMIN_SETUP_PASSWORD"];
-    if (!isValidAdminSetupPasswordFormat(configuredPassword)) {
-      throw new ServiceUnavailableException({ error: "admin-setup-password-not-configured" });
-    }
-    const suppliedPassword = req.get("x-myshell-setup-password") ?? "";
-    if (!isValidAdminSetupPassword(suppliedPassword, configuredPassword)) {
-      throw new UnauthorizedException({ error: "invalid-admin-setup-password" });
     }
     if (typeof body?.email !== "string" || typeof body.password !== "string") {
       throw new BadRequestException({ error: "email-and-password-required" });

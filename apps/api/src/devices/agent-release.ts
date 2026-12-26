@@ -59,7 +59,7 @@ export function getAgentDistDir(): string {
 
 /**
  * Resolves the latest client agent release version from environment override or
- * `apps/agent-go/internal/config/config.go` (`DefaultVersion`), falling back to `1.0.0-go`.
+ * `apps/agent-go/internal/config/config.go` (`DefaultVersion`), falling back to `1.1.0-go`.
  */
 export function resolveLatestAgentVersion(): string {
   const envVersion = process.env["MYSHELL_LATEST_AGENT_VERSION"]?.trim();
@@ -80,7 +80,7 @@ export function resolveLatestAgentVersion(): string {
     // Fallback below
   }
 
-  return "1.0.0-go";
+  return "1.1.0-go";
 }
 
 function parseChecksumMap(distDir: string): Map<string, string> {
@@ -212,7 +212,7 @@ export function compareAgentVersions(
   latestRaw: string,
 ): AgentVersionComparisonResult {
   const installedVersion = (installedRaw ?? "").trim().replace(/^v/i, "") || "unknown";
-  const latestVersion = latestRaw.trim().replace(/^v/i, "") || "1.0.0-go";
+  const latestVersion = latestRaw.trim().replace(/^v/i, "") || "1.1.0-go";
 
   const a = parseAgentSemver(installedRaw);
   const b = parseAgentSemver(latestRaw);

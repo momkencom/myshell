@@ -424,7 +424,7 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
 	case "system.updates":
-		return finalize(execCommand(input.Policy, "apt list --upgradable"))
+		return finalize(checkSystemUpdates())
 
 	case "command.exec":
 		return finalize(execCommand(input.Policy, input.Command))
@@ -878,7 +878,8 @@ func runNpxSkills(args []string, timeout time.Duration) (string, error) {
 	cmdArgs := append([]string{"--yes", "skills"}, args...)
 	cmd := exec.CommandContext(ctx, "npx", cmdArgs...)
 	cmd.Env = append(os.Environ(), "DISABLE_TELEMETRY=1", "DO_NOT_TRACK=1", "CI=1")
-	var stdout, stderr bytes.Buffer
+	stdout := cappedPluginBuffer{limit: MaxOutputBytes}
+	stderr := cappedPluginBuffer{limit: MaxOutputBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -890,7 +891,12 @@ func runNpxSkills(args []string, timeout time.Duration) (string, error) {
 }
 
 func readStoredSkillMeta(dir string) storedSkillMeta {
-	raw, err := os.ReadFile(filepath.Join(dir, ".myshell-skill.json"))
+	f, err := os.Open(filepath.Join(dir, ".myshell-skill.json"))
+	if err != nil {
+		return storedSkillMeta{}
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 64*1024))
 	if err != nil {
 		return storedSkillMeta{}
 	}
@@ -904,7 +910,7 @@ func writeStoredSkillMeta(dir string, meta storedSkillMeta) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(dir, ".myshell-skill.json"), append(raw, '\n'), 0o600)
+	_ = writeLocalFileAtomic(filepath.Join(dir, ".myshell-skill.json"), append(raw, '\n'), 0o600)
 }
 
 func fetchSkillMarkdownHTTP(rawURL string) (string, error) {

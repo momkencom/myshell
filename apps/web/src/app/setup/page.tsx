@@ -30,11 +30,7 @@ export default function SetupPage() {
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [confirm, setConfirm] = React.useState("");
-  const [setupPassword, setSetupPassword] = React.useState("");
-  const [showSetupPassword, setShowSetupPassword] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
-  const [showConfirm, setShowConfirm] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
 
@@ -68,21 +64,9 @@ export default function SetupPage() {
   }, [authLoading, user, router]);
 
   const isDark = mounted && resolvedTheme === "dark";
-  const setupPasswordInvalid = setupPassword.length > 0 && setupPassword.length !== 9;
   const passwordTooShort = password.length > 0 && password.length < 12;
-  const passwordsMismatch = confirm.length > 0 && password !== confirm;
 
   function formatSetupError(code?: string): string {
-    if (code === "admin-setup-password-not-configured") {
-      return isAr
-        ? "لم يتم ضبط كلمة مرور إعداد المسؤول (9 أرقام) في الخادم."
-        : "Administrator setup password (9 digits) is not configured on the server.";
-    }
-    if (code === "invalid-admin-setup-password") {
-      return isAr
-        ? "كلمة مرور إعداد المسؤول غير صحيحة."
-        : "Invalid administrator setup password.";
-    }
     if (code === "too-many-attempts") {
       return isAr
         ? "محاولات كثيرة جداً. انتظر قليلاً ثم حاول مرة أخرى."
@@ -99,14 +83,6 @@ export default function SetupPage() {
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    if (!/^\d{9}$/.test(setupPassword)) {
-      setError(
-        isAr
-          ? "يجب أن تتكون كلمة مرور إعداد المسؤول من 9 أرقام."
-          : "Administrator setup password must be exactly 9 digits.",
-      );
-      return;
-    }
     if (password.length < 12) {
       setError(
         isAr
@@ -115,15 +91,10 @@ export default function SetupPage() {
       );
       return;
     }
-    if (password !== confirm) {
-      setError(isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match.");
-      return;
-    }
     setBusy(true);
     try {
       const response = await authFetch("/v1/auth/setup", {
         method: "POST",
-        headers: { "x-myshell-setup-password": setupPassword },
         body: JSON.stringify({ displayName: name, email, password }),
       });
       const data = (await response.json()) as {
@@ -135,7 +106,6 @@ export default function SetupPage() {
         if (response.status === 409) setNeedsSetup(false);
         throw new Error(formatSetupError(data.error ?? data.message));
       }
-      setSetupPassword("");
       await refreshUser();
       router.replace("/console");
       router.refresh();
@@ -321,56 +291,6 @@ export default function SetupPage() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label htmlFor="setup-admin-password" className="block text-xs font-medium text-foreground">
-                    {isAr ? "كلمة مرور إعداد المسؤول (9 أرقام)" : "Administrator setup password (9 digits)"}
-                  </label>
-                  <div className="relative">
-                    <Input
-                      id="setup-admin-password"
-                      type={showSetupPassword ? "text" : "password"}
-                      inputMode="numeric"
-                      pattern="[0-9]{9}"
-                      value={setupPassword}
-                      onChange={(e) => setSetupPassword(e.target.value.replace(/\D/g, "").slice(0, 9))}
-                      required
-                      minLength={9}
-                      maxLength={9}
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-invalid={setupPasswordInvalid || undefined}
-                      className="h-11 pe-11 font-mono placeholder:font-sans tabular-nums tracking-widest"
-                      placeholder={isAr ? "أدخل 9 أرقام" : "Enter 9 digits"}
-                      dir="ltr"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupPassword((prev) => !prev)}
-                      aria-label={
-                        showSetupPassword
-                          ? isAr
-                            ? "إخفاء كلمة مرور إعداد المسؤول"
-                            : "Hide setup password"
-                          : isAr
-                            ? "إظهار كلمة مرور إعداد المسؤول"
-                            : "Show setup password"
-                      }
-                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
-                    >
-                      {showSetupPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                    </button>
-                  </div>
-                  <p className={`text-[11px] tabular-nums ${setupPasswordInvalid ? "text-destructive" : "text-muted-foreground"}`}>
-                    {setupPasswordInvalid
-                      ? isAr
-                        ? `يتطلب 9 أرقام (${setupPassword.length}/9)`
-                        : `${9 - setupPassword.length} more digit${9 - setupPassword.length === 1 ? "" : "s"} required`
-                      : isAr
-                        ? "تُضبط MYSHELL_ADMIN_SETUP_PASSWORD في متغيرات بيئة الخادم فقط (9 أرقام)."
-                        : "Set MYSHELL_ADMIN_SETUP_PASSWORD in server environment only (9 digits)."}
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
                   <label htmlFor="setup-password" className="block text-xs font-medium text-foreground">
                     {t.auth.passwordPlaceholder}
                   </label>
@@ -414,48 +334,6 @@ export default function SetupPage() {
                         ? "استخدم 12 حرفاً على الأقل لحماية حساب المالك."
                         : "Use at least 12 characters to protect the owner account."}
                   </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="setup-confirm" className="block text-xs font-medium text-foreground">
-                    {isAr ? "تأكيد كلمة المرور" : "Confirm password"}
-                  </label>
-                  <div className="relative">
-                    <Input
-                      id="setup-confirm"
-                      type={showConfirm ? "text" : "password"}
-                      value={confirm}
-                      onChange={(e) => setConfirm(e.target.value)}
-                      required
-                      minLength={12}
-                      maxLength={256}
-                      autoComplete="new-password"
-                      aria-invalid={passwordsMismatch || undefined}
-                      className="h-11 pe-11"
-                      placeholder={isAr ? "أعد إدخال كلمة المرور" : "Repeat your password"}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirm((prev) => !prev)}
-                      aria-label={
-                        showConfirm
-                          ? isAr
-                            ? "إخفاء تأكيد كلمة المرور"
-                            : "Hide confirmation password"
-                          : isAr
-                            ? "إظهار تأكيد كلمة المرور"
-                            : "Show confirmation password"
-                      }
-                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
-                    >
-                      {showConfirm ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                    </button>
-                  </div>
-                  {passwordsMismatch ? (
-                    <p className="text-[11px] text-destructive">
-                      {isAr ? "كلمتا المرور غير متطابقتين." : "Passwords do not match."}
-                    </p>
-                  ) : null}
                 </div>
 
                 {error ? (

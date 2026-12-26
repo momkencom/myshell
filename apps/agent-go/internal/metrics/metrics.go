@@ -6,8 +6,75 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type cpuSample struct {
+	idle  uint64
+	total uint64
+	valid bool
+}
+
+var (
+	cpuSampleMu   sync.Mutex
+	prevCPUSample cpuSample
+)
+
+func parseProcStatCPU(raw string) (idle, total uint64, ok bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.HasPrefix(line, "cpu ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			return 0, 0, false
+		}
+		var sum uint64
+		var idleTicks, iowaitTicks uint64
+		for i := 1; i < len(fields); i++ {
+			v, err := strconv.ParseUint(fields[i], 10, 64)
+			if err != nil {
+				return 0, 0, false
+			}
+			sum += v
+			if i == 4 {
+				idleTicks = v
+			} else if i == 5 {
+				iowaitTicks = v
+			}
+		}
+		return idleTicks + iowaitTicks, sum, sum > 0
+	}
+	return 0, 0, false
+}
+
+func sampleLinuxCPUPercent() (float64, bool) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, false
+	}
+	idle, total, ok := parseProcStatCPU(string(raw))
+	if !ok {
+		return 0, false
+	}
+	cpuSampleMu.Lock()
+	prev := prevCPUSample
+	prevCPUSample = cpuSample{idle: idle, total: total, valid: true}
+	cpuSampleMu.Unlock()
+	if !prev.valid || total <= prev.total || idle < prev.idle {
+		return 0, false
+	}
+	totalDelta := float64(total - prev.total)
+	idleDelta := float64(idle - prev.idle)
+	pct := ((totalDelta - idleDelta) / totalDelta) * 100
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	return round1(pct), true
+}
 
 type Snapshot struct {
 	CPUPercent    float64 `json:"cpuPercent"`
@@ -47,6 +114,9 @@ func Collect() Snapshot {
 				}
 			}
 		}
+	}
+	if cpuPct, ok := sampleLinuxCPUPercent(); ok {
+		snap.CPUPercent = cpuPct
 	}
 
 	if upRaw, err := os.ReadFile("/proc/uptime"); err == nil {

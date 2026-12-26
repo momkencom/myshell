@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DIST_DIR="$SCRIPT_DIR/dist"
-VERSION="${MYSHELL_AGENT_VERSION:-1.0.0-go}"
+VERSION="${MYSHELL_AGENT_VERSION:-1.1.0-go}"
 
 mkdir -p "$DIST_DIR"
 rm -f "$DIST_DIR"/myshell-agent-* "$DIST_DIR"/SHA256SUMS.txt
@@ -11,7 +11,11 @@ rm -f "$DIST_DIR"/myshell-agent-* "$DIST_DIR"/SHA256SUMS.txt
 build_target() {
   os="$1"
   arch="$2"
-  out="$DIST_DIR/myshell-agent-${os}-${arch}"
+  ext=""
+  if [ "$os" = "windows" ]; then
+    ext=".exe"
+  fi
+  out="$DIST_DIR/myshell-agent-${os}-${arch}${ext}"
   echo "Building ${os}/${arch} -> ${out}"
   (
     cd "$SCRIPT_DIR"
@@ -25,6 +29,8 @@ build_target linux amd64
 build_target linux arm64
 build_target darwin amd64
 build_target darwin arm64
+build_target windows amd64
+build_target windows arm64
 
 (
   cd "$DIST_DIR"

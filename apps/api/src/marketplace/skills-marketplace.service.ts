@@ -14,8 +14,10 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const HTTP_TIMEOUT_MS = 8000;
+const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const HTTP_TIMEOUT_MS = 20_000;
+const HTTP_DETAIL_TIMEOUT_MS = 10_000;
+const SKILLS_API_BASE = "https://www.skills.sh";
 const SOURCE_SLUG_PATTERN = /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._-]{1,100}$/;
 const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -77,6 +79,7 @@ export interface CuratedMcpServerPreview {
 export class SkillsMarketplaceService {
   private readonly logger = new Logger(SkillsMarketplaceService.name);
   private readonly catalogCache = new Map<string, CacheEntry<{ items: SkillsCatalogItem[]; total: number }>>();
+  private readonly inflightCatalog = new Map<string, Promise<{ items: SkillsCatalogItem[]; total: number; source: "live" | "cache" | "fallback" }>>();
   private readonly detailCache = new Map<string, CacheEntry<SkillsCatalogDetail>>();
 
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
@@ -88,9 +91,13 @@ export class SkillsMarketplaceService {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
-  private async fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+  private async fetchWithTimeout(
+    url: string,
+    init?: RequestInit,
+    timeoutMs: number = HTTP_TIMEOUT_MS,
+  ): Promise<Response> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       return await fetch(url, {
         ...init,
@@ -126,85 +133,105 @@ export class SkillsMarketplaceService {
       return { items: cached.data.items, total: cached.data.total, source: "cache" };
     }
 
-    try {
-      let rawSkills: Array<{
-        id?: string;
-        source?: string;
-        skillId?: string;
-        name?: string;
-        installs?: number;
-        weeklyInstalls?: number[];
-        isOfficial?: boolean;
-      }> = [];
-      let total = 0;
-
-      if (query.length >= 2) {
-        // Search endpoint
-        const res = await this.fetchWithTimeout(
-          `https://skills.sh/api/search?q=${encodeURIComponent(query)}`,
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            skills?: typeof rawSkills;
-          };
-          rawSkills = Array.isArray(data.skills) ? data.skills : [];
-          total = rawSkills.length;
-        }
-      } else {
-        // Browse all-time ranked skills
-        const res = await this.fetchWithTimeout(
-          `https://skills.sh/api/skills/all-time/${page}`,
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            skills?: typeof rawSkills;
-            total?: number;
-          };
-          rawSkills = Array.isArray(data.skills) ? data.skills : [];
-          total = typeof data.total === "number" ? data.total : rawSkills.length * 10;
-        }
-      }
-
-      if (rawSkills.length > 0) {
-        let items: SkillsCatalogItem[] = rawSkills.map((s) => {
-          const source = s.source || "unknown";
-          const skillId = s.skillId || s.name || "skill";
-          const id = s.id || `${source}/${skillId}`;
-          const cleanInstalls = typeof s.installs === "number" ? s.installs : 0;
-          return {
-            id,
-            source,
-            skillId,
-            name: s.name || skillId,
-            installs: cleanInstalls,
-            ...(Array.isArray(s.weeklyInstalls) ? { weeklyInstalls: s.weeklyInstalls } : {}),
-            isOfficial: Boolean(s.isOfficial),
-            url: `https://skills.sh/${source}/${skillId}`,
-            installUrl: `https://raw.githubusercontent.com/${source}/HEAD/skills/${skillId}/SKILL.md`,
-          };
-        });
-
-        if (sortBy === "name") {
-          items.sort((a, b) => a.name.localeCompare(b.name));
-        } else if (sortBy === "installs") {
-          items.sort((a, b) => b.installs - a.installs);
-        }
-
-        this.catalogCache.set(cacheKey, {
-          data: { items, total },
-          expiresAt: now + CACHE_TTL_MS,
-        });
-
-        return { items, total, source: "live" };
-      }
-    } catch (err) {
-      this.logger.warn(`Failed to query skills.sh catalog: ${err instanceof Error ? err.message : String(err)}`);
+    const inflight = this.inflightCatalog.get(cacheKey);
+    if (inflight) {
+      return inflight;
     }
 
-    // Stale cache fallback
-    if (cached) {
-      return { items: cached.data.items, total: cached.data.total, source: "fallback" };
-    }
+    const request = (async (): Promise<{ items: SkillsCatalogItem[]; total: number; source: "live" | "cache" | "fallback" }> => {
+      try {
+        let rawSkills: Array<{
+          id?: string;
+          source?: string;
+          skillId?: string;
+          name?: string;
+          installs?: number;
+          weeklyInstalls?: number[];
+          isOfficial?: boolean;
+        }> = [];
+        let total = 0;
+
+        if (query.length >= 2) {
+          // Search endpoint
+          const res = await this.fetchWithTimeout(
+            `${SKILLS_API_BASE}/api/search?q=${encodeURIComponent(query)}`,
+          );
+          if (res.ok) {
+            const data = (await res.json()) as {
+              skills?: typeof rawSkills;
+            };
+            rawSkills = Array.isArray(data.skills) ? data.skills : [];
+            total = rawSkills.length;
+          }
+        } else {
+          // Browse all-time ranked skills
+          const res = await this.fetchWithTimeout(
+            `${SKILLS_API_BASE}/api/skills/all-time/${page}`,
+          );
+          if (res.ok) {
+            const data = (await res.json()) as {
+              skills?: typeof rawSkills;
+              total?: number;
+            };
+            rawSkills = Array.isArray(data.skills) ? data.skills : [];
+            total = typeof data.total === "number" ? data.total : rawSkills.length * 10;
+          }
+        }
+
+        if (rawSkills.length > 0) {
+          let items: SkillsCatalogItem[] = rawSkills.map((s) => {
+            const source = s.source || "unknown";
+            const skillId = s.skillId || s.name || "skill";
+            const id = s.id || `${source}/${skillId}`;
+            const cleanInstalls = typeof s.installs === "number" ? s.installs : 0;
+            return {
+              id,
+              source,
+              skillId,
+              name: s.name || skillId,
+              installs: cleanInstalls,
+              ...(Array.isArray(s.weeklyInstalls) ? { weeklyInstalls: s.weeklyInstalls } : {}),
+              isOfficial: Boolean(s.isOfficial),
+              url: `${SKILLS_API_BASE}/${source}/${skillId}`,
+              installUrl: `https://raw.githubusercontent.com/${source}/HEAD/skills/${skillId}/SKILL.md`,
+            };
+          });
+
+          if (sortBy === "name") {
+            items.sort((a, b) => a.name.localeCompare(b.name));
+          } else if (sortBy === "installs") {
+            items.sort((a, b) => b.installs - a.installs);
+          }
+
+          this.catalogCache.set(cacheKey, {
+            data: { items, total },
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          });
+
+          return { items, total, source: "live" };
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          this.logger.warn(`skills.sh catalog request timed out after ${HTTP_TIMEOUT_MS}ms; serving fallback catalog`);
+        } else {
+          this.logger.warn(`Failed to query skills.sh catalog: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      } finally {
+        this.inflightCatalog.delete(cacheKey);
+      }
+
+      // Stale cache fallback
+      if (cached) {
+        return { items: cached.data.items, total: cached.data.total, source: "fallback" };
+      }
+      return this.getCuratedFallbackCatalog();
+    })();
+
+    this.inflightCatalog.set(cacheKey, request);
+    return request;
+  }
+
+  private getCuratedFallbackCatalog(): { items: SkillsCatalogItem[]; total: number; source: "fallback" } {
 
     // Built-in curated fallback when offline
     const fallbackItems: SkillsCatalogItem[] = [
@@ -290,7 +317,9 @@ export class SkillsMarketplaceService {
     const auditPromise = (async (): Promise<SkillSecurityAuditEntry[]> => {
       try {
         const auditRes = await this.fetchWithTimeout(
-          `https://skills.sh/api/v1/skills/audit/${encodedSource}/${encodeURIComponent(cleanSkillId)}`,
+          `${SKILLS_API_BASE}/api/v1/skills/audit/${encodedSource}/${encodeURIComponent(cleanSkillId)}`,
+          undefined,
+          HTTP_DETAIL_TIMEOUT_MS,
         );
         if (auditRes.ok) {
           const auditData = (await auditRes.json()) as {
@@ -338,7 +367,7 @@ export class SkillsMarketplaceService {
       ];
       for (const url of candidates) {
         try {
-          const res = await this.fetchWithTimeout(url);
+          const res = await this.fetchWithTimeout(url, undefined, HTTP_DETAIL_TIMEOUT_MS);
           if (res.ok) {
             const text = await res.text();
             if (text.trim()) {

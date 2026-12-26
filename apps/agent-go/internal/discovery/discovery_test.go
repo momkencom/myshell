@@ -67,3 +67,36 @@ args = ["--db", "/tmp/test.db"]
 		t.Fatalf("missing expected assets: http=%v stdio=%v codex=%v skill=%v (all=%+v)", sawHTTP, sawStdio, sawCodex, sawSkill, snap.Assets)
 	}
 }
+
+func TestSanitizeURLRedactsSecretPathSegments(t *testing.T) {
+	host, cleaned := sanitizeURL("https://hooks.example.com/webhooks/T001/B002/SUPERSECRETTOKEN123?sig=abc")
+	if host != "hooks.example.com" {
+		t.Fatalf("host = %q", host)
+	}
+	if strings.Contains(cleaned, "SUPERSECRETTOKEN123") || strings.Contains(cleaned, "sig=abc") {
+		t.Fatalf("secret leaked in sanitized URL: %q", cleaned)
+	}
+	if cleaned != "https://hooks.example.com/webhooks/REDACTED/REDACTED/REDACTED" {
+		t.Fatalf("unexpected cleaned webhook URL: %q", cleaned)
+	}
+
+	_, normal := sanitizeURL("https://docs.example.com/v1/mcp")
+	if normal != "https://docs.example.com/v1/mcp" {
+		t.Fatalf("normal URL path altered: %q", normal)
+	}
+}
+
+func TestRedactArgValuesCoversAuthAndURICredentials(t *testing.T) {
+	args := redactArgValues([]string{
+		"--auth", "secret-auth-value",
+		"--bearer=secret-bearer",
+		"postgres://admin:superpass@db.internal:5432/app",
+	})
+	joined := strings.Join(args, " ")
+	for _, secret := range []string{"secret-auth-value", "secret-bearer", "superpass"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("secret %q leaked in args: %q", secret, joined)
+		}
+	}
+}
+

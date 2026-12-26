@@ -161,7 +161,7 @@ describe("HostDeviceService", () => {
         { uid, isAdmin: true },
         { name: "Go Host", connectTunnel: true, credFile, policyFile, port: 3456 },
       );
-      expect(enrolled.device.agentVersion).toBe("1.0.0-go");
+      expect(enrolled.device.agentVersion).toBe("1.1.0-go");
       expect(enrolled.liveTunnelConnected).toBe(true);
 
       const deadline = Date.now() + 2_000;

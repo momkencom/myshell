@@ -1,0 +1,22 @@
+{
+  "mode": "read-only",
+  "shellEnabled": false,
+  "allowedPaths": [
+    "/srv/myshell-ro",
+    "/var/log"
+  ],
+  "blockedCommands": [
+    "rm",
+    "shutdown",
+    "reboot",
+    "sudo",
+    "format",
+    "dd",
+    "mkfs"
+  ],
+  "requireApprovalFor": [
+    "write",
+    "destructive",
+    "privileged"
+  ]
+}
