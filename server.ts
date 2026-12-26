@@ -627,7 +627,7 @@ async function bootstrap() {
             ws.close(4401, "device-proof-malformed");
           }
         });
-      });;
+      });
     } catch {
       socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
       socket.destroy();
