@@ -45,6 +45,10 @@ interface LiveTunnelBroker {
 }
 
 const liveBrokers = new Map<string, LiveTunnelBroker>();
+const restoringBrokers = new Map<
+  string,
+  Promise<{ ok: true } | { ok: false; error: string }>
+>();
 
 function countBrokersForDevice(deviceId: string): number {
   let count = 0;
@@ -593,26 +597,44 @@ export async function restoreLocalTunnelBroker(params: {
   device: DeviceRecord;
   relay: RelayCoordinator;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
-  const remainingMs = params.record.expiresAt
-    ? Date.parse(params.record.expiresAt) - Date.now()
-    : 0;
-  if (params.record.status !== "active" || remainingMs <= 0) {
-    return { ok: false, error: "tunnel-not-restorable" };
+  const tunnelId = params.record.id;
+  if (liveBrokers.has(tunnelId)) return { ok: true };
+
+  const inFlight = restoringBrokers.get(tunnelId);
+  if (inFlight) return inFlight;
+
+  const restorePromise = (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const remainingMs = params.record.expiresAt
+      ? Date.parse(params.record.expiresAt) - Date.now()
+      : 0;
+    if (params.record.status !== "active" || remainingMs <= 0) {
+      return { ok: false, error: "tunnel-not-restorable" };
+    }
+    if (liveBrokers.has(tunnelId)) return { ok: true };
+
+    const result = await openLocalTunnelBroker({
+      uid: params.record.userUid,
+      actor: params.record.createdByActor,
+      device: params.device,
+      relay: params.relay,
+      localPort: params.record.localPort,
+      remoteHost: params.record.remoteHost,
+      remotePort: params.record.remotePort,
+      ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
+      protocol: params.record.protocol,
+      restoreRecord: params.record,
+    });
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  })();
+
+  restoringBrokers.set(tunnelId, restorePromise);
+  try {
+    return await restorePromise;
+  } finally {
+    if (restoringBrokers.get(tunnelId) === restorePromise) {
+      restoringBrokers.delete(tunnelId);
+    }
   }
-  if (liveBrokers.has(params.record.id)) return { ok: true };
-  const result = await openLocalTunnelBroker({
-    uid: params.record.userUid,
-    actor: params.record.createdByActor,
-    device: params.device,
-    relay: params.relay,
-    localPort: params.record.localPort,
-    remoteHost: params.record.remoteHost,
-    remotePort: params.record.remotePort,
-    ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
-    protocol: params.record.protocol,
-    restoreRecord: params.record,
-  });
-  return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
 export async function closeTunnelBroker(
