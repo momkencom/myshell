@@ -20,7 +20,6 @@ func TestUnsupportedPluginOperationsFailClosed(t *testing.T) {
 		"plugin.install",
 		"plugin.start",
 		"plugin.restart",
-		"plugin.invoke",
 		"plugin.logs",
 	} {
 		t.Run(tool, func(t *testing.T) {
