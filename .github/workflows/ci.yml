@@ -43,6 +43,9 @@ jobs:
       - name: Test Go agent
         working-directory: apps/agent-go
         run: go test ./...
+      - name: Cross-compile Go agent for Windows
+        working-directory: apps/agent-go
+        run: GOOS=windows GOARCH=amd64 go build ./...
       - name: Race-test Go agent
         working-directory: apps/agent-go
         run: go test -race ./...
