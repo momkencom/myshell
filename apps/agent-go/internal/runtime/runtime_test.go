@@ -212,3 +212,16 @@ func TestValidateCommandEnforcesBlockedAndAllowedRules(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
+	policy := config.DevicePolicy{RequireApprovalFor: []string{"destructive"}}
+	if !requiresApproval(policy, "privileged") {
+		t.Fatal("privileged operations must inherit destructive approval requirements")
+	}
+	if requiresApproval(policy, "write") {
+		t.Fatal("write operations must not inherit destructive approval requirements")
+	}
+	if !requiresApproval(policy, "unknown") {
+		t.Fatal("unknown risk must fail closed")
+	}
+}
