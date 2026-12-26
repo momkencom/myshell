@@ -140,7 +140,7 @@ async function teardownBroker(
     const env = relay.createEnvelope(broker.deviceId, {
       toolName: "tunnel.close",
       toolGroup: "tunnels",
-      risk: "read" as const,
+      risk: "write" as const,
       content: JSON.stringify({ tunnelId: broker.tunnelId }),
       approvalGranted: true,
       source: "internal" as const,
@@ -224,7 +224,7 @@ export async function openLocalTunnelBroker(params: {
   const openEnvelope = params.relay.createEnvelope(params.device.id, {
     toolName: "tunnel.open",
     toolGroup: "tunnels",
-    risk: "read" as const,
+    risk: "write" as const,
     content: JSON.stringify({
       tunnelId,
       targetHost: hostCheck.host,
@@ -295,7 +295,7 @@ export async function openLocalTunnelBroker(params: {
     const cleanupEnv = params.relay.createEnvelope(params.device.id, {
       toolName: "tunnel.close",
       toolGroup: "tunnels",
-      risk: "read" as const,
+      risk: "write" as const,
       content: JSON.stringify({ tunnelId }),
       approvalGranted: true,
       source: "internal" as const,
