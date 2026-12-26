@@ -119,7 +119,7 @@ function createBridgedAgentPair(device: DeviceRecord) {
   } as unknown as WebSocket;
 
   relay.registerAgentSocket(device.id, "user-tun-test", socket);
-  return { relay, agentTunnels };
+  return { relay, agentTunnels, socket };
 }
 
 describe("TunnelBrokerService", () => {
@@ -194,6 +194,33 @@ describe("TunnelBrokerService", () => {
     expect(openRes.tunnel.localPort).toBeGreaterThanOrEqual(1024);
     expect(openRes.tunnel.remoteHost).toBe("127.0.0.1");
     expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    // A relay outage must not expire the broker; a replacement socket must
+    // re-register the same tunnel with the agent before traffic is accepted.
+    const { socket } = createBridgedAgentPair(device);
+    // Use the original relay's connection lifecycle with a socket implementing
+    // the same tunnel command bridge.
+    relay.unregisterAgentSocket(device.id);
+    const offlineStatus = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+    expect(offlineStatus?.runtime.listening).toBe(false);
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    const rejectedDuringOutage = await new Promise<boolean>((resolve) => {
+      const client = net.connect({ host: "127.0.0.1", port: openRes.tunnel.localPort });
+      client.once("connect", () => { client.destroy(); resolve(false); });
+      client.once("error", () => resolve(true));
+    });
+    expect(rejectedDuringOutage).toBe(true);
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    relay.registerAgentSocket(device.id, uid, socket);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const recovered = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+      if (recovered?.runtime.listening) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const recoveredStatus = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+    expect(recoveredStatus?.runtime.listening).toBe(true);
 
     // Connect a real TCP client to 127.0.0.1:<assignedLocalPort> and verify round-trip echo
     const echoed = await new Promise<string>((resolve, reject) => {
