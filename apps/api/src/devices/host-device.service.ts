@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ForbiddenException, Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
-import { AgentWebSocketClient, collectHostMetrics } from "@myshell/agent";
 import type { DevicePolicyConfig, DeviceRecord, Platform } from "@myshell/contracts";
 import {
   auditEvents,
@@ -16,7 +16,7 @@ import { mergeDevicePolicies } from "@myshell/security";
 import { MyShellStore } from "../store/myshell.store.js";
 
 export const HOST_DEVICE_REGION = "local-host";
-export const HOST_AGENT_VERSION = "0.5.1";
+export const HOST_AGENT_VERSION = "1.0.0-go";
 
 export interface HostMachineInfo {
   hostname: string;
@@ -167,7 +167,10 @@ function ensureHostPolicyFile(policyFile: string, platform: Platform): DevicePol
 @Injectable()
 export class HostDeviceService implements OnModuleDestroy {
   private readonly repo = new MyShellSqliteRepository();
-  private localClient: AgentWebSocketClient | undefined;
+  private localProcess: ChildProcess | undefined;
+  private policyRefreshTimer: NodeJS.Timeout | undefined;
+  private restartTimer: NodeJS.Timeout | undefined;
+  private policyRefreshInFlight = false;
   private activeDeviceId: string | undefined;
   private serverPort = 3000;
 
@@ -178,10 +181,19 @@ export class HostDeviceService implements OnModuleDestroy {
   }
 
   stopLocalClient(): void {
-    if (this.localClient) {
-      this.localClient.stop();
-      this.localClient = undefined;
-      this.activeDeviceId = undefined;
+    if (this.policyRefreshTimer) clearInterval(this.policyRefreshTimer);
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.policyRefreshTimer = undefined;
+    this.restartTimer = undefined;
+    const child = this.localProcess;
+    this.localProcess = undefined;
+    this.activeDeviceId = undefined;
+    if (child && child.exitCode === null && !child.killed) {
+      child.kill("SIGTERM");
+      const forceKill = setTimeout(() => {
+        if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+      }, 3_000);
+      forceKill.unref();
     }
   }
 
@@ -215,30 +227,102 @@ export class HostDeviceService implements OnModuleDestroy {
     };
   }
 
-  private startLocalAgentClient(
+  private resolveGoAgentLaunch(): { command: string; args: string[]; cwd?: string } {
+    const configured = process.env["MYSHELL_AGENT_BINARY"]?.trim();
+    if (configured) return { command: configured, args: ["run"] };
+    const repoRoot = process.cwd();
+    const candidates = [
+      path.join(repoRoot, "apps", "agent-go", "myshell-agent"),
+      path.join(repoRoot, "apps", "agent-go", "bin", "myshell-agent"),
+      "/usr/local/bin/myshell-agent",
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return { command: candidate, args: ["run"] };
+      }
+    }
+    const goModule = path.join(repoRoot, "apps", "agent-go", "go.mod");
+    if (process.env["NODE_ENV"] !== "production" && fs.existsSync(goModule)) {
+      return { command: "go", args: ["run", "./cmd/myshell-agent", "run"], cwd: path.dirname(goModule) };
+    }
+    throw new Error("go-agent-binary-not-found");
+  }
+
+  private async refreshGoAgentPolicy(
+    userUid: string,
+    deviceId: string,
+    policyFile: string,
+    platform: Platform,
+    goAgentHome: string,
+  ): Promise<void> {
+    if (this.policyRefreshInFlight || this.activeDeviceId !== deviceId) return;
+    this.policyRefreshInFlight = true;
+    try {
+      const current = await this.repo.getDevice(userUid, deviceId);
+      if (!current || current.status === "revoked") {
+        this.stopLocalClient();
+        return;
+      }
+      const localCeiling = ensureHostPolicyFile(policyFile, platform);
+      const effective = mergeDevicePolicies(localCeiling, current.policy);
+      writePrivateJsonAtomic(path.join(goAgentHome, "policy.json"), effective);
+    } finally {
+      this.policyRefreshInFlight = false;
+    }
+  }
+
+  private async startLocalAgentProcess(
     userUid: string,
     deviceId: string,
     agentToken: string,
     port: number,
     policyFile: string,
     platform: Platform,
-  ): void {
+    credFile: string,
+  ): Promise<void> {
     this.stopLocalClient();
-    const wsUrl = `ws://127.0.0.1:${port}/ws/agent`;
-    const client = new AgentWebSocketClient({
-      url: wsUrl,
+    const goAgentHome = path.join(path.dirname(credFile), ".host-agent-go");
+    fs.mkdirSync(goAgentHome, { recursive: true, mode: 0o700 });
+    writePrivateJsonAtomic(path.join(goAgentHome, "credentials.json"), {
+      serverUrl: `http://127.0.0.1:${port}`,
       deviceId,
-      getToken: async () => agentToken,
-      heartbeatIntervalMs: 20_000,
-      getPolicy: async () => {
-        const localCeiling = ensureHostPolicyFile(policyFile, platform);
-        const current = await this.repo.getDevice(userUid, deviceId);
-        return current ? mergeDevicePolicies(localCeiling, current.policy) : localCeiling;
-      },
+      agentToken,
     });
-    this.localClient = client;
+    await this.refreshGoAgentPolicy(userUid, deviceId, policyFile, platform, goAgentHome);
+    const launch = this.resolveGoAgentLaunch();
+    const child = spawn(launch.command, launch.args, {
+      ...(launch.cwd ? { cwd: launch.cwd } : {}),
+      env: { ...process.env, MYSHELL_AGENT_HOME: goAgentHome },
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    this.localProcess = child;
     this.activeDeviceId = deviceId;
-    client.start();
+    child.once("error", (error) => {
+      if (this.localProcess === child) {
+        this.localProcess = undefined;
+        this.activeDeviceId = undefined;
+      }
+      console.error("Unable to start Go host connector agent:", error.message);
+    });
+    child.once("exit", (code, signal) => {
+      if (this.localProcess !== child) return;
+      this.localProcess = undefined;
+      this.activeDeviceId = undefined;
+      if (process.env["MYSHELL_DISABLE_HOST_AUTO_CONNECT"] !== "true") {
+        this.restartTimer = setTimeout(() => {
+          void this.startLocalAgentProcess(userUid, deviceId, agentToken, port, policyFile, platform, credFile)
+            .catch((error: unknown) => console.error("Go host connector restart failed:", error));
+        }, 3_000);
+        this.restartTimer.unref();
+      }
+      console.warn(`Go host connector exited (code=${code ?? "null"}, signal=${signal ?? "null"}).`);
+    });
+    this.policyRefreshTimer = setInterval(() => {
+      void this.refreshGoAgentPolicy(userUid, deviceId, policyFile, platform, goAgentHome)
+        .catch((error: unknown) => console.error("Go host policy refresh failed:", error));
+    }, 5_000);
+    this.policyRefreshTimer.unref();
   }
 
   async enrollHostDevice(
@@ -261,7 +345,7 @@ export class HostDeviceService implements OnModuleDestroy {
 
     const machine = getHostMachineInfo();
     const now = new Date().toISOString();
-    const metrics = await collectHostMetrics().catch(() => undefined);
+    const metrics = undefined;
     const credFile = options?.credFile ?? getDefaultHostAgentCredFile();
     const policyFile = options?.policyFile ?? getDefaultHostPolicyFile();
     const targetPort = options?.port ?? this.serverPort;
@@ -339,14 +423,11 @@ export class HostDeviceService implements OnModuleDestroy {
     ensureHostPolicyFile(policyFile, machine.platform);
 
     if (options?.connectTunnel !== false) {
-      this.startLocalAgentClient(
-        user.uid,
-        device.id,
-        agentToken,
-        targetPort,
-        policyFile,
-        machine.platform,
-      );
+      try {
+        await this.startLocalAgentProcess(user.uid, device.id, agentToken, targetPort, policyFile, machine.platform, credFile);
+      } catch (error) {
+        console.error("Unable to start Go host connector agent:", error);
+      }
     }
 
     db.insert(auditEvents).values({
@@ -395,14 +476,11 @@ export class HostDeviceService implements OnModuleDestroy {
       return { connected: false, reason: "device-missing-or-revoked" };
     }
     const machine = getHostMachineInfo();
-    this.startLocalAgentClient(
-      creds.userUid,
-      creds.deviceId,
-      creds.agentToken,
-      port,
-      policyFile,
-      machine.platform,
-    );
+    try {
+      await this.startLocalAgentProcess(creds.userUid, creds.deviceId, creds.agentToken, port, policyFile, machine.platform, credFile);
+    } catch (error) {
+      return { connected: false, reason: error instanceof Error ? error.message : "go-agent-start-failed" };
+    }
     return { connected: true, deviceId: creds.deviceId };
   }
 }
