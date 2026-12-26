@@ -18,6 +18,21 @@ The legacy TypeScript implementation in `apps/agent` is being retired. It must n
 - Metrics and scheduled health checks: `internal/metrics`, `internal/scheduler`
 - Background service and self-update: `internal/service`, `internal/updater`
 
+## Live relay and tunnel lifecycle
+
+- `myshell run` maintains one authenticated outbound WSS relay connection. It sends the application heartbeat and an RFC 6455 ping every 25 seconds, enables TCP keepalive, and reconnects after a rolling 75-second read timeout or any failed heartbeat/ping write.
+- Reconnect delay uses jittered exponential backoff capped at 30 seconds and resets after a connection remains healthy for at least one minute. A clean process shutdown closes the relay and active local tunnel streams.
+- The Go tunnel wire contract matches the gateway: `tunnel.open` accepts `targetHost`, `targetPort`, and `ttlMinutes`; each accepted TCP stream emits `tunnel_stream_ready` before data forwarding begins.
+- Tunnel targets are loopback-only. The agent enforces 16 active tunnels, 32 streams per tunnel, a 1–120 minute TTL, and a 64 KiB inbound chunk limit. Invalid hosts, IDs, expired tunnels, and oversized frames fail closed.
+- A relay disconnect closes active tunnel streams. The API broker also tears down its local listener on device disconnect; tunnels are not silently represented as live across reconnects and must be opened again by the gateway.
+
+### Keep the agent running
+
+- `myshell service install` now installs, enables, and starts the persistent service in one command. The service manager restarts the process after crashes.
+- On Linux, install as root for a system-level service that starts at boot. A user-level systemd service needs lingering enabled to survive logout.
+- On macOS, the LaunchAgent uses `RunAtLoad` and `KeepAlive`; it runs for the logged-in user and starts at login.
+- Foreground `myshell run` remains available for development and supervised environments. Windows service installation is not currently supported by the Go service manager.
+
 ## Migration parity requirements
 
 Before deleting `apps/agent`, complete and test parity for all legacy capabilities, including:
