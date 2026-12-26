@@ -233,20 +233,28 @@ export class HostDeviceService implements OnModuleDestroy {
   private resolveGoAgentLaunch(): { command: string; args: string[]; cwd?: string } {
     const configured = process.env["MYSHELL_AGENT_BINARY"]?.trim();
     if (configured) return { command: configured, args: ["run"] };
-    const repoRoot = process.cwd();
-    const candidates = [
-      path.join(repoRoot, "apps", "agent-go", "myshell-agent"),
-      path.join(repoRoot, "apps", "agent-go", "bin", "myshell-agent"),
-      "/usr/local/bin/myshell-agent",
-    ];
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return { command: candidate, args: ["run"] };
+    const repoRoots = [...new Set([
+      process.cwd(),
+      path.resolve(process.cwd(), "../.."),
+      path.resolve(process.cwd(), "../../.."),
+    ])];
+    for (const repoRoot of repoRoots) {
+      const candidates = [
+        path.join(repoRoot, "apps", "agent-go", "myshell-agent"),
+        path.join(repoRoot, "apps", "agent-go", "bin", "myshell-agent"),
+      ];
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return { command: candidate, args: ["run"] };
+        }
+      }
+      const goModule = path.join(repoRoot, "apps", "agent-go", "go.mod");
+      if (process.env["NODE_ENV"] !== "production" && fs.existsSync(goModule)) {
+        return { command: "go", args: ["run", "./cmd/myshell-agent", "run"], cwd: path.dirname(goModule) };
       }
     }
-    const goModule = path.join(repoRoot, "apps", "agent-go", "go.mod");
-    if (process.env["NODE_ENV"] !== "production" && fs.existsSync(goModule)) {
-      return { command: "go", args: ["run", "./cmd/myshell-agent", "run"], cwd: path.dirname(goModule) };
+    if (fs.existsSync("/usr/local/bin/myshell-agent")) {
+      return { command: "/usr/local/bin/myshell-agent", args: ["run"] };
     }
     throw new Error("go-agent-binary-not-found");
   }
@@ -264,6 +272,7 @@ export class HostDeviceService implements OnModuleDestroy {
 
     let identity: { publicKeyBase64: string; privateKeyBase64: string };
     if (fs.existsSync(identityPath)) {
+      if (fs.lstatSync(identityPath).isSymbolicLink()) throw new Error("host-agent-identity-symlink-blocked");
       const saved = JSON.parse(fs.readFileSync(identityPath, "utf8")) as {
         publicKey?: unknown;
         privateKey?: unknown;
@@ -273,7 +282,22 @@ export class HostDeviceService implements OnModuleDestroy {
       }
       const publicBytes = Buffer.from(saved.publicKey, "base64");
       const privateBytes = Buffer.from(saved.privateKey, "base64");
-      if (publicBytes.length !== 32 || privateBytes.length !== 64) {
+      if (publicBytes.length !== 32 || privateBytes.length !== 64 || !privateBytes.subarray(32).equals(publicBytes)) {
+        throw new Error("host-agent-identity-file-invalid");
+      }
+      try {
+        const privateKey = crypto.createPrivateKey({
+          key: {
+            kty: "OKP",
+            crv: "Ed25519",
+            d: privateBytes.subarray(0, 32).toString("base64url"),
+            x: publicBytes.toString("base64url"),
+          },
+          format: "jwk",
+        });
+        const derived = crypto.createPublicKey(privateKey).export({ format: "jwk" }) as { x?: string };
+        if (derived.x !== publicBytes.toString("base64url")) throw new Error("key-pair-mismatch");
+      } catch {
         throw new Error("host-agent-identity-file-invalid");
       }
       identity = { publicKeyBase64: saved.publicKey, privateKeyBase64: saved.privateKey };
@@ -351,6 +375,7 @@ export class HostDeviceService implements OnModuleDestroy {
     this.stopLocalClient();
     const goAgentHome = path.join(path.dirname(credFile), ".host-agent-go");
     fs.mkdirSync(goAgentHome, { recursive: true, mode: 0o700 });
+    fs.chmodSync(goAgentHome, 0o700);
     const identity = this.ensureGoAgentIdentity(goAgentHome, deviceId);
     writePrivateJsonAtomic(path.join(goAgentHome, "credentials.json"), {
       serverUrl: `http://127.0.0.1:${port}`,
