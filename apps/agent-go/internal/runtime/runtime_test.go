@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -235,6 +236,39 @@ func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
 	dOk := Execute(ExecutionInput{ToolName: "files.delete", Risk: "destructive", Policy: policy, Path: target, ApprovalGranted: true})
 	if !dOk.Allowed {
 		t.Fatalf("files.delete failed: %+v", dOk)
+	}
+}
+
+func TestSQLiteBackupCreatesEncryptedConsistentSnapshot(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(workspace, 0o700); err != nil { t.Fatal(err) }
+	source := filepath.Join(workspace, "source.sqlite")
+	db, err := sql.Open("sqlite", source)
+	if err != nil { t.Fatal(err) }
+	if _, err := db.Exec("CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO items(value) VALUES ('snapshot-value')"); err != nil {
+		_ = db.Close()
+		t.Fatalf("create sqlite fixture: %v", err)
+	}
+	if err := db.Close(); err != nil { t.Fatal(err) }
+
+	t.Setenv("MYSHELL_BACKUP_DIR", filepath.Join(home, "backup-root"))
+	key := "sqlite-backup-encryption-key-2026"
+	payload, _ := json.Marshal(map[string]any{
+		"engine": "sqlite",
+		"archiveName": "sqlite-snapshot.tar.gz.enc",
+		"targetPath": source,
+		"encryptionKey": key,
+	})
+	policy := config.DevicePolicy{Mode: "full", AllowedPaths: []string{workspace}}
+	created := Execute(ExecutionInput{ToolName: "backup.create", Risk: "write", Policy: policy, Content: string(payload)})
+	if !created.Allowed {
+		t.Fatalf("SQLite backup creation failed: %+v", created)
+	}
+	verifyPayload, _ := json.Marshal(map[string]any{"archiveName": "sqlite-snapshot.tar.gz.enc", "encryptionKey": key})
+	verified := Execute(ExecutionInput{ToolName: "backup.verify", Risk: "read", Policy: policy, Content: string(verifyPayload)})
+	if !verified.Allowed || !strings.Contains(verified.Output, `"verified":true`) {
+		t.Fatalf("SQLite backup verification failed: %+v", verified)
 	}
 }
 
