@@ -1,6 +1,6 @@
 package runtime
 
-import (
+import (\n\t"fmt"\n\t"sync"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -72,4 +72,52 @@ func TestTunnelStreamSendsReadyThenForwardsBytes(t *testing.T) {
 
 	manager.HandleStreamFrame(TunnelInboundFrame{Type: "tunnel_stream_close", TunnelID: "tun-stream1", StreamID: "str-1"}, send)
 	manager.CloseAll()
+}
+
+func TestTunnelConcurrentStreamOpensRespectPerTunnelLimit(t *testing.T) {
+	port, closeServer := startTunnelEcho(t)
+	defer closeServer()
+
+	manager := NewTunnelManager()
+	if _, err := manager.Open("tun-concurrent", "127.0.0.1", port, 5); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.CloseAll()
+
+	const attempts = MaxStreamsPerTunnel + 8
+	frames := make(chan TunnelOutboundFrame, attempts)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			manager.HandleStreamFrame(TunnelInboundFrame{
+				Type: "tunnel_stream_open", TunnelID: "tun-concurrent",
+				StreamID: fmt.Sprintf("stream-%02d", i),
+			}, func(frame TunnelOutboundFrame) { frames <- frame })
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(frames)
+
+	ready, rejected := 0, 0
+	for frame := range frames {
+		switch frame.Type {
+		case "tunnel_stream_ready":
+			ready++
+		case "tunnel_stream_error":
+			rejected++
+		default:
+			t.Fatalf("unexpected frame type %q", frame.Type)
+		}
+	}
+	if ready != MaxStreamsPerTunnel {
+		t.Fatalf("ready streams = %d, want exactly %d", ready, MaxStreamsPerTunnel)
+	}
+	if rejected != attempts-MaxStreamsPerTunnel {
+		t.Fatalf("rejected streams = %d, want %d", rejected, attempts-MaxStreamsPerTunnel)
+	}
 }
