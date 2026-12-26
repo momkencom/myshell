@@ -151,7 +151,7 @@ export type ApprovalStatus = "pending" | "approved" | "rejected";
 export type ApprovalDuration = "once" | "for_1h" | "always";
 
 export interface ApprovalExecutionPayload {
-  source?: "mcp" | "console" | "internal";
+  source?: "mcp" | "console" | "internal" | "remote_mcp";
   command?: string;
   path?: string;
   content?: string;
@@ -169,6 +169,10 @@ export interface ApprovalExecutionPayload {
   marketplaceAction?: string;
   marketplaceToolName?: string;
   marketplaceArguments?: Record<string, unknown>;
+  remoteMcpServerId?: string;
+  remoteMcpToolId?: string;
+  remoteMcpToolVersion?: string;
+  remoteMcpArguments?: Record<string, unknown>;
   engine?: string;
   connectionId?: string;
   localPort?: number;
