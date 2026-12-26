@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"math/rand"
 	"net/http"
@@ -174,18 +176,79 @@ func (c *Client) emitState(state string) {
 	}
 }
 
+func (c *Client) completeSocketProof(conn *ws.Conn) error {
+	if err := conn.SetReadTimeout(15 * time.Second); err != nil {
+		return err
+	}
+	raw, err := conn.ReadText()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-handshake-failed: %w", err)
+	}
+	var challenge struct {
+		Type         string `json:"type"`
+		ChallengeID  string `json:"challengeId"`
+		MessageBase64 string `json:"messageBase64"`
+	}
+	if err := json.Unmarshal(raw, &challenge); err != nil {
+		return fmt.Errorf("agent-socket-proof-invalid-challenge: %w", err)
+	}
+	if challenge.Type == "device_proof_not_required" {
+		return nil
+	}
+	if challenge.Type != "device_proof_challenge" || strings.TrimSpace(challenge.ChallengeID) == "" || strings.TrimSpace(challenge.MessageBase64) == "" {
+		return errors.New("agent-socket-proof-unexpected-handshake-frame")
+	}
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-identity-unavailable: %w", err)
+	}
+	if c.Creds.PublicKeyBase64 == "" || identity.PublicKeyBase64() != c.Creds.PublicKeyBase64 {
+		return errors.New("agent-socket-proof-identity-mismatch")
+	}
+	signature, err := identity.SignBase64(challenge.MessageBase64)
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-sign-failed: %w", err)
+	}
+	proof, err := json.Marshal(map[string]string{
+		"type": "device_proof",
+		"challengeId": challenge.ChallengeID,
+		"signature": signature,
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.WriteText(proof); err != nil {
+		return fmt.Errorf("agent-socket-proof-send-failed: %w", err)
+	}
+	ackRaw, err := conn.ReadText()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-ack-failed: %w", err)
+	}
+	var ack struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(ackRaw, &ack); err != nil || ack.Type != "device_proof_ok" {
+		return errors.New("agent-socket-proof-rejected")
+	}
+	return nil
+}
+
 func (c *Client) runOnce(ctx context.Context) error {
 	relayURL := config.RelayWebSocketURL(c.Creds.ServerURL)
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.Creds.AgentToken)
 	headers.Set("X-MyShell-Device-Id", c.Creds.DeviceID)
 	headers.Set("X-MyShell-Agent-Version", c.resolvedVersion())
+	headers.Set("X-MyShell-Agent-Capabilities", "ws-pop-v1")
 
 	conn, err := ws.Dial(relayURL, headers, 10*time.Second)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(1000, "agent-shutdown")
+	if err := c.completeSocketProof(conn); err != nil {
+		return err
+	}
 	c.emitState("connected")
 
 	done := make(chan struct{})
