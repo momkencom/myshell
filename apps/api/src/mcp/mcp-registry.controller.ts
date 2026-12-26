@@ -41,7 +41,7 @@ export class McpRegistryController {
   }
 
   @Post()
-  register(
+  async register(
     @CurrentUid() uid: string,
     @CurrentUser() user: { uid: string; isAdmin?: boolean },
     @Body()
@@ -61,6 +61,9 @@ export class McpRegistryController {
     if (!name) throw new BadRequestException({ error: "mcp-server-name-required" });
     if (body.transport !== "streamable-http" && body.transport !== "sse" && body.transport !== "stdio") {
       throw new BadRequestException({ error: "unsupported-mcp-transport" });
+    }
+    if (body.deviceId && !(await this.store.getDevice(uid, body.deviceId))) {
+      throw new BadRequestException({ error: "device-not-found-or-not-owned" });
     }
     if (body.transport === "stdio") {
       if (!user?.isAdmin) {
