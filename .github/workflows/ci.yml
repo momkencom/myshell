@@ -24,7 +24,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Test production child-process lifecycle guards
-        run: node --test scripts/start-production.test.mjs
+        run: pnpm exec vitest run scripts/child-process-lifecycle.test.mjs
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high
       - name: Apply versioned SQLite migrations
