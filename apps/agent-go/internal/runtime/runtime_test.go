@@ -166,3 +166,49 @@ func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
 		t.Fatalf("files.delete failed: %+v", dOk)
 	}
 }
+
+func TestResolveConfinedPathRejectsSymlinkWithMissingNestedParents(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "workspace")
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(allowed, 0o755); err != nil { t.Fatal(err) }
+	if err := os.MkdirAll(outside, 0o755); err != nil { t.Fatal(err) }
+	link := filepath.Join(allowed, "linked")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	requested := filepath.Join(link, "not-created", "nested", "payload.txt")
+	if _, err := ResolveConfinedPath(requested, []string{allowed}); err == nil {
+		t.Fatal("expected symlink escape through missing nested parents to be rejected")
+	}
+}
+
+func TestResolveConfinedPathAllowsMissingNestedPathInsideRoot(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(allowed, 0o755); err != nil { t.Fatal(err) }
+	requested := filepath.Join(allowed, "new", "nested", "payload.txt")
+	got, err := ResolveConfinedPath(requested, []string{allowed})
+	if err != nil { t.Fatalf("expected nested path under allowed root, got %v", err) }
+	if got != requested { t.Fatalf("resolved path mismatch: got %q want %q", got, requested) }
+}
+
+func TestValidateCommandEnforcesBlockedAndAllowedRules(t *testing.T) {
+	policy := config.DevicePolicy{
+		ShellEnabled: true,
+		BlockedCommands: []string{"rm"},
+		AllowedCommands: []string{"git status"},
+	}
+	cases := []struct{ command, want string }{
+		{"rm -rf workspace", "command-blocked-by-policy"},
+		{"git status --short", ""},
+		{"git commit -m test", "command-not-allowlisted"},
+		{"echo safe && rm -rf workspace", "shell-metacharacters-not-allowed"},
+		{"", "command-required"},
+	}
+	for _, tc := range cases {
+		if got := validateCommand(policy, tc.command); got != tc.want {
+			t.Errorf("validateCommand(%q) = %q, want %q", tc.command, got, tc.want)
+		}
+	}
+}
