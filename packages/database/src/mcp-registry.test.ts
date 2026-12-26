@@ -9,6 +9,7 @@ import {
   getDiscoveredMcpToolForExecution,
   setDiscoveredMcpToolPolicy,
   recordMcpToolExecution,
+  transitionMcpToolExecution,
   refreshDiscoveredMcpTools,
   registerMcpServer,
   setMcpServerStatus,
@@ -120,5 +121,16 @@ describe("persistent MCP registry", () => {
     const refreshed = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
     expect(refreshed[0]?.enabled).toBe(true);
     expect(refreshed[0]?.risk).toBe("read");
+  });
+
+  it("prevents late callbacks from overwriting terminal execution states", () => {
+    const server = registerMcpServer({ userUid: uid, name: "execution-terminal-guard-" + Date.now(), transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "read", inputSchema: { type: "object" } }]);
+    const executionId = recordMcpToolExecution({ userUid: uid, serverId: server.id, toolId: tool!.id, status: "queued", argumentsRedacted: {} });
+    recordMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, toolId: tool!.id, status: "running", argumentsRedacted: {} });
+    expect(transitionMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, status: "cancelled", argumentsRedacted: {}, errorCode: "mcp-execution-cancelled" })).toBe(true);
+    expect(transitionMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, status: "completed", argumentsRedacted: {}, resultRedacted: { ok: true } })).toBe(false);
+    recordMcpToolExecution({ id: executionId, userUid: uid, serverId: server.id, toolId: tool!.id, status: "completed", argumentsRedacted: {}, resultRedacted: { late: true } });
+    expect(listMcpToolExecutions(uid, server.id).find((row) => row.id === executionId)).toMatchObject({ status: "cancelled", resultRedacted: null });
   });
 });
