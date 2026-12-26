@@ -84,6 +84,13 @@ func TestBrowserURLLocalOverrideNeverAllowsMetadataOrLinkLocal(t *testing.T) {
 	}
 }
 
+func TestBrowserURLFailsClosedWhenDNSResolutionFails(t *testing.T) {
+	t.Setenv("MYSHELL_ALLOW_LOCAL_BROWSER", "false")
+	if err := validateBrowserURL("https://myshell-agent-test.invalid/"); err == nil || err.Error() != "browser-host-resolution-failed" {
+		t.Fatalf("expected unresolved host to fail closed, got %v", err)
+	}
+}
+
 func TestBrowserURLRejectsCredentialsAndNonHTTPProtocols(t *testing.T) {
 	if err := validateBrowserURL("https://user:pass@example.com/"); err == nil {
 		t.Fatal("expected URL credentials to be rejected")
