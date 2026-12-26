@@ -695,8 +695,8 @@ export const authPasswordResets = sqliteTable("auth_password_resets", {
 export const workspaceSettings = sqliteTable("workspace_settings", {
   userUid: text("user_uid").primaryKey().references(() => users.uid, { onDelete: "cascade" }),
   trustLevel: integer("trust_level").notNull().default(3),
-  allowedRoots: text("allowed_roots", { mode: "json" }).$type<string[]>().notNull().default(["/app/applet", "/"]),
-  allowedRootsMode: text("allowed_roots_mode").notNull().default("all"),
+  allowedRoots: text("allowed_roots", { mode: "json" }).$type<string[]>().notNull().default([]),
+  allowedRootsMode: text("allowed_roots_mode").notNull().default("paths"),
   updatedAt: text("updated_at").notNull(),
 });
 
