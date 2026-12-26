@@ -143,10 +143,10 @@ func powershellQuote(value string) string {
 }
 
 func buildWindowsAgentScript(configDir, executable string) string {
-	return "$ErrorActionPreference = 'Stop'\\n" +
-		"$env:MYSHELL_AGENT_HOME = " + powershellQuote(configDir) + "\\n" +
-		"& " + powershellQuote(executable) + " run\\n" +
-		"exit $LASTEXITCODE\\n"
+	return "$ErrorActionPreference = 'Stop'\n" +
+		"$env:MYSHELL_AGENT_HOME = " + powershellQuote(configDir) + "\n" +
+		"& " + powershellQuote(executable) + " run\n" +
+		"exit $LASTEXITCODE\n"
 }
 
 func buildWindowsTaskCreateArgs(scriptPath string) []string {
