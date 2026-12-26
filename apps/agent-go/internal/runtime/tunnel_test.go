@@ -1,11 +1,11 @@
 package runtime
 
 import (
-	"fmt"
-	"sync"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
