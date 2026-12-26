@@ -29,7 +29,7 @@ The legacy TypeScript implementation in `apps/agent` is being retired. It must n
 ### Keep the agent running
 
 - `myshell service install` now installs, enables, and starts the persistent service in one command. The service manager restarts the process after crashes.
-- On Linux, install as root for a system-level service that starts at boot. A user-level systemd service needs lingering enabled to survive logout.
+- On Linux, install as root for a system-level service that starts at boot. A non-root install enables systemd lingering for the current UID before enabling the user unit, so it remains active across logout and boot; installation reports an error if lingering cannot be enabled.
 - On macOS, the LaunchAgent uses `RunAtLoad` and `KeepAlive`; it runs for the logged-in user and starts at login.
 - Foreground `myshell run` remains available for development and supervised environments. Windows service installation is not currently supported by the Go service manager.
 
