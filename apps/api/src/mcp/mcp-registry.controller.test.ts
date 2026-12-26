@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { BadRequestException } from "@nestjs/common";
+import { db, users } from "@myshell/database";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { McpRegistryController } from "./mcp-registry.controller.js";
 
 describe("McpRegistryController device association", () => {
   it("rejects a device ID that is not owned by the authenticated workspace", async () => {
+    await db.insert(users).values({ uid: "owner-a", email: "owner-a@example.com" }).onConflictDoNothing();
     const store = { getDevice: vi.fn(async () => undefined) } as unknown as MyShellStore;
     const controller = new McpRegistryController(store);
 
