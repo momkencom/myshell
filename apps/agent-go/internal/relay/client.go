@@ -274,6 +274,28 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 }
 
+func (c *Client) approvalGranted(env ExecuteEnvelope) bool {
+	// The authenticated gateway may mark its own narrowly scoped tunnel
+	// lifecycle requests as internally approved. User-originated privileged
+	// operations still require a single-use, device-bound approval token.
+	approved := env.Payload.Source == "internal" &&
+		env.Payload.ApprovalGranted &&
+		(env.Payload.ToolName == "tunnel.open" || env.Payload.ToolName == "tunnel.close")
+	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
+		c.mu.Lock()
+		tokenApproved := runtime.VerifyApprovalToken(
+			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
+			env.Payload.ApprovalToken,
+			c.Creds.DeviceID,
+			env.Payload.ToolName,
+			c.consumed,
+		)
+		c.mu.Unlock()
+		approved = approved || tokenApproved
+	}
+	return approved
+}
+
 func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	c.mu.Lock()
 	if c.activeExecs >= c.maxConcurrent {
@@ -301,24 +323,7 @@ func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	}()
 
 	policy := c.GetPolicy()
-	// The authenticated gateway may mark its own narrowly scoped tunnel
-	// lifecycle requests as internally approved. User-originated privileged
-	// operations still require a single-use, device-bound approval token.
-	verifiedApproval := env.Payload.Source == "internal" &&
-		env.Payload.ApprovalGranted &&
-		(env.Payload.ToolName == "tunnel.open" || env.Payload.ToolName == "tunnel.close")
-	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
-		c.mu.Lock()
-		tokenApproved := runtime.VerifyApprovalToken(
-			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
-			env.Payload.ApprovalToken,
-			c.Creds.DeviceID,
-			env.Payload.ToolName,
-			c.consumed,
-		)
-		c.mu.Unlock()
-		verifiedApproval = verifiedApproval || tokenApproved
-	}
+	verifiedApproval := c.approvalGranted(env)
 
 	input := env.Payload
 	input.Policy = policy
