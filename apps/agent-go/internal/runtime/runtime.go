@@ -197,9 +197,16 @@ func ResolveConfinedPath(requested string, allowedRoots []string) (string, error
 	return "", errors.New("path-outside-allowed-roots")
 }
 
+var operationRiskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileged": 3}
+
 func requiresApproval(policy config.DevicePolicy, risk string) bool {
-	for _, r := range policy.RequireApprovalFor {
-		if r == risk {
+	requestedRank, ok := operationRiskRank[risk]
+	if !ok {
+		return true
+	}
+	for _, required := range policy.RequireApprovalFor {
+		requiredRank, known := operationRiskRank[required]
+		if known && requestedRank >= requiredRank {
 			return true
 		}
 	}
