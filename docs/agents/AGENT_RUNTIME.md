@@ -2,67 +2,74 @@
 
 ## Canonical implementation
 
-`apps/agent-go` is the canonical device-side connector agent. The root `pnpm agent` command launches this Go implementation. New agent features, fixes, releases, installers and service integrations must target this implementation only.
+`apps/agent-go` is the only device-side connector agent. The TypeScript connector package has been removed from the repository and is not a runtime dependency of the API. The root `pnpm agent` command runs the Go implementation.
 
-The legacy TypeScript implementation in `apps/agent` is being retired. It must not be used for new development, published as an installer/release, or selected by runtime scripts. Its source is retained temporarily only as a migration reference until the Go capability and protocol parity gates are complete.
+Build and run from the repository root:
 
-## Existing Go components
+```sh
+cd apps/agent-go
+go test ./...
+go test -race ./...
+go run ./cmd/myshell-agent version
+go run ./cmd/myshell-agent run
+```
 
-- CLI and lifecycle: `apps/agent-go/cmd/myshell-agent`
-- Configuration, credentials and local policy: `internal/config`
-- Device verification and enrollment: `internal/verify`
-- Authenticated outbound relay and WebSocket transport: `internal/relay`, `internal/ws`
-- Runtime execution and browser/tunnel support: `internal/runtime`
-- Local discovery and gateway sync: `internal/discovery`
-- Local SQLite persistence, audit and task results: `internal/localdb`
+The production server image builds a static agent binary and installs it at `/usr/local/bin/myshell-agent`. The API host-device service launches that binary through `MYSHELL_AGENT_BINARY` and supervises its process.
+
+## Runtime components
+
+- CLI and lifecycle: `cmd/myshell-agent`
+- Configuration, credentials, policy and Ed25519 identity: `internal/config`
+- Enrollment and key verification: `internal/verify`
+- Authenticated outbound WebSocket relay: `internal/relay`, `internal/ws`
+- Tool execution, browser, plugin, backup and tunnel operations: `internal/runtime`
+- Local service discovery and gateway synchronization: `internal/discovery`
+- Local SQLite persistence: `internal/localdb`
 - Metrics and scheduled health checks: `internal/metrics`, `internal/scheduler`
-- Background service and self-update: `internal/service`, `internal/updater`
+- Service installation and self-update: `internal/service`, `internal/updater`
 
-## Live relay and tunnel lifecycle
+## Credentials and device identity
 
-- `myshell run` maintains one authenticated outbound WSS relay connection. It sends the application heartbeat and an RFC 6455 ping every 25 seconds, enables TCP keepalive, and reconnects after a rolling 75-second read timeout or any failed heartbeat/ping write.
-- Reconnect delay uses jittered exponential backoff capped at 30 seconds and resets after a connection remains healthy for at least one minute. A clean process shutdown closes the relay and active local tunnel streams.
-- The Go tunnel wire contract matches the gateway: `tunnel.open` accepts `targetHost`, `targetPort`, and `ttlMinutes`; each accepted TCP stream emits `tunnel_stream_ready` before data forwarding begins.
-- Tunnel targets are loopback-only. The agent enforces 16 active tunnels, 32 streams per tunnel, a 1–120 minute TTL, and a 64 KiB inbound chunk limit. Invalid hosts, IDs, expired tunnels, and oversized frames fail closed.
-- A relay disconnect closes active tunnel streams. The API broker also tears down its local listener on device disconnect; tunnels are not silently represented as live across reconnects and must be opened again by the gateway.
+The agent stores its files under `MYSHELL_AGENT_HOME`, or the platform default configuration directory when the variable is unset. The directory contains credentials, local policy, the Ed25519 identity, logs and local state.
 
-### Keep the agent running
+A device with a bound public key must complete a fresh, connection-bound Ed25519 proof-of-possession challenge for every WebSocket connection. The API host-device flow creates the local keypair, stores the private key with restrictive file permissions, and binds the public key and fingerprint to the device record. The Go agent verifies that its local identity matches the enrolled credential before signing.
 
-- `myshell service install` now installs, enables, and starts the persistent service in one command. The service manager restarts the process after crashes.
-- On Linux, install as root for a system-level service that starts at boot. A non-root install enables systemd lingering for the current UID before enabling the user unit, so it remains active across logout and boot; installation reports an error if lingering cannot be enabled.
-- On macOS, the LaunchAgent uses `RunAtLoad` and `KeepAlive`; it runs for the logged-in user and starts at login.
-- Foreground `myshell run` remains available for development and supervised environments. Windows service installation is not currently supported by the Go service manager.
+Failed proof attempts are rate-limited by device and source. Normal disconnects and proof timeouts do not consume failed-proof attempts. Key rotation requires an explicit re-pair; a bearer token cannot silently replace a bound key.
 
-## Migration parity requirements
+## Relay and tunnels
 
-Before deleting `apps/agent`, complete and test parity for all legacy capabilities, including:
+- The agent maintains one authenticated outbound WebSocket connection to `/ws/agent`; it does not expose an inbound listener.
+- Application heartbeats and WebSocket ping frames are sent every 25 seconds. TCP keepalive is enabled, reads time out after 75 seconds, and reconnect uses jittered exponential backoff capped at 30 seconds.
+- Tunnel targets are loopback-only. The runtime enforces active-tunnel, per-tunnel stream, TTL, frame-size and concurrency limits.
+- The API broker preserves tunnel identity and remaining TTL across agent reconnects. Existing TCP streams are closed on disconnect; new streams are accepted only after the agent is live again.
 
-- CLI flags and command compatibility.
-- Credential storage, policy merge and approval-token verification.
-- WebSocket reconnect, heartbeat, command envelope validation and output redaction.
-- File operations and command execution with path confinement and argv-only execution.
-- Process inspection/search, local discovery and plugin/tool integrations.
-- Browser automation, backup operations and tunnel lifecycle.
-- Agent Skills install/list/load/uninstall behavior.
-- Service installation, upgrade, restart, uninstall and shutdown behavior.
+## Supported runtime domains
 
-Do not infer parity from matching command names. Each behavior needs tests against the existing API and relay contracts on supported operating systems.
+- Command and file operations with device-local policy, path confinement, risk floors and explicit approval for elevated operations.
+- Process inspection, metrics, local service discovery and Agent Skills.
+- Plugin lifecycle and MCP transports: loopback HTTP, HTTP MCP, stdio MCP and dual HTTP/stdio MCP. Plugin Git sources are HTTPS-only and host-allowlisted; plugin subprocesses receive a restricted environment and bounded output.
+- Browser automation with bounded sessions, DNS/IP validation, metadata and reserved-address blocking, and CDP subrequest block rules. Local browsing requires the explicit `MYSHELL_ALLOW_LOCAL_BROWSER=true` override; metadata and link-local destinations remain blocked.
+- Encrypted backups compatible with the existing `MSHBK1` envelope: scrypt, AES-256-GCM, gzip and SHA-256 verification. SQLite backups use `VACUUM INTO`; filesystem archives skip symlinks and enforce file/size bounds.
+- Agent self-update and local persistence.
+
+## Service lifecycle
+
+- Linux: systemd system service when installed as root; otherwise a user service with lingering enabled so it remains active after logout.
+- macOS: LaunchAgent with `RunAtLoad` and `KeepAlive`.
+- Windows: a user-level Task Scheduler task triggered at logon, with start/stop/restart/status/uninstall controls. The Windows binary is cross-compiled in CI; a native Windows runtime test is still required before claiming full platform certification.
+
+The API-managed self-hosted host connector uses the same Go binary, an isolated agent home, a persisted Ed25519 identity and a policy file refreshed from the device record. The process is restarted if it exits unexpectedly and is stopped during API shutdown.
 
 ## Security invariants
 
-- Device identity remains bound to the existing enrollment and verification lifecycle.
-- Agent connectivity is authenticated and outbound-only; do not expose private credentials to model-facing tools.
-- Enforce local command allowlists, blocked commands, allowed working paths, read-only mode, risk floors and trust/approval gates at the device execution boundary.
-- Unknown operations and risk levels fail closed.
-- Command execution must remain argv-based without implicit shell execution.
-- Redact output before persistence or return to the caller.
-- Report capability availability from the running Go agent, not a static target catalog.
-- Close sessions and tunnels cleanly on shutdown and persist recoverable state where supported.
+- Unknown tools, unsupported transports and unknown risk levels fail closed.
+- Command execution is argv-based; no implicit shell interpolation is used.
+- Device-local policy remains authoritative and cannot be weakened by cloud requests.
+- Plugin child processes do not inherit the connector's complete environment.
+- Browser destinations resolving to private, loopback, link-local, metadata or reserved IP ranges are rejected unless the explicit local-browsing policy applies; metadata and link-local ranges remain blocked.
+- Secrets and sensitive command output are redacted before persistence or return.
+- The agent never exposes its device token or private identity key to model-facing tools.
 
-## Platform support
+## Validation
 
-Go agent release artifacts currently target Linux and macOS amd64/arm64. Do not infer Windows parity from the legacy implementation or from cross-compilation alone. Each platform-specific capability requires adapter and CI/runtime tests on that platform.
-
-## Current known gaps
-
-The legacy agent source contains dedicated backup, plugin, process/search, skills, and file/command modules with their own tests. The Go tree has discovery, runtime, browser/tunnel, relay, scheduler, service, updater, metrics, verification and local persistence packages, but equivalent coverage for every legacy module has not yet been demonstrated. Keep the legacy source until these gaps are closed and tested.
+CI runs Go unit tests and race tests, cross-compiles the Go agent for Windows, checks TypeScript type safety and API tests, builds the production server image with the Go binary, and smoke-tests container startup, authentication and SQLite persistence. A successful cross-compile is not a substitute for native OS integration tests.
