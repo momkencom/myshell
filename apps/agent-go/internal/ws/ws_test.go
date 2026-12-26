@@ -43,3 +43,41 @@ func TestPingWritesMaskedControlFrame(t *testing.T) {
 	if err := <-done; err != nil { t.Fatal(err) }
 	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil { t.Fatal(err) }
 }
+
+func TestReadTimeoutRefreshesAcrossControlFrames(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	conn := &Conn{raw: client, br: bufio.NewReader(client)}
+	if err := conn.SetReadTimeout(100 * time.Millisecond); err != nil { t.Fatal(err) }
+
+	serverDone := make(chan error, 1)
+	go func() {
+		readPong := func() error {
+			var hdr [2]byte
+			if _, err := io.ReadFull(server, hdr[:]); err != nil { return err }
+			length := int(hdr[1] & 0x7f)
+			if hdr[1]&0x80 == 0 { return io.ErrUnexpectedEOF }
+			var mask [4]byte
+			if _, err := io.ReadFull(server, mask[:]); err != nil { return err }
+			payload := make([]byte, length)
+			if _, err := io.ReadFull(server, payload); err != nil { return err }
+			for i := range payload { payload[i] ^= mask[i%4] }
+			if hdr[0] != 0x8a || string(payload) != "x" { return io.ErrUnexpectedEOF }
+			return nil
+		}
+		if _, err := server.Write([]byte{0x89, 0x01, 'x'}); err != nil { serverDone <- err; return }
+		if err := readPong(); err != nil { serverDone <- err; return }
+		time.Sleep(60 * time.Millisecond)
+		if _, err := server.Write([]byte{0x89, 0x01, 'x'}); err != nil { serverDone <- err; return }
+		if err := readPong(); err != nil { serverDone <- err; return }
+		time.Sleep(60 * time.Millisecond)
+		_, err := server.Write([]byte{0x81, 0x02, 'o', 'k'})
+		serverDone <- err
+	}()
+
+	got, err := conn.ReadText()
+	if err != nil { t.Fatalf("ReadText expired despite recent control frames: %v", err) }
+	if string(got) != "ok" { t.Fatalf("ReadText = %q, want ok", got) }
+	if err := <-serverDone; err != nil { t.Fatal(err) }
+}
