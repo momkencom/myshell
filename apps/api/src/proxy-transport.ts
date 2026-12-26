@@ -234,3 +234,85 @@ export async function fetchDirectService(
     request.end(input.body);
   });
 }
+
+export interface DirectServiceStreamRequest extends Omit<DirectServiceRequest, "maxResponseBytes"> {
+  onChunk: (chunk: Buffer) => void;
+  onError?: (error: Error) => void;
+}
+
+/** Opens a bounded-lifetime streaming response while preserving DNS pinning and redirect/SSRF protections. */
+export async function openDirectServiceStream(
+  rawUrl: string,
+  input: DirectServiceStreamRequest,
+): Promise<{ status: number; headers: Headers; close: () => void }> {
+  const url = new URL(rawUrl);
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported-url-scheme");
+  const validationError = validateDirectRequestInput(input);
+  if (validationError) throw new Error(validationError);
+  input.signal.throwIfAborted();
+  const addresses = await new Promise<ResolvedAddress[]>((resolve, reject) => {
+    const onAbort = () => reject(input.signal.reason ?? new Error("request-aborted"));
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    resolveDns(url.hostname, { all: true, verbatim: true })
+      .then(resolve, () => reject(new Error("upstream-dns-resolution-failed")))
+      .finally(() => input.signal.removeEventListener("abort", onAbort));
+  });
+  if (!validateResolvedAddresses(addresses)) throw new Error("private-host-requires-device-tunnel");
+  const pinned = addresses[0];
+  if (!pinned) throw new Error("upstream-dns-resolution-failed");
+  const expectedHostname = url.hostname.toLowerCase();
+  const pinnedLookup = ((hostname: string, options: { all?: boolean }, callback: (
+    error: NodeJS.ErrnoException | null,
+    address: string | Array<{ address: string; family: number }>,
+    family?: number,
+  ) => void) => {
+    if (hostname.toLowerCase() !== expectedHostname) {
+      callback(Object.assign(new Error("dns-hostname-mismatch"), { code: "EACCES" }), "", 0);
+      return;
+    }
+    if (options.all) callback(null, [pinned]);
+    else callback(null, pinned.address, pinned.family);
+  }) as NonNullable<http.RequestOptions["lookup"]>;
+  const headers: Record<string, string> = {
+    ...input.headers, host: url.host, "user-agent": "MyShell-Proxy/1.0", "accept-encoding": "identity",
+  };
+  const requestOptions: http.RequestOptions = {
+    method: input.method, headers, lookup: pinnedLookup, agent: false, signal: input.signal,
+  };
+  const request = url.protocol === "https:"
+    ? https.request(url, { ...requestOptions, ...(isIP(url.hostname) === 0 ? { servername: url.hostname } : {}) })
+    : http.request(url, requestOptions);
+  return await new Promise((resolve, reject) => {
+    let headersResolved = false;
+    let incoming: http.IncomingMessage | undefined;
+    const fail = (error: Error) => {
+      if (!headersResolved) reject(error);
+      else input.onError?.(error);
+    };
+    const close = () => { incoming?.destroy(); request.destroy(); };
+    request.on("response", (response) => {
+      incoming = response;
+      const status = response.statusCode;
+      if (!status || status < 200 || status > 599) {
+        close(); fail(new Error("invalid-upstream-status")); return;
+      }
+      if (response.headers.location && [301, 302, 303, 307, 308].includes(status)) {
+        close(); fail(new Error("upstream-redirect-blocked")); return;
+      }
+      const responseHeaders = new Headers();
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) for (const item of value) responseHeaders.append(name, item);
+        else responseHeaders.set(name, value);
+      }
+      headersResolved = true;
+      resolve({ status, headers: responseHeaders, close });
+      response.on("data", (chunk: Buffer) => input.onChunk(chunk));
+      response.on("aborted", () => fail(new Error("upstream-response-aborted")));
+      response.on("error", () => fail(new Error("upstream-response-read-failed")));
+      response.on("end", () => fail(new Error("upstream-stream-ended")));
+    });
+    request.on("error", () => fail(new Error(input.signal.aborted ? "upstream-request-aborted" : "upstream-request-failed")));
+    request.end(input.body);
+  });
+}
