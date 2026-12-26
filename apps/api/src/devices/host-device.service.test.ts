@@ -170,6 +170,14 @@ describe("HostDeviceService", () => {
       expect(goCreds.agentToken.startsWith("msh_dev_")).toBe(true);
       expect(Buffer.from(goCreds.publicKey, "base64")).toHaveLength(32);
       expect(goCreds.publicKeyFingerprint).toMatch(/^SHA256:/);
+      const persistedKey = db.select({
+        publicKey: devices.publicKey,
+        publicKeyFingerprint: devices.publicKeyFingerprint,
+      }).from(devices).where(eq(devices.id, enrolled.device.id)).get();
+      expect(persistedKey).toMatchObject({
+        publicKey: goCreds.publicKey,
+        publicKeyFingerprint: goCreds.publicKeyFingerprint,
+      });
       const goIdentity = JSON.parse(fs.readFileSync(path.join(goAgentHome, "identity.json"), "utf8")) as {
         publicKey: string;
         privateKey: string;
