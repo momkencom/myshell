@@ -56,7 +56,7 @@ func pluginDirectory(slug string) (string, error) {
 }
 
 func resolvePluginSubdirectory(base, subdir string) (string, error) {
-	if filepath.IsAbs(subdir) || strings.ContainsAny(subdir, "\\\\%\\r\\n\\x00") {
+	if filepath.IsAbs(subdir) || strings.ContainsAny(subdir, "\\%\r\n\x00") {
 		return "", errors.New("plugin-subdir-escape-blocked")
 	}
 	baseAbs, err := filepath.Abs(filepath.Clean(base))
@@ -260,7 +260,7 @@ func validatePluginRepositoryURL(raw string) (*url.URL, error) {
 	}
 	for _, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." ||
-			strings.Contains(segment, "..") || strings.ContainsAny(segment, "\\\\%\\r\\n\\x00") {
+			strings.Contains(segment, "..") || strings.ContainsAny(segment, "\\%\r\n\x00") {
 			return nil, errors.New("invalid-plugin-repository-path")
 		}
 		for _, r := range segment {
