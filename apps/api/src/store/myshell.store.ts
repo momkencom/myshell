@@ -3450,7 +3450,7 @@ export class MyShellStore {
           deviceId: conn.deviceId,
           toolName: "proxy.http_request",
           toolGroup: "proxy",
-          risk: method === "GET" || method === "HEAD" ? "read" : "write",
+          risk: method === "GET" || method === "HEAD" || method === "OPTIONS" ? "read" : method === "DELETE" ? "destructive" : "write",
           actor: input.actor,
           url: targetUrl,
           content: JSON.stringify({ method, headers, body: bodyString }),
