@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -73,5 +72,4 @@ func TestTunnelStreamSendsReadyThenForwardsBytes(t *testing.T) {
 
 	manager.HandleStreamFrame(TunnelInboundFrame{Type: "tunnel_stream_close", TunnelID: "tun-stream1", StreamID: "str-1"}, send)
 	manager.CloseAll()
-	_ = strconv.Itoa(port) // keep the test's port value explicit in diagnostics/debugging
 }
