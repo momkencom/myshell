@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"strconv"
+	"encoding/xml"
 )
 
 const serviceName = "myshell-agent"
@@ -31,50 +33,52 @@ func unitPath() (string, bool, error) {
 
 func Install() (string, error) {
 	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
+	if err != nil { return "", err }
 	target, isSystem, err := unitPath()
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", err
-	}
+	if err != nil { return "", err }
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { return "", err }
 
 	switch runtime.GOOS {
 	case "linux":
 		wantedBy := "default.target"
+		args := []string{"--user"}
 		if isSystem {
 			wantedBy = "multi-user.target"
+			args = nil
 		}
 		unit := fmt.Sprintf(`[Unit]
 Description=MyShell Go Connector Agent
-After=network-online.target
 Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=%s run
 Restart=always
-RestartSec=5
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
 NoNewPrivileges=true
 
 [Install]
 WantedBy=%s
-`, exe, wantedBy)
-		if err := os.WriteFile(target, []byte(unit), 0o644); err != nil {
-			return "", err
+`, strconv.Quote(exe), wantedBy)
+		if err := os.WriteFile(target, []byte(unit), 0o644); err != nil { return "", err }
+		reloadArgs := append(append([]string{}, args...), "daemon-reload")
+		if out, err := exec.Command("systemctl", reloadArgs...).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("systemd-daemon-reload-failed: %s: %w", strings.TrimSpace(string(out)), err)
 		}
-		if isSystem {
-			_ = exec.Command("systemctl", "daemon-reload").Run()
-			_ = exec.Command("systemctl", "enable", serviceName).Run()
-		} else {
-			_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
-			_ = exec.Command("systemctl", "--user", "enable", serviceName).Run()
+		enableArgs := append(append([]string{}, args...), "enable", "--now", serviceName)
+		if out, err := exec.Command("systemctl", enableArgs...).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("systemd-enable-start-failed: %s: %w", strings.TrimSpace(string(out)), err)
 		}
 		return target, nil
+
 	case "darwin":
+		uid := strconv.Itoa(os.Getuid())
+		domain := "gui/" + uid
+		escapedExe := xmlEscape(exe)
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -82,15 +86,30 @@ WantedBy=%s
   <key>ProgramArguments</key><array><string>%s</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
 </dict></plist>
-`, exe)
-		if err := os.WriteFile(target, []byte(plist), 0o644); err != nil {
-			return "", err
+`, escapedExe)
+		if err := os.WriteFile(target, []byte(plist), 0o600); err != nil { return "", err }
+		_, _ = exec.Command("launchctl", "bootout", domain, target).CombinedOutput()
+		if out, err := exec.Command("launchctl", "enable", domain+"/com.myshell.agent").CombinedOutput(); err != nil {
+			return "", fmt.Errorf("launchctl-enable-failed: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		if out, err := exec.Command("launchctl", "bootstrap", domain, target).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("launchctl-bootstrap-failed: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		if out, err := exec.Command("launchctl", "kickstart", "-k", domain+"/com.myshell.agent").CombinedOutput(); err != nil {
+			return "", fmt.Errorf("launchctl-kickstart-failed: %s: %w", strings.TrimSpace(string(out)), err)
 		}
 		return target, nil
 	default:
 		return "", fmt.Errorf("unsupported-service-os:%s", runtime.GOOS)
 	}
+}
+
+func xmlEscape(value string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(value))
+	return b.String()
 }
 
 func Control(action string) (string, error) {
