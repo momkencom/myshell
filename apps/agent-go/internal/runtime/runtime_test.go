@@ -68,7 +68,7 @@ func TestBrowserURLRejectsCredentialsAndNonHTTPProtocols(t *testing.T) {
 	if err := validateBrowserURL("https://user:pass@example.com/"); err == nil {
 		t.Fatal("expected URL credentials to be rejected")
 	}
-	if err := validateBrowserURL("file:///etc/passwd"); err == nil || err.Error() != "unsupported-url-scheme" {
+	if err := validateBrowserURL("ftp://example.com/"); err == nil || err.Error() != "unsupported-url-scheme" {
 		t.Fatalf("expected unsupported scheme rejection, got %v", err)
 	}
 }
