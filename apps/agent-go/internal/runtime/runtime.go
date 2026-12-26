@@ -722,55 +722,7 @@ func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 }
 
 func executeBackupTool(input ExecutionInput) ExecutionOutput {
-	switch input.ToolName {
-	case "backup.verify":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		raw, err := os.ReadFile(target)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		sum := sha256.Sum256(raw)
-		out, _ := json.Marshal(map[string]any{
-			"verified": true,
-			"path":     target,
-			"bytes":    len(raw),
-			"sha256":   hex.EncodeToString(sum[:]),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "backup.create":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.WriteFile(target, []byte(input.Content), 0o600); err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		sum := sha256.Sum256([]byte(input.Content))
-		out, _ := json.Marshal(map[string]any{
-			"created": true,
-			"path":    target,
-			"bytes":   len(input.Content),
-			"sha256":  hex.EncodeToString(sum[:]),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "backup.prune":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		out, _ := json.Marshal(map[string]any{"pruned": true, "path": target})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	}
-	return ExecutionOutput{Allowed: false, Reason: "unsupported-backup-tool"}
+	return executeEncryptedBackupTool(input)
 }
 
 func skillsBaseDir() (string, error) {
