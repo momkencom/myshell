@@ -175,6 +175,15 @@ export class RelayCoordinator {
     };
   }
 
+  private rejectPendingForDevice(deviceId: string, reason: string): void {
+    for (const [requestId, waiter] of this.pending) {
+      if (waiter.deviceId !== deviceId) continue;
+      clearTimeout(waiter.timer);
+      this.pending.delete(requestId);
+      waiter.reject(new Error(reason));
+    }
+  }
+
   private notifyDeviceDisconnected(deviceId: string): void {
     for (const listener of [...this.deviceDisconnectListeners]) {
       try {
@@ -208,6 +217,7 @@ export class RelayCoordinator {
     if (!existing) return;
     if (socket && existing.socket !== socket) return;
     this.sockets.delete(deviceId);
+    this.rejectPendingForDevice(deviceId, "agent-websocket-disconnected");
     this.notifyDeviceDisconnected(deviceId);
   }
 
@@ -215,14 +225,7 @@ export class RelayCoordinator {
     const entry = this.sockets.get(deviceId);
     if (!entry) return false;
     this.sockets.delete(deviceId);
-    for (const [requestId, waiter] of this.pending) {
-      // Cancel only requests owned by the disconnected device.
-      if (waiter.deviceId === deviceId) {
-        clearTimeout(waiter.timer);
-        this.pending.delete(requestId);
-        waiter.reject(new Error(reason));
-      }
-    }
+    this.rejectPendingForDevice(deviceId, reason);
     this.notifyDeviceDisconnected(deviceId);
     try {
       entry.socket.close(4003, reason.slice(0, 120));

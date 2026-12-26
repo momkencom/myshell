@@ -28,6 +28,28 @@ describe("RelayCoordinator device lifecycle", () => {
     expect(relay.disconnectAgent("device-a")).toBe(false);
   });
 
+  it("settles pending dispatches immediately when the agent WebSocket closes", async () => {
+    const relay = new RelayCoordinator();
+    const socket = mockSocket();
+    relay.registerAgentSocket("device-a", "user-a", socket);
+
+    const dispatch = relay.dispatchToLiveAgent(
+      relay.createEnvelope("device-a", {
+        toolName: "files.list",
+        toolGroup: "files",
+        risk: "read",
+        policy: { mode: "read-only", shellEnabled: false, allowedPaths: [], blockedCommands: [], requireApprovalFor: [] },
+      }),
+      10_000,
+    );
+
+    relay.unregisterAgentSocket("device-a", socket);
+    const result = await dispatch;
+
+    expect(result.lifecycleState).toBe("unknown");
+    expect(result.error).toBe("agent-websocket-disconnected");
+  });
+
   it("cancels only pending work for the disconnected device", async () => {
     const relay = new RelayCoordinator();
     const socketA = mockSocket();
