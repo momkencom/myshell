@@ -69,6 +69,16 @@ WantedBy=%s
 		if out, err := exec.Command("systemctl", reloadArgs...).CombinedOutput(); err != nil {
 			return "", fmt.Errorf("systemd-daemon-reload-failed: %s: %w", strings.TrimSpace(string(out)), err)
 		}
+		if !isSystem {
+			// A user manager normally stops after logout. Linger keeps it alive
+			// from boot so the connector remains available without an interactive
+			// session. Do not report an always-on install if this prerequisite
+			// could not be established.
+			uid := strconv.Itoa(os.Getuid())
+			if out, err := exec.Command("loginctl", "enable-linger", uid).CombinedOutput(); err != nil {
+				return "", fmt.Errorf("systemd-user-linger-enable-failed: %s: %w", strings.TrimSpace(string(out)), err)
+			}
+		}
 		enableArgs := append(append([]string{}, args...), "enable", "--now", serviceName)
 		if out, err := exec.Command("systemctl", enableArgs...).CombinedOutput(); err != nil {
 			return "", fmt.Errorf("systemd-enable-start-failed: %s: %w", strings.TrimSpace(string(out)), err)
