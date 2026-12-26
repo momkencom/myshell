@@ -1,6 +1,8 @@
 package runtime
 
-import (\n\t"fmt"\n\t"sync"
+import (
+	"fmt"
+	"sync"
 	"encoding/base64"
 	"encoding/json"
 	"net"
