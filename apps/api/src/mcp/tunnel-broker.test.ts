@@ -393,6 +393,31 @@ describe("TunnelBrokerService startup recovery", () => {
     await closeTunnelBroker(uid, record.id, relay);
   });
 
+
+  it("re-registers an online agent before marking a restored tunnel ready", async () => {
+    const portServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      portServer.once("error", reject);
+      portServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = portServer.address();
+    if (!address || typeof address === "string") throw new Error("missing reserved port");
+    const localPort = address.port;
+    await new Promise<void>((resolve) => portServer.close(() => resolve()));
+
+    const { uid, device, record } = await createRestoreFixture("online", localPort);
+    const { relay } = createBridgedAgentPair(device);
+    const result = await restoreLocalTunnelBroker({ record, device, relay });
+    expect(result).toEqual({ ok: true });
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    const status = await getTunnelStatusDetails(uid, record.id);
+    expect(status?.runtime.listening).toBe(true);
+    expect(status?.tunnel.id).toBe(record.id);
+    expect(status?.tunnel.localPort).toBe(localPort);
+    await closeTunnelBroker(uid, record.id, relay);
+  });
+
   it("reports a persisted local-port conflict without replacing the tunnel record", async () => {
     const blocker = net.createServer();
     await new Promise<void>((resolve, reject) => {
