@@ -55,6 +55,46 @@ func pluginDirectory(slug string) (string, error) {
 	return target, nil
 }
 
+func resolvePluginSubdirectory(base, subdir string) (string, error) {
+	if filepath.IsAbs(subdir) || strings.ContainsAny(subdir, "\\\\%\\r\\n\\x00") {
+		return "", errors.New("plugin-subdir-escape-blocked")
+	}
+	baseAbs, err := filepath.Abs(filepath.Clean(base))
+	if err != nil {
+		return "", err
+	}
+	if resolvedBase, resolveErr := filepath.EvalSymlinks(baseAbs); resolveErr == nil {
+		baseAbs = resolvedBase
+	}
+	target := filepath.Clean(filepath.Join(baseAbs, subdir))
+	rel, err := filepath.Rel(baseAbs, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", errors.New("plugin-subdir-escape-blocked")
+	}
+
+	candidate := target
+	missing := make([]string, 0, 4)
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(candidate)
+		if resolveErr == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			realRel, relErr := filepath.Rel(baseAbs, resolved)
+			if relErr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
+				return "", errors.New("plugin-subdir-escape-blocked")
+			}
+			return resolved, nil
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			return "", errors.New("plugin-subdir-escape-blocked")
+		}
+		missing = append(missing, filepath.Base(candidate))
+		candidate = parent
+	}
+}
+
 func appendPluginLog(pluginID, stream, raw string) {
 	pluginMu.Lock()
 	defer pluginMu.Unlock()
