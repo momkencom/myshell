@@ -443,10 +443,10 @@ async function bootstrap() {
           : "";
       const verified = await store.verifyAgentToken(rawToken);
       const declaredDeviceId = req.headers["x-myshell-device-id"];
+      const forwardedFor = req.headers["x-forwarded-for"];
+      const forwardedIps = typeof forwardedFor === "string" ? forwardedFor.split(",") : [];
+      const sourceIp = forwardedIps.at(-1)?.trim() || req.socket.remoteAddress || "unknown";
       if (!verified) {
-        const forwardedFor = req.headers["x-forwarded-for"];
-        const forwardedIps = typeof forwardedFor === "string" ? forwardedFor.split(",") : [];
-        const sourceIp = forwardedIps.at(-1)?.trim() || req.socket.remoteAddress || "unknown";
         try {
           enforceAgentWebSocketAuthRateLimit(sourceIp);
         } catch (error) {
@@ -596,7 +596,7 @@ async function bootstrap() {
             consumeChallenge(challenge.id);
             if (countFailure) {
               try {
-                enforceAgentWebSocketProofRateLimit(verified.deviceId, req.socket.remoteAddress ?? "");
+                enforceAgentWebSocketProofRateLimit(verified.deviceId, sourceIp);
               } catch (error) {
                 if (error instanceof RateLimitExceededError) {
                   ws.close(4429, "device-proof-rate-limited");
