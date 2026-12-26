@@ -43,6 +43,34 @@ type ExecuteEnvelope struct {
 	Payload   runtime.ExecutionInput `json:"payload"`
 }
 
+var riskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileged": 3}
+
+// minimumRiskForTool is an agent-side safety floor. The server may raise a
+// tool's risk classification, but it must never downgrade the local minimum.
+func minimumRiskForTool(toolName string) string {
+	switch toolName {
+	case "metrics.snapshot", "agent.version",
+		"browser.navigate", "browser.extract", "browser.screenshot",
+		"proxy.probe", "files.list", "files.read", "files.search",
+		"backup.verify", "tunnel.probe", "skills.list", "skills.load",
+		"plugin.health", "plugin.check-prereqs", "plugin.discover-local",
+		"plugin.discover", "plugin.logs":
+		return "read"
+	case "files.write", "files.edit", "files.mkdir", "files.rename",
+		"backup.create", "tunnel.open", "tunnel.close",
+		"skills.install", "plugin.install", "plugin.start", "plugin.stop",
+		"plugin.restart", "browser.click", "browser.type":
+		return "write"
+	case "files.delete", "backup.prune", "skills.uninstall", "plugin.uninstall":
+		return "destructive"
+	case "command.exec", "system.updates", "agent.upgrade",
+		"proxy.http_request", "plugin.invoke":
+		return "privileged"
+	default:
+		return "privileged"
+	}
+}
+
 func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now time.Time) bool {
 	if !reqIDPattern.MatchString(env.RequestID) || env.DeviceID != expectedDeviceID {
 		return false
@@ -57,9 +85,10 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 	if !allowedTools[env.Payload.ToolName] || strings.TrimSpace(env.Payload.ToolGroup) == "" {
 		return false
 	}
-	switch env.Payload.Risk {
-	case "read", "write", "destructive", "privileged":
-	default:
+	minimumRisk := minimumRiskForTool(env.Payload.ToolName)
+	providedRisk, providedKnown := riskRank[env.Payload.Risk]
+	minimumRank, minimumKnown := riskRank[minimumRisk]
+	if !providedKnown || !minimumKnown || providedRisk < minimumRank {
 		return false
 	}
 	return true
