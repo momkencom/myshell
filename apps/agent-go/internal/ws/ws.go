@@ -28,6 +28,7 @@ type Conn struct {
 	br     *bufio.Reader
 	mu     sync.Mutex
 	closed bool
+	readTimeout time.Duration
 }
 
 // Dial opens an RFC 6455 WebSocket connection over wss:// (or ws:// on loopback)
@@ -145,6 +146,12 @@ func (c *Conn) SetReadDeadline(deadline time.Time) error {
 	return c.raw.SetReadDeadline(deadline)
 }
 
+func (c *Conn) SetReadTimeout(timeout time.Duration) error {
+	if timeout <= 0 { return errors.New("websocket-invalid-read-timeout") }
+	c.readTimeout = timeout
+	return c.raw.SetReadDeadline(time.Now().Add(timeout))
+}
+
 func (c *Conn) Close(code uint16, reason string) error {
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload[:2], code)
@@ -210,6 +217,12 @@ func (c *Conn) ReadText() ([]byte, error) {
 	var inFrag bool
 
 	for {
+		// Refresh on every frame, including interleaved control frames. Without
+		// this, a healthy stream of ping/pong frames would still hit one stale
+		// absolute deadline while ReadText is waiting for the next data message.
+		if c.readTimeout > 0 {
+			if err := c.raw.SetReadDeadline(time.Now().Add(c.readTimeout)); err != nil { return nil, err }
+		}
 		var hdr [2]byte
 		if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
 			return nil, err
