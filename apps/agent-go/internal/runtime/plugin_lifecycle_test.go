@@ -142,3 +142,26 @@ func TestValidatePluginRepositoryURLRejectsUnsafeURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestPluginDirectoryRejectsSymlinkedPluginRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	t.Setenv("MYSHELL_PLUGINS_DIR", root)
+	if err := os.Symlink(outside, filepath.Join(root, "linked-plugin")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := pluginDirectory("linked-plugin"); err == nil || err.Error() != "plugin-directory-symlink-blocked" {
+		t.Fatalf("expected symlinked plugin directory to be rejected, got %v", err)
+	}
+}
+
+func TestResolvePluginSubdirectoryRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(base, "linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := resolvePluginSubdirectory(base, filepath.Join("linked", "child")); err == nil {
+		t.Fatal("expected plugin working subdirectory symlink escape to be rejected")
+	}
+}
