@@ -402,10 +402,17 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		}
 		var p struct {
 			TunnelID   string `json:"tunnelId"`
+			TargetHost string `json:"targetHost"`
+			TargetPort int    `json:"targetPort"`
 			RemotePort int    `json:"remotePort"`
+			TTLMinutes int    `json:"ttlMinutes"`
 		}
-		_ = json.Unmarshal([]byte(input.Content), &p)
-		out, err := input.TunnelManager.Open(p.TunnelID, p.RemotePort)
+		if err := json.Unmarshal([]byte(input.Content), &p); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-tunnel-payload"}
+		}
+		port := p.TargetPort
+		if port == 0 { port = p.RemotePort }
+		out, err := input.TunnelManager.Open(p.TunnelID, p.TargetHost, port, p.TTLMinutes)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
@@ -426,10 +433,15 @@ func Execute(input ExecutionInput) ExecutionOutput {
 			return ExecutionOutput{Allowed: false, Reason: "tunnel-manager-unavailable"}
 		}
 		var p struct {
+			TargetPort int `json:"targetPort"`
 			RemotePort int `json:"remotePort"`
 		}
-		_ = json.Unmarshal([]byte(input.Content), &p)
-		out, err := input.TunnelManager.Probe(p.RemotePort)
+		if err := json.Unmarshal([]byte(input.Content), &p); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-tunnel-probe-payload"}
+		}
+		port := p.TargetPort
+		if port == 0 { port = p.RemotePort }
+		out, err := input.TunnelManager.Probe(port)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
