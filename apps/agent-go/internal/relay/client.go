@@ -162,6 +162,7 @@ type Client struct {
 	consumed      map[string]int64
 	activeExecs   int
 	maxConcurrent int
+	policyRevision string
 }
 
 func (c *Client) resolvedVersion() string {
@@ -433,9 +434,14 @@ func (c *Client) runOnce(ctx context.Context) error {
 func (c *Client) syncPolicy(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	if err := syncCloudPolicy(ctx, c.Creds); err != nil && c.OnPolicySyncError != nil {
-		c.OnPolicySyncError(err)
+	revision, err := syncCloudPolicy(ctx, c.Creds, c.policyRevision)
+	if err != nil {
+		if c.OnPolicySyncError != nil {
+			c.OnPolicySyncError(err)
+		}
+		return
 	}
+	c.policyRevision = revision
 }
 
 func (c *Client) pruneConsumedLocked(nowMs int64) {
