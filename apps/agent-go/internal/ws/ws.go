@@ -28,6 +28,7 @@ type Conn struct {
 	br     *bufio.Reader
 	mu     sync.Mutex
 	closed bool
+	readTimeout time.Duration
 }
 
 // Dial opens an RFC 6455 WebSocket connection over wss:// (or ws:// on loopback)
@@ -63,6 +64,15 @@ func Dial(rawURL string, headers http.Header, timeout time.Duration) (*Conn, err
 	}
 	if err != nil {
 		return nil, err
+	}
+	if tcp, ok := nc.(*net.TCPConn); ok {
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(30 * time.Second)
+	} else if tlsConn, ok := nc.(*tls.Conn); ok {
+		if tcp, ok := tlsConn.NetConn().(*net.TCPConn); ok {
+			_ = tcp.SetKeepAlive(true)
+			_ = tcp.SetKeepAlivePeriod(30 * time.Second)
+		}
 	}
 	_ = nc.SetDeadline(time.Now().Add(timeout))
 
@@ -127,6 +137,21 @@ func (c *Conn) WritePong(payload []byte) error {
 	return c.writeFrame(0xA, payload)
 }
 
+func (c *Conn) Ping(payload []byte) error {
+	if len(payload) > 125 { return errors.New("websocket-control-payload-too-large") }
+	return c.writeFrame(0x9, payload)
+}
+
+func (c *Conn) SetReadDeadline(deadline time.Time) error {
+	return c.raw.SetReadDeadline(deadline)
+}
+
+func (c *Conn) SetReadTimeout(timeout time.Duration) error {
+	if timeout <= 0 { return errors.New("websocket-invalid-read-timeout") }
+	c.readTimeout = timeout
+	return c.raw.SetReadDeadline(time.Now().Add(timeout))
+}
+
 func (c *Conn) Close(code uint16, reason string) error {
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload[:2], code)
@@ -177,12 +202,11 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 		masked[i] = payload[i] ^ mask[i%4]
 	}
 
-	if _, err := c.raw.Write(hdr[:n]); err != nil {
+	if err := writeAll(c.raw, hdr[:n]); err != nil {
 		return err
 	}
 	if length > 0 {
-		_, err := c.raw.Write(masked)
-		return err
+		return writeAll(c.raw, masked)
 	}
 	return nil
 }
@@ -193,6 +217,12 @@ func (c *Conn) ReadText() ([]byte, error) {
 	var inFrag bool
 
 	for {
+		// Refresh on every frame, including interleaved control frames. Without
+		// this, a healthy stream of ping/pong frames would still hit one stale
+		// absolute deadline while ReadText is waiting for the next data message.
+		if c.readTimeout > 0 {
+			if err := c.raw.SetReadDeadline(time.Now().Add(c.readTimeout)); err != nil { return nil, err }
+		}
 		var hdr [2]byte
 		if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
 			return nil, err
@@ -262,4 +292,14 @@ func (c *Conn) ReadText() ([]byte, error) {
 			}
 		}
 	}
+}
+
+func writeAll(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil { return err }
+		if n == 0 { return io.ErrShortWrite }
+		data = data[n:]
+	}
+	return nil
 }

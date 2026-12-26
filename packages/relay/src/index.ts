@@ -82,6 +82,7 @@ export interface TunnelStreamFrame {
 
 export type TunnelStreamListener = (deviceId: string, frame: TunnelStreamFrame) => void;
 export type DeviceDisconnectListener = (deviceId: string) => void;
+export type DeviceConnectListener = (deviceId: string) => void;
 
 interface PendingDispatch {
   deviceId: string;
@@ -112,6 +113,7 @@ export class RelayCoordinator {
   private readonly pending = new Map<string, PendingDispatch>();
   private readonly tunnelStreamListeners = new Map<string, TunnelStreamListener>();
   private readonly deviceDisconnectListeners = new Set<DeviceDisconnectListener>();
+  private readonly deviceConnectListeners = new Set<DeviceConnectListener>();
 
   createEnvelope<T>(deviceId: string, payload: T, ttlMs = 30_000): CorrelationEnvelope<T> {
     return {
@@ -140,6 +142,9 @@ export class RelayCoordinator {
       lastHeartbeatAt: now,
       latencySamples: [],
     });
+    for (const listener of [...this.deviceConnectListeners]) {
+      try { listener(deviceId); } catch { /* Isolate connect callback errors. */ }
+    }
   }
 
   touchAgentHeartbeat(deviceId: string): void {
@@ -156,6 +161,11 @@ export class RelayCoordinator {
         this.tunnelStreamListeners.delete(tunnelId);
       }
     };
+  }
+
+  onDeviceConnect(listener: DeviceConnectListener): () => void {
+    this.deviceConnectListeners.add(listener);
+    return () => { this.deviceConnectListeners.delete(listener); };
   }
 
   onDeviceDisconnect(listener: DeviceDisconnectListener): () => void {

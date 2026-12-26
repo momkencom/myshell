@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"math/rand"
 	"net/http"
@@ -43,6 +45,42 @@ type ExecuteEnvelope struct {
 	Payload   runtime.ExecutionInput `json:"payload"`
 }
 
+var riskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileged": 3}
+
+// minimumRiskForTool is an agent-side safety floor. The server may raise a
+// tool's risk classification, but it must never downgrade the local minimum.
+func minimumRiskForTool(input runtime.ExecutionInput) string {
+	switch input.ToolName {
+	case "metrics.snapshot", "agent.version",
+		"browser.navigate", "browser.extract", "browser.screenshot",
+		"proxy.probe", "files.list", "files.read", "files.search", "system.updates",
+		"backup.verify", "tunnel.probe", "skills.list", "skills.load",
+		"plugin.health", "plugin.check-prereqs", "plugin.discover-local",
+		"plugin.discover", "plugin.logs":
+		return "read"
+	case "files.write", "files.edit", "files.mkdir", "files.rename",
+		"backup.create", "tunnel.open", "tunnel.close",
+		"skills.install", "plugin.install", "plugin.start", "plugin.stop",
+		"plugin.restart", "browser.click", "browser.type":
+		return "write"
+	case "files.delete", "backup.prune", "skills.uninstall", "plugin.uninstall":
+		return "destructive"
+	case "proxy.http_request":
+		var request struct { Method string `json:"method"` }
+		if err := json.Unmarshal([]byte(input.Content), &request); err != nil { return "privileged" }
+		switch strings.ToUpper(strings.TrimSpace(request.Method)) {
+		case "GET", "HEAD", "OPTIONS": return "read"
+		case "DELETE": return "destructive"
+		case "POST", "PUT", "PATCH": return "write"
+		default: return "privileged"
+		}
+	case "command.exec", "agent.upgrade", "plugin.invoke":
+		return "privileged"
+	default:
+		return "privileged"
+	}
+}
+
 func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now time.Time) bool {
 	if !reqIDPattern.MatchString(env.RequestID) || env.DeviceID != expectedDeviceID {
 		return false
@@ -57,9 +95,10 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 	if !allowedTools[env.Payload.ToolName] || strings.TrimSpace(env.Payload.ToolGroup) == "" {
 		return false
 	}
-	switch env.Payload.Risk {
-	case "read", "write", "destructive", "privileged":
-	default:
+	minimumRisk := minimumRiskForTool(env.Payload)
+	providedRisk, providedKnown := riskRank[env.Payload.Risk]
+	minimumRank, minimumKnown := riskRank[minimumRisk]
+	if !providedKnown || !minimumKnown || providedRisk < minimumRank {
 		return false
 	}
 	return true
@@ -104,13 +143,17 @@ func (c *Client) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		c.emitState("connecting")
+		connectionStartedAt := time.Now()
 		err := c.runOnce(ctx)
 		c.tunnelManager.CloseAll()
 		if ctx.Err() != nil {
 			c.emitState("stopped")
 			return ctx.Err()
 		}
-		if err == nil {
+		// A connection that stayed healthy for a full minute resets the
+		// backoff, so a later transient drop retries promptly instead of
+		// inheriting the maximum delay from an earlier outage.
+		if err == nil || time.Since(connectionStartedAt) >= time.Minute {
 			attempt = 0
 		}
 		c.emitState("disconnected")
@@ -133,18 +176,85 @@ func (c *Client) emitState(state string) {
 	}
 }
 
+type socketProofConn interface {
+	SetReadTimeout(time.Duration) error
+	ReadText() ([]byte, error)
+	WriteText([]byte) error
+}
+
+func (c *Client) completeSocketProof(conn socketProofConn) error {
+	if err := conn.SetReadTimeout(15 * time.Second); err != nil {
+		return err
+	}
+	raw, err := conn.ReadText()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-handshake-failed: %w", err)
+	}
+	var challenge struct {
+		Type         string `json:"type"`
+		ChallengeID  string `json:"challengeId"`
+		MessageBase64 string `json:"messageBase64"`
+	}
+	if err := json.Unmarshal(raw, &challenge); err != nil {
+		return fmt.Errorf("agent-socket-proof-invalid-challenge: %w", err)
+	}
+	if challenge.Type == "device_proof_not_required" {
+		return nil
+	}
+	if challenge.Type != "device_proof_challenge" || strings.TrimSpace(challenge.ChallengeID) == "" || strings.TrimSpace(challenge.MessageBase64) == "" {
+		return errors.New("agent-socket-proof-unexpected-handshake-frame")
+	}
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-identity-unavailable: %w", err)
+	}
+	if c.Creds.PublicKeyBase64 == "" || identity.PublicKeyBase64() != c.Creds.PublicKeyBase64 {
+		return errors.New("agent-socket-proof-identity-mismatch")
+	}
+	signature, err := identity.SignBase64(challenge.MessageBase64)
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-sign-failed: %w", err)
+	}
+	proof, err := json.Marshal(map[string]string{
+		"type": "device_proof",
+		"challengeId": challenge.ChallengeID,
+		"signature": signature,
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.WriteText(proof); err != nil {
+		return fmt.Errorf("agent-socket-proof-send-failed: %w", err)
+	}
+	ackRaw, err := conn.ReadText()
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-ack-failed: %w", err)
+	}
+	var ack struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(ackRaw, &ack); err != nil || ack.Type != "device_proof_ok" {
+		return errors.New("agent-socket-proof-rejected")
+	}
+	return nil
+}
+
 func (c *Client) runOnce(ctx context.Context) error {
 	relayURL := config.RelayWebSocketURL(c.Creds.ServerURL)
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.Creds.AgentToken)
 	headers.Set("X-MyShell-Device-Id", c.Creds.DeviceID)
 	headers.Set("X-MyShell-Agent-Version", c.resolvedVersion())
+	headers.Set("X-MyShell-Agent-Capabilities", "ws-pop-v1")
 
 	conn, err := ws.Dial(relayURL, headers, 10*time.Second)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(1000, "agent-shutdown")
+	if err := c.completeSocketProof(conn); err != nil {
+		return err
+	}
 	c.emitState("connected")
 
 	done := make(chan struct{})
@@ -158,32 +268,48 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 	}()
 
-	// Initial heartbeat + 30s ticker
-	sendHeartbeat := func() {
+	// Application heartbeats keep the server's device liveness current. RFC 6455
+	// pings additionally detect half-open TCP connections where writes appear to
+	// succeed but the peer is no longer reachable.
+	sendHeartbeat := func() error {
 		payload, err := json.Marshal(map[string]any{
 			"type":         "heartbeat",
 			"agentVersion": c.resolvedVersion(),
 			"metrics":      metrics.Collect(),
 		})
-		if err == nil {
-			_ = conn.WriteText(payload)
-		}
+		if err != nil { return err }
+		return conn.WriteText(payload)
 	}
-	sendHeartbeat()
+	if err := sendHeartbeat(); err != nil { return err }
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		t := time.NewTicker(25 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-done:
 				return
+			case <-ctx.Done():
+				return
 			case <-t.C:
-				sendHeartbeat()
+				if err := sendHeartbeat(); err != nil {
+					_ = conn.Close(1011, "heartbeat-write-failed")
+					return
+				}
+				if err := conn.Ping([]byte("myshell-agent")); err != nil {
+					_ = conn.Close(1011, "websocket-ping-failed")
+					return
+				}
 			}
 		}
 	}()
 
 	for {
+		// The server's WebSocket implementation automatically answers control
+		// pings. A missing pong/read for 75s is treated as a dead relay and the
+		// outer Run loop reconnects with bounded exponential backoff.
+		if err := conn.SetReadTimeout(75 * time.Second); err != nil {
+			return err
+		}
 		raw, err := conn.ReadText()
 		if err != nil {
 			return err
@@ -221,6 +347,28 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 }
 
+func (c *Client) approvalGranted(env ExecuteEnvelope) bool {
+	// The authenticated gateway may mark its own narrowly scoped tunnel
+	// lifecycle requests as internally approved. User-originated privileged
+	// operations still require a single-use, device-bound approval token.
+	approved := env.Payload.Source == "internal" &&
+		env.Payload.ApprovalGranted &&
+		(env.Payload.ToolName == "tunnel.open" || env.Payload.ToolName == "tunnel.close")
+	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
+		c.mu.Lock()
+		tokenApproved := runtime.VerifyApprovalToken(
+			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
+			env.Payload.ApprovalToken,
+			c.Creds.DeviceID,
+			env.Payload.ToolName,
+			c.consumed,
+		)
+		c.mu.Unlock()
+		approved = approved || tokenApproved
+	}
+	return approved
+}
+
 func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	c.mu.Lock()
 	if c.activeExecs >= c.maxConcurrent {
@@ -248,18 +396,7 @@ func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	}()
 
 	policy := c.GetPolicy()
-	verifiedApproval := false
-	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
-		c.mu.Lock()
-		verifiedApproval = runtime.VerifyApprovalToken(
-			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
-			env.Payload.ApprovalToken,
-			c.Creds.DeviceID,
-			env.Payload.ToolName,
-			c.consumed,
-		)
-		c.mu.Unlock()
-	}
+	verifiedApproval := c.approvalGranted(env)
 
 	input := env.Payload
 	input.Policy = policy

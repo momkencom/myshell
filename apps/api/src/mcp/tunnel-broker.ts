@@ -39,10 +39,16 @@ interface LiveTunnelBroker {
   flushTimer: NodeJS.Timeout;
   unregisterStream: () => void;
   unregisterDisconnect: () => void;
+  unregisterConnect: () => void;
+  agentConnected: boolean;
   closing: boolean;
 }
 
 const liveBrokers = new Map<string, LiveTunnelBroker>();
+const restoringBrokers = new Map<
+  string,
+  Promise<{ ok: true } | { ok: false; error: string }>
+>();
 
 function countBrokersForDevice(deviceId: string): number {
   let count = 0;
@@ -106,6 +112,7 @@ async function teardownBroker(
   clearInterval(broker.flushTimer);
   broker.unregisterStream();
   broker.unregisterDisconnect();
+  broker.unregisterConnect();
   liveBrokers.delete(broker.tunnelId);
 
   for (const stream of [...broker.streams.values()]) {
@@ -140,12 +147,12 @@ async function teardownBroker(
     const env = relay.createEnvelope(broker.deviceId, {
       toolName: "tunnel.close",
       toolGroup: "tunnels",
-      risk: "read" as const,
+      risk: "write" as const,
       content: JSON.stringify({ tunnelId: broker.tunnelId }),
       approvalGranted: true,
       source: "internal" as const,
       policy: {
-        mode: "read-only" as const,
+        mode: "restricted" as const,
         shellEnabled: false,
         allowedPaths: [],
         blockedCommands: [],
@@ -183,6 +190,7 @@ export async function openLocalTunnelBroker(params: {
   remoteHost?: unknown;
   ttlMinutes?: unknown;
   protocol?: string | undefined;
+  restoreRecord?: typeof activeTunnels.$inferSelect;
 }): Promise<
   | {
       ok: true;
@@ -208,39 +216,50 @@ export async function openLocalTunnelBroker(params: {
   if (params.device.status === "revoked") {
     return { ok: false, error: "device-revoked" };
   }
-  if (!params.relay.hasLiveAgent(params.device.id)) {
+  const agentInitiallyConnected = params.relay.hasLiveAgent(params.device.id);
+  if (!params.restoreRecord && !agentInitiallyConnected) {
     return { ok: false, error: "device-agent-offline" };
   }
   if (countBrokersForDevice(params.device.id) >= MAX_BROKERS_PER_DEVICE) {
     return { ok: false, error: "max-active-tunnels-reached" };
   }
 
-  const tunnelId = `tun-${crypto.randomBytes(6).toString("hex")}`;
-  const expiresAtMs = Date.now() + ttlCheck.ttlMinutes * 60_000;
-  const createdAt = new Date().toISOString();
-  const expiresAt = new Date(expiresAtMs).toISOString();
+  const tunnelId = params.restoreRecord?.id ?? `tun-${crypto.randomBytes(6).toString("hex")}`;
+  const expiresAtMs = params.restoreRecord?.expiresAt
+    ? Date.parse(params.restoreRecord.expiresAt)
+    : Date.now() + ttlCheck.ttlMinutes * 60_000;
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+    return { ok: false, error: "tunnel-expired" };
+  }
+  const createdAt = params.restoreRecord?.createdAt ?? new Date().toISOString();
+  const expiresAt = params.restoreRecord?.expiresAt ?? new Date(expiresAtMs).toISOString();
 
-  // Register tunnel cleanly on the remote device agent first.
-  const openEnvelope = params.relay.createEnvelope(params.device.id, {
-    toolName: "tunnel.open",
-    toolGroup: "tunnels",
-    risk: "read" as const,
-    content: JSON.stringify({
-      tunnelId,
-      targetHost: hostCheck.host,
-      targetPort: remoteCheck.port,
-      ttlMinutes: ttlCheck.ttlMinutes,
-    }),
-    approvalGranted: true,
-    source: "internal" as const,
-    policy: params.device.policy,
-  });
-  const openRes = await params.relay.dispatchToLiveAgent(openEnvelope, 10_000);
-  if (!openRes.result?.allowed) {
-    return {
-      ok: false,
-      error: openRes.result?.reason ?? openRes.error ?? "agent-tunnel-open-failed",
-    };
+  // On startup recovery, rebuild the exact persisted tunnel ID and port.
+  // If the agent is offline, keep the local listener gated until reconnect.
+  if (agentInitiallyConnected) {
+    const openEnvelope = params.relay.createEnvelope(params.device.id, {
+      toolName: "tunnel.open",
+      toolGroup: "tunnels",
+      risk: "write" as const,
+      content: JSON.stringify({
+        tunnelId,
+        targetHost: hostCheck.host,
+        targetPort: remoteCheck.port,
+        ttlMinutes: params.restoreRecord
+          ? Math.max(1, Math.min(120, Math.ceil((expiresAtMs - Date.now()) / 60_000)))
+          : ttlCheck.ttlMinutes,
+      }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: params.device.policy,
+    });
+    const openRes = await params.relay.dispatchToLiveAgent(openEnvelope, 10_000);
+    if (!openRes.result?.allowed) {
+      return {
+        ok: false,
+        error: openRes.result?.reason ?? openRes.error ?? "agent-tunnel-open-failed",
+      };
+    }
   }
 
   // Non-fatal probe of remote loopback target port for operator feedback.
@@ -248,6 +267,9 @@ export async function openLocalTunnelBroker(params: {
   let probeLatencyMs: number | null = null;
   let probeError: string | undefined;
   try {
+    if (!agentInitiallyConnected) {
+      probeError = "agent-offline";
+    } else {
     const probeEnvelope = params.relay.createEnvelope(params.device.id, {
       toolName: "tunnel.probe",
       toolGroup: "tunnels",
@@ -258,7 +280,7 @@ export async function openLocalTunnelBroker(params: {
       }),
       approvalGranted: true,
       source: "internal" as const,
-      policy: params.device.policy,
+      policy: { ...params.device.policy, mode: "restricted" as const, shellEnabled: false },
     });
     const probeRes = await params.relay.dispatchToLiveAgent(probeEnvelope, 5_000);
     if (probeRes.result?.allowed && probeRes.result.output) {
@@ -271,6 +293,7 @@ export async function openLocalTunnelBroker(params: {
       probeLatencyMs = typeof parsed.latencyMs === "number" ? parsed.latencyMs : null;
       if (!targetReachable && parsed.error) probeError = parsed.error;
     }
+    }
   } catch {
     probeError = "probe-unavailable";
   }
@@ -281,7 +304,7 @@ export async function openLocalTunnelBroker(params: {
   try {
     assignedLocalPort = await new Promise<number>((resolve, reject) => {
       server.once("error", (err) => reject(err));
-      server.listen(localCheck.port, "127.0.0.1", () => {
+      server.listen(params.restoreRecord ? params.restoreRecord.localPort : localCheck.port, "127.0.0.1", () => {
         const addr = server.address();
         if (!addr || typeof addr === "string") {
           reject(new Error("failed-to-resolve-loopback-port"));
@@ -291,17 +314,19 @@ export async function openLocalTunnelBroker(params: {
       });
     });
   } catch (err) {
-    // Cleanup remote agent registration if local port bind fails.
-    const cleanupEnv = params.relay.createEnvelope(params.device.id, {
-      toolName: "tunnel.close",
-      toolGroup: "tunnels",
-      risk: "read" as const,
-      content: JSON.stringify({ tunnelId }),
-      approvalGranted: true,
-      source: "internal" as const,
-      policy: params.device.policy,
-    });
-    await params.relay.dispatchToLiveAgent(cleanupEnv, 4_000).catch(() => undefined);
+    // Undo the remote registration only for a newly-created tunnel.
+    if (!params.restoreRecord && agentInitiallyConnected) {
+      const cleanupEnv = params.relay.createEnvelope(params.device.id, {
+        toolName: "tunnel.close",
+        toolGroup: "tunnels",
+        risk: "write" as const,
+        content: JSON.stringify({ tunnelId }),
+        approvalGranted: true,
+        source: "internal" as const,
+        policy: { ...params.device.policy, mode: "restricted" as const, shellEnabled: false },
+      });
+      await params.relay.dispatchToLiveAgent(cleanupEnv, 4_000).catch(() => undefined);
+    }
 
     const code = (err as NodeJS.ErrnoException)?.code;
     return {
@@ -320,11 +345,11 @@ export async function openLocalTunnelBroker(params: {
     expiresAtMs,
     server,
     streams: new Map(),
-    bytesForwarded: 0,
-    lastActivityAt: createdAt,
+    bytesForwarded: params.restoreRecord?.bytesForwarded ?? 0,
+    lastActivityAt: params.restoreRecord?.lastActivityAt ?? createdAt,
     expiryTimer: setTimeout(() => {
       void teardownBroker(broker, params.relay, "expired");
-    }, ttlCheck.ttlMinutes * 60_000),
+    }, Math.max(1, expiresAtMs - Date.now())),
     flushTimer: setInterval(() => {
       if (!broker.closing) {
         void persistTunnelMetrics(broker);
@@ -332,6 +357,8 @@ export async function openLocalTunnelBroker(params: {
     }, 5_000),
     unregisterStream: () => undefined,
     unregisterDisconnect: () => undefined,
+    unregisterConnect: () => undefined,
+    agentConnected: agentInitiallyConnected,
     closing: false,
   };
   broker.expiryTimer.unref();
@@ -388,15 +415,74 @@ export async function openLocalTunnelBroker(params: {
   );
 
   broker.unregisterDisconnect = params.relay.onDeviceDisconnect((disconnectedId) => {
-    if (disconnectedId === broker.deviceId) {
-      void teardownBroker(broker, undefined, "error", "device-agent-disconnected");
+    if (disconnectedId !== broker.deviceId || broker.closing) return;
+    broker.agentConnected = false;
+    // Keep the local listener and tunnel registration alive until TTL expiry.
+    // Existing TCP streams cannot survive a WebSocket loss and are closed
+    // explicitly; new connections are rejected while the agent is offline.
+    for (const stream of [...broker.streams.values()]) {
+      closeStreamState(broker, params.relay, stream, "agent-disconnected", false);
     }
+    void persistTunnelMetrics(broker);
+  });
+
+  broker.unregisterConnect = params.relay.onDeviceConnect((connectedId) => {
+    if (connectedId !== broker.deviceId || broker.closing || Date.now() >= broker.expiresAtMs) return;
+    // A replacement socket is not ready until the Go agent confirms tunnel.open.
+    broker.agentConnected = false;
+    const remainingMs = broker.expiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      void teardownBroker(broker, params.relay, "expired");
+      return;
+    }
+    const env = params.relay.createEnvelope(broker.deviceId, {
+      toolName: "tunnel.open",
+      toolGroup: "tunnels",
+      risk: "write" as const,
+      content: JSON.stringify({
+        tunnelId: broker.tunnelId,
+        targetHost: broker.remoteHost,
+        targetPort: broker.remotePort,
+        ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
+      }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: {
+        mode: "restricted" as const,
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      },
+    });
+    void params.relay.dispatchToLiveAgent(env, 10_000).then(async (result) => {
+      if (broker.closing) return;
+      if (Date.now() >= broker.expiresAtMs) {
+        await teardownBroker(broker, params.relay, "expired");
+        return;
+      }
+      broker.agentConnected = Boolean(result.result?.allowed);
+      if (broker.agentConnected) {
+        await db.update(activeTunnels).set({
+          status: "active",
+          closedAt: null,
+          errorMessage: null,
+        }).where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+      } else {
+        await db.update(activeTunnels).set({
+          errorMessage: (result.result?.reason ?? result.error ?? "agent-tunnel-recovery-failed").slice(0, 240),
+        }).where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+      }
+    }).catch(() => {
+      broker.agentConnected = false;
+    });
   });
 
   server.on("connection", (clientSocket) => {
-    if (broker.closing || Date.now() >= broker.expiresAtMs) {
+    if (broker.closing || !broker.agentConnected || Date.now() >= broker.expiresAtMs) {
       clientSocket.destroy();
-      if (!broker.closing) {
+      // Offline is not expiry: retain the listener and reconnect hook until TTL.
+      if (!broker.closing && Date.now() >= broker.expiresAtMs) {
         void teardownBroker(broker, params.relay, "expired");
       }
       return;
@@ -477,15 +563,25 @@ export async function openLocalTunnelBroker(params: {
     status: "active",
     ttlMinutes: ttlCheck.ttlMinutes,
     expiresAt,
-    bytesForwarded: 0,
+    bytesForwarded: params.restoreRecord?.bytesForwarded ?? 0,
     activeConnections: 0,
-    lastActivityAt: createdAt,
+    lastActivityAt: params.restoreRecord?.lastActivityAt ?? createdAt,
     errorMessage: null,
     createdByActor: params.actor,
     createdAt,
     closedAt: null,
   };
-  await db.insert(activeTunnels).values(record);
+  if (params.restoreRecord) {
+    await db.update(activeTunnels).set({
+      status: "active",
+      localPort: assignedLocalPort,
+      activeConnections: 0,
+      errorMessage: null,
+      closedAt: null,
+    }).where(and(eq(activeTunnels.userUid, params.uid), eq(activeTunnels.id, tunnelId)));
+  } else {
+    await db.insert(activeTunnels).values(record);
+  }
 
   return {
     ok: true,
@@ -494,6 +590,51 @@ export async function openLocalTunnelBroker(params: {
     probeLatencyMs,
     ...(probeError ? { probeError } : {}),
   };
+}
+
+export async function restoreLocalTunnelBroker(params: {
+  record: typeof activeTunnels.$inferSelect;
+  device: DeviceRecord;
+  relay: RelayCoordinator;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const tunnelId = params.record.id;
+  if (liveBrokers.has(tunnelId)) return { ok: true };
+
+  const inFlight = restoringBrokers.get(tunnelId);
+  if (inFlight) return inFlight;
+
+  const restorePromise = (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const remainingMs = params.record.expiresAt
+      ? Date.parse(params.record.expiresAt) - Date.now()
+      : 0;
+    if (params.record.status !== "active" || remainingMs <= 0) {
+      return { ok: false, error: "tunnel-not-restorable" };
+    }
+    if (liveBrokers.has(tunnelId)) return { ok: true };
+
+    const result = await openLocalTunnelBroker({
+      uid: params.record.userUid,
+      actor: params.record.createdByActor,
+      device: params.device,
+      relay: params.relay,
+      localPort: params.record.localPort,
+      remoteHost: params.record.remoteHost,
+      remotePort: params.record.remotePort,
+      ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
+      protocol: params.record.protocol,
+      restoreRecord: params.record,
+    });
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  })();
+
+  restoringBrokers.set(tunnelId, restorePromise);
+  try {
+    return await restorePromise;
+  } finally {
+    if (restoringBrokers.get(tunnelId) === restorePromise) {
+      restoringBrokers.delete(tunnelId);
+    }
+  }
 }
 
 export async function closeTunnelBroker(
@@ -660,7 +801,7 @@ export async function getTunnelStatusDetails(
         }
       : tunnel,
     runtime: {
-      listening: Boolean(live && !live.closing),
+      listening: Boolean(live && !live.closing && live.agentConnected),
       assignedLocalPort: live?.localPort ?? tunnel.localPort,
       activeConnections: live?.streams.size ?? tunnel.activeConnections,
       bytesForwarded: live?.bytesForwarded ?? tunnel.bytesForwarded,

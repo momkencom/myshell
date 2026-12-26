@@ -36,6 +36,35 @@ jobs:
           node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions","audit_events","approval_requests","mcp_tokens","jobs","mcp_tool_groups","device_credentials","oauth_clients","oauth_codes","auth_rate_limits","admin_audit_events","_myshell_migrations"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } const migrations=db.prepare("SELECT migration_name FROM _myshell_migrations").all().map(row=>row.migration_name); const required=["0001_initial_schema.sql","0002_auth_rate_limits.sql","0003_admin_audit_events.sql","0004_remove_demo_accounts.sql"]; for (const migration of required) if(!migrations.includes(migration)) throw new Error("Missing required migration: "+migration); console.log("Verified SQLite tables:", names.length, "migrations:", migrations.length);'
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent-go/go.mod
+          cache-dependency-path: apps/agent-go/go.sum
+      - name: Test Go agent
+        working-directory: apps/agent-go
+        run: go test ./...
+      - name: Cross-compile Go agent for Windows
+        working-directory: apps/agent-go
+        run: GOOS=windows GOARCH=amd64 go build ./...
+      - name: Verify Windows scheduled-task service support
+        run: |
+          grep -q "buildWindowsAgentScript" apps/agent-go/internal/service/service.go
+          grep -q "schtasks" apps/agent-go/internal/service/service.go
+      - name: Race-test Go agent
+        working-directory: apps/agent-go
+        run: go test -race ./...
+      - name: Verify canonical connector-agent command
+        run: pnpm agent version
+      - name: Verify Go is the only connector-agent implementation
+        run: |
+          test ! -e apps/agent
+          test -f apps/agent-go/cmd/myshell-agent/main.go
+          node -e 'const p=require("./package.json"); if (!p.scripts.agent.includes("apps/agent-go")) process.exit(1)'
+      - name: Verify host connector binds Go agent PoP identity
+        run: |
+          grep -q "ensureGoAgentIdentity" apps/api/src/devices/host-device.service.ts
+          grep -q "publicKeyFingerprint" apps/api/src/devices/host-device.service.ts
+          if grep -R "@myshell/agent" apps/api packages/security; then exit 1; fi
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
@@ -269,7 +298,7 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" \
             --data '{"label":"CI Linux Agent","targetPlatform":"linux"}')"
           test "$pairing_status" = "201"
-          PAIRING_CODE="$(node -e 'const d=require("/tmp/myshell-pairing.json"); const c=d.pairingSession?.code; if(!/^MSH-[0-9]{4}-[A-HJ-NP-Z2-9]{10}$/.test(c??"")) process.exit(1); process.stdout.write(c)')"
+          PAIRING_CODE="$(node -e 'const d=require("/tmp/myshell-pairing.json"); const c=d.pairingSession?.code; if(!/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{5}$/.test(c??"")) process.exit(1); process.stdout.write(c)')"
 
           echo "smoke: atomically enroll exactly one agent for a one-time code"
           for n in 1 2; do

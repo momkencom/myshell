@@ -73,6 +73,26 @@ describe("RelayCoordinator device lifecycle", () => {
   });
 });
 
+describe("RelayCoordinator device reconnect lifecycle", () => {
+  it("notifies reconnect listeners only after registering the live socket", () => {
+    const relay = new RelayCoordinator();
+    const socket = mockSocket();
+    const connected: string[] = [];
+    const off = relay.onDeviceConnect((deviceId) => {
+      connected.push(deviceId);
+      expect(relay.hasLiveAgent(deviceId)).toBe(true);
+    });
+
+    relay.registerAgentSocket("device-reconnected", "user-a", socket);
+    expect(connected).toEqual(["device-reconnected"]);
+
+    off();
+    relay.unregisterAgentSocket("device-reconnected", socket);
+    relay.registerAgentSocket("device-reconnected", "user-a", mockSocket());
+    expect(connected).toEqual(["device-reconnected"]);
+  });
+});
+
 describe("RelayCoordinator pingAgent", () => {
   function pingableSocket(behavior: "pong" | "timeout" | "error") {
     const listeners = new Map<string, Array<(...args: unknown[]) => void>>();

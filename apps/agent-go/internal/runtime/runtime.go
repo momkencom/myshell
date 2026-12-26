@@ -9,19 +9,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"myshell/agent-go/internal/config"
-	"myshell/agent-go/internal/discovery"
 	"myshell/agent-go/internal/metrics"
 	"myshell/agent-go/internal/updater"
 )
@@ -150,14 +151,28 @@ func ResolveConfinedPath(requested string, allowedRoots []string) (string, error
 	if err != nil {
 		return "", err
 	}
-	evalReq := absReq
-	if resolved, err := filepath.EvalSymlinks(absReq); err == nil {
-		evalReq = resolved
-	} else {
-		parent := filepath.Dir(absReq)
-		if resolvedParent, err2 := filepath.EvalSymlinks(parent); err2 == nil {
-			evalReq = filepath.Join(resolvedParent, filepath.Base(absReq))
+
+	// Resolve the closest existing ancestor, then append the missing suffix.
+	// Resolving only the immediate parent is insufficient when multiple
+	// destination directories do not exist below a symlink.
+	probe := absReq
+	missing := make([]string, 0, 4)
+	var evalReq string
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(probe)
+		if resolveErr == nil {
+			evalReq = resolved
+			for i := len(missing) - 1; i >= 0; i-- {
+				evalReq = filepath.Join(evalReq, missing[i])
+			}
+			break
 		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", errors.New("path-cannot-be-resolved")
+		}
+		missing = append(missing, filepath.Base(probe))
+		probe = parent
 	}
 
 	for _, root := range allowedRoots {
@@ -183,27 +198,85 @@ func ResolveConfinedPath(requested string, allowedRoots []string) (string, error
 	return "", errors.New("path-outside-allowed-roots")
 }
 
+var operationRiskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileged": 3}
+
 func requiresApproval(policy config.DevicePolicy, risk string) bool {
-	for _, r := range policy.RequireApprovalFor {
-		if r == risk {
+	requestedRank, ok := operationRiskRank[risk]
+	if !ok {
+		return true
+	}
+	for _, required := range policy.RequireApprovalFor {
+		requiredRank, known := operationRiskRank[required]
+		if known && requestedRank >= requiredRank {
 			return true
 		}
 	}
 	return false
 }
 
-func isCommandBlocked(policy config.DevicePolicy, command string) bool {
-	fields := strings.Fields(strings.TrimSpace(command))
-	if len(fields) == 0 {
+var shellMetaPattern = regexp.MustCompile(`[;&|\x60$<>()\n\r\x00]`)
+
+func normalizeCommandRule(command string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(command)), " "))
+}
+
+func commandMatchesRule(command string, rawRule string) bool {
+	rule := normalizeCommandRule(rawRule)
+	if rule == "" {
+		return false
+	}
+	if command == rule || strings.HasPrefix(command, rule+" ") {
 		return true
 	}
-	base := strings.ToLower(filepath.Base(fields[0]))
+	commandFields := strings.Fields(command)
+	ruleFields := strings.Fields(rule)
+	if len(commandFields) == 0 || len(ruleFields) == 0 {
+		return false
+	}
+	if filepath.Base(commandFields[0]) != filepath.Base(ruleFields[0]) {
+		return false
+	}
+	if len(ruleFields) == 1 {
+		return true
+	}
+	commandTail := strings.Join(commandFields[1:], " ")
+	ruleTail := strings.Join(ruleFields[1:], " ")
+	return commandTail == ruleTail || strings.HasPrefix(commandTail, ruleTail+" ")
+}
+
+func validateCommand(policy config.DevicePolicy, command string) string {
+	if !policy.ShellEnabled {
+		return "shell-disabled-by-policy"
+	}
+	normalized := normalizeCommandRule(command)
+	if normalized == "" {
+		return "command-required"
+	}
+	if shellMetaPattern.MatchString(command) {
+		return "shell-metacharacters-not-allowed"
+	}
 	for _, blocked := range policy.BlockedCommands {
-		if strings.ToLower(strings.TrimSpace(blocked)) == base {
-			return true
+		if commandMatchesRule(normalized, blocked) {
+			return "command-blocked-by-policy"
 		}
 	}
-	return false
+	if policy.AllowedCommands != nil {
+		permitted := false
+		for _, allowed := range policy.AllowedCommands {
+			if commandMatchesRule(normalized, allowed) {
+				permitted = true
+				break
+			}
+		}
+		if !permitted {
+			return "command-not-allowlisted"
+		}
+	}
+	return ""
+}
+
+func isCommandBlocked(policy config.DevicePolicy, command string) bool {
+	return validateCommand(policy, command) == "command-blocked-by-policy"
 }
 
 func finalize(out ExecutionOutput) ExecutionOutput {
@@ -220,6 +293,15 @@ func finalize(out ExecutionOutput) ExecutionOutput {
 }
 
 func Execute(input ExecutionInput) ExecutionOutput {
+	if _, ok := operationRiskRank[input.Risk]; !ok {
+		return ExecutionOutput{Allowed: false, Reason: "unknown-risk"}
+	}
+	if input.Policy.Mode != "read-only" && input.Policy.Mode != "restricted" && input.Policy.Mode != "full" {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-policy-mode"}
+	}
+	if input.Policy.Mode == "read-only" && input.Risk != "read" {
+		return ExecutionOutput{Allowed: false, Reason: "read-only"}
+	}
 	if requiresApproval(input.Policy, input.Risk) && !input.ApprovalGranted {
 		return ExecutionOutput{Allowed: false, Reason: "approval-required"}
 	}
@@ -288,7 +370,7 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
 	case "system.updates":
-		return finalize(execCommand(input.Policy, "apt list --upgradable 2>/dev/null || dnf check-update 2>/dev/null || echo 'no-package-manager-updates'"))
+		return finalize(execCommand(input.Policy, "apt list --upgradable"))
 
 	case "command.exec":
 		return finalize(execCommand(input.Policy, input.Command))
@@ -311,7 +393,7 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		return finalize(filesDelete(input.Policy, input.Path))
 
 	case "proxy.probe", "proxy.http_request":
-		return finalize(proxyRequest(input.URL))
+		return finalize(proxyRequest(input.URL, input.Content))
 
 	case "tunnel.open":
 		if input.TunnelManager == nil {
@@ -319,10 +401,17 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		}
 		var p struct {
 			TunnelID   string `json:"tunnelId"`
+			TargetHost string `json:"targetHost"`
+			TargetPort int    `json:"targetPort"`
 			RemotePort int    `json:"remotePort"`
+			TTLMinutes int    `json:"ttlMinutes"`
 		}
-		_ = json.Unmarshal([]byte(input.Content), &p)
-		out, err := input.TunnelManager.Open(p.TunnelID, p.RemotePort)
+		if err := json.Unmarshal([]byte(input.Content), &p); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-tunnel-payload"}
+		}
+		port := p.TargetPort
+		if port == 0 { port = p.RemotePort }
+		out, err := input.TunnelManager.Open(p.TunnelID, p.TargetHost, port, p.TTLMinutes)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
@@ -343,10 +432,15 @@ func Execute(input ExecutionInput) ExecutionOutput {
 			return ExecutionOutput{Allowed: false, Reason: "tunnel-manager-unavailable"}
 		}
 		var p struct {
+			TargetPort int `json:"targetPort"`
 			RemotePort int `json:"remotePort"`
 		}
-		_ = json.Unmarshal([]byte(input.Content), &p)
-		out, err := input.TunnelManager.Probe(p.RemotePort)
+		if err := json.Unmarshal([]byte(input.Content), &p); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-tunnel-probe-payload"}
+		}
+		port := p.TargetPort
+		if port == 0 { port = p.RemotePort }
+		out, err := input.TunnelManager.Probe(port)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
@@ -375,19 +469,18 @@ func Execute(input ExecutionInput) ExecutionOutput {
 }
 
 func execCommand(policy config.DevicePolicy, command string) ExecutionOutput {
-	if !policy.ShellEnabled {
-		return ExecutionOutput{Allowed: false, Reason: "shell-disabled-by-policy"}
-	}
 	trimmed := strings.TrimSpace(command)
-	if trimmed == "" {
-		return ExecutionOutput{Allowed: false, Reason: "command-required"}
+	if reason := validateCommand(policy, trimmed); reason != "" {
+		return ExecutionOutput{Allowed: false, Reason: reason}
 	}
-	if isCommandBlocked(policy, trimmed) {
-		return ExecutionOutput{Allowed: false, Reason: "command-blocked-by-policy"}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return ExecutionOutput{Allowed: false, Reason: "command-required"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", trimmed)
+	// Execute argv directly; never route user-controlled commands through a shell.
+	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -582,12 +675,40 @@ func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
-func proxyRequest(rawURL string) ExecutionOutput {
+func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-url"}
 	}
+	var payload struct {
+		Method  string            `json:"method"`
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+	}
+	if strings.TrimSpace(rawPayload) != "" {
+		if err := json.Unmarshal([]byte(rawPayload), &payload); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-payload"}
+		}
+	}
+	method := strings.ToUpper(strings.TrimSpace(payload.Method))
+	if method == "" { method = http.MethodGet }
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+	default:
+		return ExecutionOutput{Allowed: false, Reason: "unsupported-proxy-method"}
+	}
+	req, err := http.NewRequest(method, rawURL, strings.NewReader(payload.Body))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-request"}
+	}
+	for name, value := range payload.Headers {
+		if strings.EqualFold(name, "host") || strings.EqualFold(name, "content-length") ||
+			strings.EqualFold(name, "transfer-encoding") || strings.EqualFold(name, "connection") {
+			continue
+		}
+		req.Header.Set(name, value)
+	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(rawURL)
+	resp, err := client.Do(req)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
@@ -601,55 +722,7 @@ func proxyRequest(rawURL string) ExecutionOutput {
 }
 
 func executeBackupTool(input ExecutionInput) ExecutionOutput {
-	switch input.ToolName {
-	case "backup.verify":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		raw, err := os.ReadFile(target)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		sum := sha256.Sum256(raw)
-		out, _ := json.Marshal(map[string]any{
-			"verified": true,
-			"path":     target,
-			"bytes":    len(raw),
-			"sha256":   hex.EncodeToString(sum[:]),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "backup.create":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.WriteFile(target, []byte(input.Content), 0o600); err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		sum := sha256.Sum256([]byte(input.Content))
-		out, _ := json.Marshal(map[string]any{
-			"created": true,
-			"path":    target,
-			"bytes":   len(input.Content),
-			"sha256":  hex.EncodeToString(sum[:]),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "backup.prune":
-		target, err := ResolveConfinedPath(input.Path, input.Policy.AllowedPaths)
-		if err != nil {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-			return ExecutionOutput{Allowed: false, Reason: err.Error()}
-		}
-		out, _ := json.Marshal(map[string]any{"pruned": true, "path": target})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	}
-	return ExecutionOutput{Allowed: false, Reason: "unsupported-backup-tool"}
+	return executeEncryptedBackupTool(input)
 }
 
 func skillsBaseDir() (string, error) {
@@ -761,51 +834,131 @@ func skillsUninstall(name string) ExecutionOutput {
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
+func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
+	host, _ := payload["httpHost"].(string)
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-host-must-be-loopback"}
+	}
+	port := 0
+	switch v := payload["httpPort"].(type) {
+	case float64:
+		port = int(v)
+	case int:
+		port = v
+	case int64:
+		port = int(v)
+	case string:
+		port, _ = strconv.Atoi(v)
+	}
+	if port < 1 || port > 65535 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-port-required"}
+	}
+	rawPath := "/"
+	method := "GET"
+	var body io.Reader
+	if mcp {
+		if p, ok := payload["mcpEndpointPath"].(string); ok && strings.TrimSpace(p) != "" {
+			rawPath = p
+		} else {
+			rawPath = "/mcp"
+		}
+		toolName, _ := payload["toolName"].(string)
+		if strings.TrimSpace(toolName) == "" {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-tool-name-required"}
+		}
+		args, _ := payload["toolArguments"].(map[string]any)
+		data, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": toolName, "arguments": args},
+		})
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-request-encode-failed"}
+		}
+		method = "POST"
+		body = bytes.NewReader(data)
+	} else {
+		args, _ := payload["toolArguments"].(map[string]any)
+		if v, ok := args["method"].(string); ok && strings.TrimSpace(v) != "" {
+			method = strings.ToUpper(strings.TrimSpace(v))
+		}
+		switch method {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+		default:
+			return ExecutionOutput{Allowed: false, Reason: "invalid-http-method"}
+		}
+		if v, ok := args["path"].(string); ok && strings.TrimSpace(v) != "" {
+			rawPath = v
+		}
+		if args["body"] != nil && method != "GET" && method != "HEAD" {
+			data, err := json.Marshal(args["body"])
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: "plugin-request-encode-failed"}
+			}
+			body = bytes.NewReader(data)
+		}
+	}
+	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\x00") {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: rawPath}
+	if strings.HasPrefix(rawPath, "/") {
+		u.Path = rawPath
+	} else {
+		u.Path = "/" + rawPath
+	}
+	if rawQuery, ok := payload["resolvedQueryParams"].(map[string]any); ok {
+		q := u.Query()
+		for key, value := range rawQuery {
+			if text, ok := value.(string); ok {
+				q.Set(key, text)
+			}
+		}
+		u.RawQuery = q.Encode()
+	}
+	req, err := http.NewRequest(method, u.String(), body)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-request"}
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if headers, ok := payload["resolvedHeaders"].(map[string]any); ok {
+		for key, value := range headers {
+			text, ok := value.(string)
+			if !ok || strings.ContainsAny(key+text, "\r\n") {
+				return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-header"}
+			}
+			req.Header.Set(key, text)
+		}
+	}
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-request-failed"}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes+1))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-read-failed"}
+	}
+	if len(data) > MaxOutputBytes {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-too-large"}
+	}
+	if resp.StatusCode >= 400 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-status-" + strconv.Itoa(resp.StatusCode)}
+	}
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+}
+
 func executePluginTool(input ExecutionInput) ExecutionOutput {
-	pluginID := ""
-	if v, ok := input.PluginPayload["pluginId"].(string); ok {
-		pluginID = v
-	}
-	switch input.ToolName {
-	case "plugin.discover-local", "plugin.discover":
-		snap := discovery.Scan("")
-		out, _ := json.Marshal(map[string]any{
-			"scannedAt": snap.ScannedAt,
-			"assets":    snap.Assets,
-			"plugins":   snap.Assets,
-			"warnings":  snap.Warnings,
-			"host":      "go-agent",
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.check-prereqs":
-		checks := map[string]bool{}
-		for _, bin := range []string{"docker", "git", "python3", "node", "chromium", "go"} {
-			_, err := exec.LookPath(bin)
-			checks[bin] = err == nil
-		}
-		out, _ := json.Marshal(map[string]any{"prereqs": checks})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.health":
-		pluginMu.Lock()
-		_, running := pluginProcs[pluginID]
-		pluginMu.Unlock()
-		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "running": running})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.stop", "plugin.uninstall":
-		pluginMu.Lock()
-		if cmd, ok := pluginProcs[pluginID]; ok && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			delete(pluginProcs, pluginID)
-		}
-		pluginMu.Unlock()
-		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	default:
-		out, _ := json.Marshal(map[string]any{
-			"pluginId": pluginID,
-			"action":   input.ToolName,
-			"status":   fmt.Sprintf("go-agent-handled:%s", input.ToolName),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	}
+	return executePluginToolWithMCP(input)
 }

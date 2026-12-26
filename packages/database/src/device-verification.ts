@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt } from "drizzle-orm";
 import type {
   DeviceSetupKeyRecord,
   DeviceVerificationMethod,
@@ -359,11 +359,20 @@ export function getPendingChallenge(challengeId: string) {
     .get();
 }
 
-export function consumeChallenge(challengeId: string): void {
-  db.update(deviceVerifications)
-    .set({ status: "consumed", consumedAt: new Date().toISOString() })
-    .where(eq(deviceVerifications.id, challengeId))
-    .run();
+export function consumeChallenge(challengeId: string): boolean {
+  const now = new Date().toISOString();
+  const consumed = db.update(deviceVerifications)
+    .set({ status: "consumed", consumedAt: now })
+    .where(and(
+      eq(deviceVerifications.id, challengeId),
+      eq(deviceVerifications.verificationMethod, "ed25519_challenge"),
+      eq(deviceVerifications.status, "pending"),
+      gt(deviceVerifications.challengeExpiresAt, now),
+      gt(deviceVerifications.expiresAt, now),
+    ))
+    .returning({ id: deviceVerifications.id })
+    .get();
+  return Boolean(consumed);
 }
 
 function toSetupKeyRecord(row: typeof deviceSetupKeys.$inferSelect): DeviceSetupKeyRecord {

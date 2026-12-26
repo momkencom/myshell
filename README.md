@@ -11,7 +11,7 @@ MyShell is an open, trust-gated control plane and Model Context Protocol (MCP) g
 - **`apps/api/`** — NestJS backend powering authentication, device enrollments, scoped MCP tokens, vault-backed read-only database connections, local asset discovery (HTTP & stdio MCP servers, skills, CLIs), alerts, uptime checks, cost trackers, encrypted backups, ephemeral loopback tunnels, and remote desktop capture.
 - **`apps/web/`** — Next.js 15+ App Router SaaS dashboard with a modular, tabbed MCP Tool Suite (`/mcp-connections`), Dialog and Sheet CRUD workflows, and OpenAI / Codex plugin bundle zip downloads.
 - **`apps/admin/`** — Dedicated admin portal for live WebSocket device health telemetry and latency sparklines with CSS hover transitions.
-- **`apps/agent-go/`** — Pure-Go 1.27+ (`CGO_ENABLED=0`) lightweight client daemon featuring terminal QR code pairing (e.g. `2HYD-3DJD3`), automated scheduling checks (toolchain, MCP configs, disk health, agent telemetry), local SQLite storage (`modernc.org/sqlite`) for logs and task results, and local MCP asset discovery.
+- **`apps/agent-go/`** — Pure-Go 1.27+ (`CGO_ENABLED=0`) lightweight client daemon featuring terminal QR code pairing (e.g. `2HYD-3DJD3`), automated scheduling checks (toolchain, MCP configs, disk health, agent telemetry), local SQLite storage (`modernc.org/sqlite`) for logs and task results, and local MCP asset discovery, Ed25519 WebSocket proof-of-possession, supervised plugin transports, encrypted backups, SSRF-hardened browser sessions, and Linux systemd / macOS LaunchAgent / Windows Task Scheduler service integration.
 - **`packages/contracts/`** — Shared TypeScript protocol interfaces and type contracts.
 - **`packages/database/`** — SQLite / PostgreSQL Drizzle ORM schema definitions and migration scripts.
 - **`packages/relay/`** — Authenticated cloud/device WebSocket relay tunnel protocol.
@@ -19,6 +19,8 @@ MyShell is an open, trust-gated control plane and Model Context Protocol (MCP) g
 - **`packages/platform-adapters/`** — OS adapter interfaces.
 
 ---
+
+The legacy TypeScript connector agent has been removed. The API host-device auto-connect path launches the packaged Go agent and binds its Ed25519 public key to the device record.
 
 ## OpenAI, ChatGPT, Codex, Claude & Gemini Plugin Integration
 

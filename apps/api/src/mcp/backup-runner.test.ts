@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +8,6 @@ import type { DeviceRecord } from "@myshell/contracts";
 import { backupArchives, backupJobs, db, devices, users } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import { eq } from "drizzle-orm";
-import {
-  executeDeviceBackupCreate,
-  executeDeviceBackupPrune,
-  executeDeviceBackupVerify,
-} from "../../../agent/src/backup.js";
 import {
   deleteBackupArchiveById,
   executeBackupArchiveNow,
@@ -109,23 +105,59 @@ describe("Automated DB BackupRunner", () => {
         if (msg.type !== "execute" || !msg.envelope) return;
         const { requestId, payload } = msg.envelope;
         const handle = async () => {
+          const backupRoot = process.env["MYSHELL_BACKUP_DIR"] ?? path.join(process.cwd(), "data", "backups");
+          fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
           if (payload.toolName === "backup.create") {
-            const res = await executeDeviceBackupCreate({
-              policy: device.policy,
-              ...(payload.content !== undefined ? { rawContent: payload.content } : {}),
-              ...(payload.path !== undefined ? { targetPath: payload.path } : {}),
+            const parsed = payload.content ? JSON.parse(payload.content) as Record<string, unknown> : {};
+            const archiveName = String(parsed["archiveName"] ?? "fixture.tar.gz.enc");
+            const archivePath = path.join(backupRoot, archiveName);
+            const encryptedFixture = Buffer.concat([Buffer.from("MSHBK1"), crypto.randomBytes(64)]);
+            fs.writeFileSync(archivePath, encryptedFixture, { mode: 0o600 });
+            const checksumSha256 = crypto.createHash("sha256").update(encryptedFixture).digest("hex");
+            relay.handleAgentResponse(device.id, {
+              requestId,
+              allowed: true,
+              reason: "permitted",
+              output: JSON.stringify({ archiveName, archivePath, sizeBytes: encryptedFixture.length, checksumSha256 }),
+              redactedCount: 0,
             });
-            relay.handleAgentResponse(device.id, { requestId, ...res, redactedCount: 0 });
           } else if (payload.toolName === "backup.verify") {
-            const res = await executeDeviceBackupVerify({
-              ...(payload.content !== undefined ? { rawContent: payload.content } : {}),
+            const parsed = payload.content ? JSON.parse(payload.content) as Record<string, unknown> : {};
+            const archiveName = String(parsed["archiveName"] ?? "");
+            const archivePath = path.join(backupRoot, archiveName);
+            const exists = Boolean(archiveName) && fs.existsSync(archivePath);
+            const bytes = exists ? fs.readFileSync(archivePath) : Buffer.alloc(0);
+            const checksum = crypto.createHash("sha256").update(bytes).digest("hex");
+            const checksumValid = exists && checksum === parsed["expectedChecksumSha256"];
+            const decryptionValid = checksumValid && typeof parsed["encryptionKey"] === "string";
+            relay.handleAgentResponse(device.id, {
+              requestId,
+              allowed: true,
+              reason: "permitted",
+              output: JSON.stringify({
+                verified: decryptionValid,
+                checksumValid,
+                decryptionValid,
+                sizeBytes: bytes.length,
+                reason: decryptionValid ? "verified" : "archive-auth-tag-or-key-mismatch",
+              }),
+              redactedCount: 0,
             });
-            relay.handleAgentResponse(device.id, { requestId, ...res, redactedCount: 0 });
           } else if (payload.toolName === "backup.prune") {
-            const res = await executeDeviceBackupPrune({
-              ...(payload.content !== undefined ? { rawContent: payload.content } : {}),
+            const parsed = payload.content ? JSON.parse(payload.content) as Record<string, unknown> : {};
+            const archiveNames = Array.isArray(parsed["archiveNames"]) ? parsed["archiveNames"].filter((name): name is string => typeof name === "string") : [];
+            for (const archiveName of archiveNames) {
+              if (path.basename(archiveName) === archiveName && !archiveName.includes("..")) {
+                fs.rmSync(path.join(backupRoot, archiveName), { force: true });
+              }
+            }
+            relay.handleAgentResponse(device.id, {
+              requestId,
+              allowed: true,
+              reason: "permitted",
+              output: JSON.stringify({ pruned: true, removed: archiveNames }),
+              redactedCount: 0,
             });
-            relay.handleAgentResponse(device.id, { requestId, ...res, redactedCount: 0 });
           }
         };
         void handle();

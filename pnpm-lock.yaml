@@ -136,26 +136,8 @@ importers:
         specifier: ^2.0.8
         version: 2.0.8(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
 
-  apps/agent:
-    dependencies:
-      '@myshell/contracts':
-        specifier: '*'
-        version: link:../../packages/contracts
-      '@myshell/platform-adapters':
-        specifier: '*'
-        version: link:../../packages/platform-adapters
-      '@myshell/security':
-        specifier: '*'
-        version: link:../../packages/security
-      ws:
-        specifier: ^8.23.2
-        version: 8.23.2
-
   apps/api:
     dependencies:
-      '@myshell/agent':
-        specifier: '*'
-        version: link:../agent
       '@myshell/contracts':
         specifier: '*'
         version: link:../../packages/contracts
@@ -216,7 +198,14 @@ importers:
         specifier: '*'
         version: link:../contracts
 
-  packages/security: {}
+  packages/security:
+    dependencies:
+      '@myshell/contracts':
+        specifier: '*'
+        version: link:../contracts
+      '@myshell/platform-adapters':
+        specifier: '*'
+        version: link:../platform-adapters
 
 packages:
 

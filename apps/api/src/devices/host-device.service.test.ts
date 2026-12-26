@@ -118,6 +118,84 @@ describe("HostDeviceService", () => {
     service.stopLocalClient();
   });
 
+  it("starts the Go connector with isolated host credentials and refreshed policy", async () => {
+    const uid = `usr-go-host-${crypto.randomUUID().slice(0, 8)}`;
+    createdUids.push(uid);
+    await db.insert(users).values({
+      uid,
+      email: `${uid}@local.myshell`,
+      role: "admin",
+      passwordHash: "test-hash",
+      createdAt: new Date().toISOString(),
+    });
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-go-host-"));
+    tempDirs.push(tmp);
+    const credFile = path.join(tmp, ".host-agent.json");
+    const policyFile = path.join(tmp, ".host-agent-policy.json");
+    const marker = path.join(tmp, "agent-home.txt");
+    const fakeAgent = path.join(tmp, "fake-agent.sh");
+    fs.writeFileSync(fakeAgent, `#!/bin/sh\nprintf '%s' "$MYSHELL_AGENT_HOME" > '${marker}'\nsleep 30\n`, { mode: 0o700 });
+    fs.chmodSync(fakeAgent, 0o700);
+    const previousAgentBinary = process.env["MYSHELL_AGENT_BINARY"];
+    process.env["MYSHELL_AGENT_BINARY"] = fakeAgent;
+
+    const store = new MyShellStore();
+    const service = new HostDeviceService(store);
+    try {
+      const enrolled = await service.enrollHostDevice(
+        { uid, isAdmin: true },
+        { name: "Go Host", connectTunnel: true, credFile, policyFile, port: 3456 },
+      );
+      expect(enrolled.device.agentVersion).toBe("1.0.0-go");
+      expect(enrolled.liveTunnelConnected).toBe(true);
+
+      const deadline = Date.now() + 2_000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(fs.existsSync(marker)).toBe(true);
+      const goAgentHome = fs.readFileSync(marker, "utf8");
+      const goCreds = JSON.parse(fs.readFileSync(path.join(goAgentHome, "credentials.json"), "utf8")) as {
+        serverUrl: string;
+        deviceId: string;
+        agentToken: string;
+        publicKey: string;
+        publicKeyFingerprint: string;
+      };
+      expect(goCreds).toMatchObject({
+        serverUrl: "http://127.0.0.1:3456",
+        deviceId: enrolled.device.id,
+      });
+      expect(goCreds.agentToken.startsWith("msh_dev_")).toBe(true);
+      expect(Buffer.from(goCreds.publicKey, "base64")).toHaveLength(32);
+      expect(goCreds.publicKeyFingerprint).toMatch(/^SHA256:/);
+      const persistedKey = db.select({
+        publicKey: devices.publicKey,
+        publicKeyFingerprint: devices.publicKeyFingerprint,
+      }).from(devices).where(eq(devices.id, enrolled.device.id)).get();
+      expect(persistedKey).toMatchObject({
+        publicKey: goCreds.publicKey,
+        publicKeyFingerprint: goCreds.publicKeyFingerprint,
+      });
+      const goIdentity = JSON.parse(fs.readFileSync(path.join(goAgentHome, "identity.json"), "utf8")) as {
+        publicKey: string;
+        privateKey: string;
+      };
+      expect(goIdentity.publicKey).toBe(goCreds.publicKey);
+      expect(Buffer.from(goIdentity.privateKey, "base64")).toHaveLength(64);
+      const goPolicy = JSON.parse(fs.readFileSync(path.join(goAgentHome, "policy.json"), "utf8")) as {
+        mode: string;
+        shellEnabled: boolean;
+      };
+      expect(goPolicy).toMatchObject({ mode: "read-only", shellEnabled: false });
+    } finally {
+      service.stopLocalClient();
+      if (previousAgentBinary === undefined) delete process.env["MYSHELL_AGENT_BINARY"];
+      else process.env["MYSHELL_AGENT_BINARY"] = previousAgentBinary;
+    }
+  });
+
   it("defaults new host and pairing enrollments to the workspace default trust level", async () => {
     const uid = `usr-trust-def-${crypto.randomUUID().slice(0, 8)}`;
     createdUids.push(uid);

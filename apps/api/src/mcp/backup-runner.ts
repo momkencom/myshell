@@ -80,7 +80,7 @@ async function pruneOldJobArchives(params: {
     const env = params.store.relay.createEnvelope(params.device.id, {
       toolName: "backup.prune",
       toolGroup: "backups",
-      risk: "read" as const,
+      risk: "destructive" as const,
       content: JSON.stringify({ archiveNames }),
       approvalGranted: true,
       source: "internal" as const,
@@ -245,7 +245,7 @@ export async function executeBackupArchiveNow(params: {
   const env = params.store.relay.createEnvelope(device.id, {
     toolName: "backup.create",
     toolGroup: "backups",
-    risk: "read" as const,
+    risk: "write" as const,
     ...(connectionId ? {} : { path: targetLabel }),
     content: JSON.stringify(agentPayload),
     approvalGranted: true,
@@ -456,7 +456,7 @@ export async function deleteBackupArchiveById(params: {
     const env = params.store.relay.createEnvelope(device.id, {
       toolName: "backup.prune",
       toolGroup: "backups",
-      risk: "read" as const,
+      risk: "destructive" as const,
       content: JSON.stringify({ archiveNames: [archive.archiveName] }),
       approvalGranted: true,
       source: "internal" as const,

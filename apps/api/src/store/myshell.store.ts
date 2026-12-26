@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import { Injectable } from "@nestjs/common";
-import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
+import { eq } from "drizzle-orm";
+import { Injectable, type OnModuleInit } from "@nestjs/common";
 import type {
   ApprovalDuration,
   ApprovalExecutionPayload,
@@ -35,7 +35,7 @@ import type {
   ServiceTransport,
   TrustLevel,
 } from "@myshell/contracts";
-import { hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
+import { activeTunnels, db, hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import {
   applyTrustLevelToPolicy,
@@ -43,6 +43,7 @@ import {
   computeApprovalGrantExpiry,
   computeNextScheduleRun,
   evaluateDevicePolicy,
+  executeAgentOperation,
   evaluateScheduleTick,
   inferToolRisk,
   isApprovalGrantActive,
@@ -69,7 +70,9 @@ import {
   readResponseTextLimited,
 } from "../proxy-security.js";
 import { fetchDirectService } from "../proxy-transport.js";
+import { sanitizeDeviceMetrics } from "../devices/device-metrics.js";
 import { runStdioMcpSession } from "../mcp/mcp-stdio-client.js";
+import { expireStaleTunnels, restoreLocalTunnelBroker } from "../mcp/tunnel-broker.js";
 import {
   compareAgentVersions,
   getLatestAgentReleaseInfo,
@@ -152,9 +155,45 @@ function parseMcpToolsListResponse(
 }
 
 @Injectable()
-export class MyShellStore {
+export class MyShellStore implements OnModuleInit {
   private readonly repo = new MyShellSqliteRepository();
   public readonly relay = new RelayCoordinator();
+
+  async onModuleInit(): Promise<void> {
+    // Expire stale persisted tunnels first; never resurrect closed/expired rows.
+    await expireStaleTunnels(this.relay);
+
+    const now = new Date().toISOString();
+    const rows = await db.select().from(activeTunnels);
+    for (const record of rows) {
+      if (record.status !== "active" || !record.expiresAt || record.expiresAt <= now) continue;
+
+      const device = await this.repo.getDevice(record.userUid, record.deviceId);
+      if (!device || device.status === "revoked") {
+        await db.update(activeTunnels).set({
+          status: "error",
+          errorMessage: device ? "device-revoked" : "device-not-found",
+          closedAt: now,
+          activeConnections: 0,
+        }).where(eq(activeTunnels.id, record.id));
+        continue;
+      }
+
+      const restored = await restoreLocalTunnelBroker({
+        record,
+        device: this.withLiveFlag(device),
+        relay: this.relay,
+      });
+      if (!restored.ok) {
+        await db.update(activeTunnels).set({
+          status: "error",
+          errorMessage: restored.error.slice(0, 240),
+          closedAt: now,
+          activeConnections: 0,
+        }).where(eq(activeTunnels.id, record.id));
+      }
+    }
+  }
 
   private withLiveFlag(device: DeviceRecord): DeviceRecord {
     const live = this.relay.hasLiveAgent(device.id);
@@ -3450,7 +3489,7 @@ export class MyShellStore {
           deviceId: conn.deviceId,
           toolName: "proxy.http_request",
           toolGroup: "proxy",
-          risk: method === "GET" || method === "HEAD" ? "read" : "write",
+          risk: method === "GET" || method === "HEAD" || method === "OPTIONS" ? "read" : method === "DELETE" ? "destructive" : "write",
           actor: input.actor,
           url: targetUrl,
           content: JSON.stringify({ method, headers, body: bodyString }),

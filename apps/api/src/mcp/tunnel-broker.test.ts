@@ -5,7 +5,7 @@ import type { DeviceRecord } from "@myshell/contracts";
 import { db, devices, activeTunnels, users } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import { eq } from "drizzle-orm";
-import { AgentTunnelManager, probeLoopbackTcpPort, type TunnelStreamOutboundFrame } from "../../../agent/src/tunnel.js";
+import { AgentTunnelManager, probeLoopbackTcpPort, type TunnelStreamOutboundFrame } from "./test-agent-tunnel.js";
 import {
   closeAllTunnelBrokers,
   closeTunnelBroker,
@@ -14,6 +14,7 @@ import {
   getTunnelStatusDetails,
   openLocalTunnelBroker,
   probeTunnelTarget,
+  restoreLocalTunnelBroker,
 } from "./tunnel-broker.js";
 
 const openServers: net.Server[] = [];
@@ -119,7 +120,7 @@ function createBridgedAgentPair(device: DeviceRecord) {
   } as unknown as WebSocket;
 
   relay.registerAgentSocket(device.id, "user-tun-test", socket);
-  return { relay, agentTunnels };
+  return { relay, agentTunnels, socket };
 }
 
 describe("TunnelBrokerService", () => {
@@ -176,7 +177,7 @@ describe("TunnelBrokerService", () => {
       },
     };
 
-    const { relay } = createBridgedAgentPair(device);
+    const { relay, socket } = createBridgedAgentPair(device);
 
     const openRes = await openLocalTunnelBroker({
       uid,
@@ -194,6 +195,45 @@ describe("TunnelBrokerService", () => {
     expect(openRes.tunnel.localPort).toBeGreaterThanOrEqual(1024);
     expect(openRes.tunnel.remoteHost).toBe("127.0.0.1");
     expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    // A relay outage must not expire the broker; a replacement socket must
+    // re-register the same tunnel with the agent before traffic is accepted.
+    // Remove and re-register the same test socket to exercise relay lifecycle.
+    relay.unregisterAgentSocket(device.id, socket);
+    const offlineStatus = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+    expect(offlineStatus?.runtime.listening).toBe(false);
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    const rejectedDuringOutage = await new Promise<boolean>((resolve) => {
+      const client = net.connect({ host: "127.0.0.1", port: openRes.tunnel.localPort });
+      let settled = false;
+      const finish = (rejected: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        client.destroy();
+        resolve(rejected);
+      };
+      const timeout = setTimeout(() => finish(false), 500);
+      client.once("connect", () => {
+        // The TCP handshake may complete before the broker immediately
+        // destroys the socket while the agent is offline.
+        client.once("close", () => finish(true));
+        client.once("data", () => finish(false));
+      });
+      client.once("error", () => finish(true));
+    });
+    expect(rejectedDuringOutage).toBe(true);
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    relay.registerAgentSocket(device.id, uid, socket);
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const recovered = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+      if (recovered?.runtime.listening) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const recoveredStatus = await getTunnelStatusDetails(uid, openRes.tunnel.id);
+    expect(recoveredStatus?.runtime.listening).toBe(true);
 
     // Connect a real TCP client to 127.0.0.1:<assignedLocalPort> and verify round-trip echo
     const echoed = await new Promise<string>((resolve, reject) => {
@@ -249,5 +289,167 @@ describe("TunnelBrokerService", () => {
       expect(closed?.status).toBe("closed");
       expect(getLiveTunnelBrokerCount()).toBe(0);
     }
+  });
+});
+
+
+async function createRestoreFixture(suffix: string, localPort: number) {
+  const uid = `user-restore-${suffix}`;
+  const deviceId = `dev-restore-${suffix}`;
+  const now = new Date().toISOString();
+  await db.insert(users).values({ uid, email: `${uid}@example.com` }).onConflictDoNothing();
+  await db.insert(devices).values({
+    id: deviceId,
+    userUid: uid,
+    name: "Restore Node",
+    hostname: "restore.local",
+    platform: "linux",
+    status: "online",
+    agentVersion: "1.0.0",
+    region: "local",
+    lastHeartbeatAt: now,
+    enrolledAt: now,
+    activeSessionsCount: 0,
+    policyMode: "read-only",
+    shellEnabled: false,
+    allowedPaths: [],
+    blockedCommands: [],
+    requireApprovalFor: [],
+  }).onConflictDoNothing();
+
+  const device: DeviceRecord = {
+    id: deviceId,
+    name: "Restore Node",
+    hostname: "restore.local",
+    platform: "linux",
+    status: "online",
+    agentVersion: "1.0.0",
+    region: "local",
+    lastHeartbeatAt: now,
+    enrolledAt: now,
+    activeSessionsCount: 0,
+    trustLevel: 3,
+    policy: {
+      mode: "read-only",
+      shellEnabled: false,
+      allowedPaths: [],
+      blockedCommands: [],
+      requireApprovalFor: [],
+    },
+  };
+  const recordId = `tun-restore-${suffix}`;
+  await db.insert(activeTunnels).values({
+    id: recordId,
+    userUid: uid,
+    deviceId,
+    deviceName: device.name,
+    localPort,
+    remoteHost: "127.0.0.1",
+    remotePort: 43210,
+    protocol: "local",
+    status: "active",
+    ttlMinutes: 10,
+    expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    bytesForwarded: 123,
+    activeConnections: 0,
+    lastActivityAt: now,
+    errorMessage: null,
+    createdByActor: "restore-test",
+    createdAt: now,
+    closedAt: null,
+  });
+  const [record] = await db.select().from(activeTunnels).where(eq(activeTunnels.id, recordId)).limit(1);
+  if (!record) throw new Error("failed-to-create-restore-record");
+  return { uid, device, record };
+}
+
+describe("TunnelBrokerService startup recovery", () => {
+  it("restores an offline tunnel idempotently and preserves its persisted identity", async () => {
+    const portServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      portServer.once("error", reject);
+      portServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = portServer.address();
+    if (!address || typeof address === "string") throw new Error("missing reserved port");
+    const localPort = address.port;
+    await new Promise<void>((resolve) => portServer.close(() => resolve()));
+
+    const { uid, device, record } = await createRestoreFixture("offline", localPort);
+    const relay = new RelayCoordinator();
+    const [first, second] = await Promise.all([
+      restoreLocalTunnelBroker({ record, device, relay }),
+      restoreLocalTunnelBroker({ record, device, relay }),
+    ]);
+    expect(first).toEqual({ ok: true });
+    expect(second).toEqual({ ok: true });
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    const status = await getTunnelStatusDetails(uid, record.id);
+    expect(status?.runtime.listening).toBe(false);
+    expect(status?.tunnel.id).toBe(record.id);
+    expect(status?.tunnel.localPort).toBe(localPort);
+    expect(status?.tunnel.bytesForwarded).toBe(123);
+    await closeTunnelBroker(uid, record.id, relay);
+  });
+
+
+  it("re-registers an online agent before marking a restored tunnel ready", async () => {
+    const portServer = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      portServer.once("error", reject);
+      portServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = portServer.address();
+    if (!address || typeof address === "string") throw new Error("missing reserved port");
+    const localPort = address.port;
+    await new Promise<void>((resolve) => portServer.close(() => resolve()));
+
+    const { uid, device, record } = await createRestoreFixture("online", localPort);
+    const { relay } = createBridgedAgentPair(device);
+    const result = await restoreLocalTunnelBroker({ record, device, relay });
+    expect(result).toEqual({ ok: true });
+    expect(getLiveTunnelBrokerCount()).toBe(1);
+
+    const status = await getTunnelStatusDetails(uid, record.id);
+    expect(status?.runtime.listening).toBe(true);
+    expect(status?.tunnel.id).toBe(record.id);
+    expect(status?.tunnel.localPort).toBe(localPort);
+    await closeTunnelBroker(uid, record.id, relay);
+  });
+
+  it("reports a persisted local-port conflict without replacing the tunnel record", async () => {
+    const blocker = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", () => resolve());
+    });
+    openServers.push(blocker);
+    const address = blocker.address();
+    if (!address || typeof address === "string") throw new Error("missing blocked port");
+
+    const { record, device } = await createRestoreFixture("port-conflict", address.port);
+    const relay = new RelayCoordinator();
+    const result = await restoreLocalTunnelBroker({ record, device, relay });
+    expect(result).toEqual({ ok: false, error: "local-port-in-use" });
+    expect(getLiveTunnelBrokerCount()).toBe(0);
+    const [persisted] = await db.select().from(activeTunnels).where(eq(activeTunnels.id, record.id)).limit(1);
+    expect(persisted?.status).toBe("active");
+    expect(persisted?.localPort).toBe(address.port);
+  });
+
+  it("refuses to restore expired persisted tunnel records", async () => {
+    const { record, device } = await createRestoreFixture("expired", 0);
+    await db.update(activeTunnels).set({
+      expiresAt: new Date(Date.now() - 1_000).toISOString(),
+    }).where(eq(activeTunnels.id, record.id));
+    const relay = new RelayCoordinator();
+    const result = await restoreLocalTunnelBroker({
+      record: { ...record, expiresAt: new Date(Date.now() - 1_000).toISOString() },
+      device,
+      relay,
+    });
+    expect(result).toEqual({ ok: false, error: "tunnel-not-restorable" });
+    expect(getLiveTunnelBrokerCount()).toBe(0);
   });
 });

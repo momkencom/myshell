@@ -235,7 +235,7 @@ func cmdVerifyDevice(args []string) error {
 	fmt.Printf("Device ID : %s\n", creds.DeviceID)
 	fmt.Printf("Method    : %s\n", creds.VerificationMethod)
 	postPairSetup(creds)
-	fmt.Println("Run 'myshell run' or 'myshell service install && myshell service start'.")
+	fmt.Println("Run 'myshell run' in the foreground, or 'myshell service install' to install and start the always-on background agent.")
 	return nil
 }
 
@@ -699,7 +699,7 @@ func cmdService(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Installed service unit: %s\n", target)
+		fmt.Printf("Installed and started persistent agent service: %s\n", target)
 		return nil
 	default:
 		out, err := service.Control(args[0])

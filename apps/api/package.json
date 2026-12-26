@@ -9,7 +9,6 @@
     "./server": "./src/server.ts"
   },
   "dependencies": {
-    "@myshell/agent": "*",
     "@myshell/contracts": "*",
     "@myshell/database": "*",
     "@myshell/mcp-toolkit": "*",

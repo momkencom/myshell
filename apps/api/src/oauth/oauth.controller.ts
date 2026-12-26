@@ -62,6 +62,31 @@ function resolveOrigin(req: Request): string {
   return `${proto}://${host}`;
 }
 
+function resolveOAuthScopes(raw: unknown, defaultAll: boolean): string[] {
+  if (raw === undefined && defaultAll) return [...ALL_SCOPES];
+  let values: unknown[];
+  if (typeof raw === "string") {
+    values = raw.trim() ? raw.trim().split(/[\s,]+/).filter(Boolean) : [];
+  } else if (Array.isArray(raw)) {
+    values = raw;
+  } else {
+    throw new BadRequestException({ error: "invalid-scope-request" });
+  }
+  if (values.length === 0) throw new BadRequestException({ error: "unsupported-scope" });
+  if (values.some((value) => typeof value !== "string" || !value.trim())) {
+    throw new BadRequestException({ error: "invalid-scope-request" });
+  }
+  const requested = [...new Set((values as string[]).map((value) => value.trim()))];
+  const allowed = filterAllowedMcpScopes(requested);
+  if (allowed.length !== requested.length) {
+    throw new BadRequestException({
+      error: "unsupported-scope",
+      error_description: "Every requested scope must be supported",
+    });
+  }
+  return allowed;
+}
+
 function isAllowedRedirectUri(uri: string): boolean {
   try {
     const parsed = new URL(uri);
@@ -173,14 +198,18 @@ export class OAuthController {
       res.status(400).json({ error: "invalid_request", error_description: "Invalid redirect_uri" });
       return;
     }
-    if (codeChallengeMethod && codeChallengeMethod !== "S256") {
+    if (codeChallengeMethod !== "S256") {
       res.status(400).json({ error: "invalid_request", error_description: "S256 PKCE required" });
       return;
     }
 
-    const requestedTokens = scope ? scope.split(/[\s,]+/).filter(Boolean) : [];
-    const recognizedScopes = filterAllowedMcpScopes(requestedTokens);
-    const effectiveScopes = recognizedScopes.length > 0 ? recognizedScopes : ALL_SCOPES;
+    let effectiveScopes: string[];
+    try {
+      effectiveScopes = resolveOAuthScopes(scope, true);
+    } catch {
+      res.status(400).json({ error: "invalid_scope", error_description: "Requested scopes are invalid or unsupported" });
+      return;
+    }
 
     const params = new URLSearchParams({
       client_id: clientId,
@@ -222,9 +251,7 @@ export class OAuthController {
     const rawName = typeof body?.clientName === "string" ? body.clientName.trim() : "";
     const clientName = (rawName || "MyShell Local MCP Client").slice(0, 80);
 
-    const requestedScopes =
-      body?.scopes === undefined ? [...ALL_SCOPES] : filterAllowedMcpScopes(body.scopes);
-    const scopes = requestedScopes.length > 0 ? requestedScopes : [...ALL_SCOPES];
+    const scopes = resolveOAuthScopes(body?.scopes, true);
 
     const registered = await this.store.registerOAuthClient({
       clientName,
@@ -377,12 +404,7 @@ export class OAuthController {
     if (!isAllowedRedirectUri(body.redirectUri)) {
       throw new BadRequestException({ error: "invalid-redirect-uri" });
     }
-    const allowedScopeSet = new Set<string>(ALL_SCOPES);
-    const requestedScopes = Array.isArray(body.scopes) ? body.scopes : [...ALL_SCOPES];
-    const scopes = requestedScopes.filter((scope) => allowedScopeSet.has(scope));
-    if (scopes.length === 0) {
-      throw new BadRequestException({ error: "unsupported-scope" });
-    }
+    const scopes = resolveOAuthScopes(body.scopes, true);
 
     const issued = await this.store.issueOAuthAuthorizationCode(uid, {
       clientId: body.clientId,

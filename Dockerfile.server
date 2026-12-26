@@ -1,3 +1,11 @@
+FROM golang:1.26-bookworm AS agent-build
+
+WORKDIR /src/apps/agent-go
+COPY apps/agent-go/go.mod apps/agent-go/go.sum ./
+RUN go mod download
+COPY apps/agent-go/ ./
+RUN mkdir -p /out && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/myshell-agent ./cmd/myshell-agent
+
 FROM node:24-bookworm-slim
 
 ENV NODE_ENV=production
@@ -7,6 +15,8 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
 WORKDIR /app
 COPY . .
+COPY --from=agent-build /out/myshell-agent /usr/local/bin/myshell-agent
+ENV MYSHELL_AGENT_BINARY=/usr/local/bin/myshell-agent
 
 # Native Node modules (notably better-sqlite3) need a compiler toolchain
 # when a prebuilt binary is unavailable for the active Node ABI.

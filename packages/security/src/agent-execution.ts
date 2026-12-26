@@ -1,16 +1,8 @@
-import type { DevicePolicyConfig, OperationRisk, Platform } from "@myshell/contracts";
 import path from "node:path";
+import type { DevicePolicyConfig, OperationRisk, Platform } from "@myshell/contracts";
 import { resolveBoundedPath } from "@myshell/platform-adapters";
-import {
-  evaluateDevicePolicy,
-  hasWildcardAllowedRoot,
-  redactSensitiveOutput,
-  type PolicyDecision,
-} from "@myshell/security";
-
-export const SUPPORTED_PLATFORMS = ["linux", "windows", "darwin"] as const;
-export const DEFAULT_DEVICE_MODE = "read-only" as const;
-export const AGENT_STATUS = "policy-enforced-runtime" as const;
+import { evaluateDevicePolicy, hasWildcardAllowedRoot } from "./policy.js";
+import { redactSensitiveOutput } from "./redaction.js";
 
 export interface AgentExecutionRequest {
   platform: Platform;
@@ -25,16 +17,13 @@ export interface AgentExecutionRequest {
 
 export interface AgentExecutionResponse {
   allowed: boolean;
-  decision: PolicyDecision;
+  decision: ReturnType<typeof evaluateDevicePolicy>;
   output?: string;
   redactedCount: number;
   truncated: boolean;
 }
 
-/**
- * Authoritative device-side agent evaluator.
- * Evaluates local policy and OS path boundaries before returning redacted output.
- */
+/** Policy-only host-operation guard used by the API before requiring a live Go-agent tunnel. */
 export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutionResponse {
   const policyReq: {
     risk: OperationRisk;
@@ -48,12 +37,7 @@ export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutio
 
   const decision = evaluateDevicePolicy(req.policy, policyReq);
   if (!decision.allowed) {
-    return {
-      allowed: false,
-      decision,
-      redactedCount: 0,
-      truncated: false,
-    };
+    return { allowed: false, decision, redactedCount: 0, truncated: false };
   }
 
   if (req.path !== undefined) {
@@ -72,7 +56,6 @@ export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutio
   }
 
   const rawOutput = `[agent:${req.platform}] policy-verified ${req.toolName} (${req.risk})${req.path ? ` path=${req.path}` : ""}${req.command ? ` cmd=${req.command}` : ""}`;
-
   const redacted = redactSensitiveOutput(rawOutput);
   return {
     allowed: true,
@@ -82,30 +65,3 @@ export function executeAgentOperation(req: AgentExecutionRequest): AgentExecutio
     truncated: redacted.truncated,
   };
 }
-
-export { executeLocalOsOperation } from "./runtime.js";
-export {
-  closeAllBrowserSessions,
-  executePlaywrightOperation,
-  validateBrowserUrl,
-} from "./browser.js";
-export { AgentWebSocketClient, type AgentClientOptions, type AgentWireCommand } from "./client.js";
-export { LinuxSecretServiceCredentialStore, type AgentCredentialStore } from "./credentials.js";
-export { collectHostMetrics, sanitizeDeviceMetrics } from "./metrics.js";
-export {
-  parseMcpConfigJson,
-  type McpConfigCandidate,
-} from "./local-discovery.js";
-export {
-  executeDeviceBackupCreate,
-  executeDeviceBackupPrune,
-  executeDeviceBackupVerify,
-  getAgentBackupRoot,
-  verifyEncryptedBackupBuffer,
-} from "./backup.js";
-export {
-  AgentTunnelManager,
-  probeLoopbackTcpPort,
-  type TunnelStreamInboundFrame,
-  type TunnelStreamOutboundFrame,
-} from "./tunnel.js";

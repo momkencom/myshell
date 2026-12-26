@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { fork, type ChildProcess } from "node:child_process";
+import { createPublicKey, randomUUID, verify as cryptoVerify } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -7,10 +8,12 @@ import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
+import { computeEd25519Fingerprint, consumeChallenge, createDeviceKeyChallenge, getDevicePublicKey, getPendingChallenge } from "./packages/database/src/index.js";
 import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/index.js";
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
+import { enforceAgentWebSocketProofRateLimit } from "./apps/api/src/devices/agent-websocket-proof-rate-limit.js";
 import { mountAgentInstallerRoutes } from "./apps/api/src/devices/agent-installer.js";
 import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload, TunnelStreamFrame } from "./packages/relay/src/index.js";
@@ -35,6 +38,26 @@ import {
 const HOST = "0.0.0.0";
 const PORT = 3000;
 const dev = process.env.NODE_ENV !== "production";
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+function verifyAgentSocketProof(publicKeyBase64: string, messageBase64: string, signatureBase64: string): boolean {
+  try {
+    const publicBytes = Buffer.from(publicKeyBase64, "base64");
+    const message = Buffer.from(messageBase64, "base64");
+    const signature = Buffer.from(signatureBase64, "base64");
+    if (publicBytes.length !== 32 || signature.length !== 64 || message.length === 0 || message.length > 4096) {
+      return false;
+    }
+    const key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, publicBytes]),
+      format: "der",
+      type: "spki",
+    });
+    return cryptoVerify(null, message, key, signature);
+  } catch {
+    return false;
+  }
+}
 
 if (process.argv.includes("--readonly") || process.argv.includes("--read-only")) {
   process.env["MYSHELL_READONLY"] = "true";
@@ -420,10 +443,10 @@ async function bootstrap() {
           : "";
       const verified = await store.verifyAgentToken(rawToken);
       const declaredDeviceId = req.headers["x-myshell-device-id"];
+      const forwardedFor = req.headers["x-forwarded-for"];
+      const forwardedIps = typeof forwardedFor === "string" ? forwardedFor.split(",") : [];
+      const sourceIp = forwardedIps.at(-1)?.trim() || req.socket.remoteAddress || "unknown";
       if (!verified) {
-        const forwardedFor = req.headers["x-forwarded-for"];
-        const forwardedIps = typeof forwardedFor === "string" ? forwardedFor.split(",") : [];
-        const sourceIp = forwardedIps.at(-1)?.trim() || req.socket.remoteAddress || "unknown";
         try {
           enforceAgentWebSocketAuthRateLimit(sourceIp);
         } catch (error) {
@@ -452,58 +475,189 @@ async function bootstrap() {
           : undefined;
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        store.relay.registerAgentSocket(verified.deviceId, verified.userUid, ws);
-        void store.recordAgentHeartbeat(verified.deviceId, undefined, headerAgentVersion);
-        setTimeout(() => {
-          void store.flushQueuedJobsForDevice(verified.deviceId).catch((err) => {
-            console.error("Failed to flush queued jobs for device:", err);
-          });
-        }, 250);
+        const activateAuthenticatedSocket = () => {
+          store.relay.registerAgentSocket(verified.deviceId, verified.userUid, ws);
+          void store.recordAgentHeartbeat(verified.deviceId, undefined, headerAgentVersion);
+          setTimeout(() => {
+            void store.flushQueuedJobsForDevice(verified.deviceId).catch((err) => {
+              console.error("Failed to flush queued jobs for device:", err);
+            });
+          }, 250);
 
-        ws.on("message", (raw) => {
-          try {
-            const msg = JSON.parse(raw.toString()) as {
-              type?: string;
-              metrics?: unknown;
-              agentVersion?: unknown;
-              payload?: LiveAgentResponsePayload;
-              tunnelId?: string;
-              streamId?: string;
-              chunkBase64?: string;
-              reason?: string;
-              error?: string;
-            };
-            if (msg.type === "heartbeat") {
-              store.relay.touchAgentHeartbeat(verified.deviceId);
-              const heartbeatVersion =
-                typeof msg.agentVersion === "string" ? msg.agentVersion.trim() : headerAgentVersion;
-              void store.recordAgentHeartbeat(verified.deviceId, msg.metrics, heartbeatVersion);
-              return;
+          ws.on("message", (raw) => {
+            try {
+              const msg = JSON.parse(raw.toString()) as {
+                type?: string;
+                metrics?: unknown;
+                agentVersion?: unknown;
+                payload?: LiveAgentResponsePayload;
+                tunnelId?: string;
+                streamId?: string;
+                chunkBase64?: string;
+                reason?: string;
+                error?: string;
+              };
+              if (msg.type === "heartbeat") {
+                store.relay.touchAgentHeartbeat(verified.deviceId);
+                const heartbeatVersion =
+                  typeof msg.agentVersion === "string" ? msg.agentVersion.trim() : headerAgentVersion;
+                void store.recordAgentHeartbeat(verified.deviceId, msg.metrics, heartbeatVersion);
+                return;
+              }
+              if (msg.type === "result" && msg.payload?.requestId) {
+                store.relay.handleAgentResponse(verified.deviceId, msg.payload);
+                return;
+              }
+              if (
+                (msg.type === "tunnel_stream_ready" ||
+                  msg.type === "tunnel_stream_data" ||
+                  msg.type === "tunnel_stream_close" ||
+                  msg.type === "tunnel_stream_error") &&
+                typeof msg.tunnelId === "string" &&
+                typeof msg.streamId === "string"
+              ) {
+                store.relay.handleTunnelStreamMessage(verified.deviceId, msg as TunnelStreamFrame);
+              }
+            } catch {
+              // Ignore malformed agent message
             }
-            if (msg.type === "result" && msg.payload?.requestId) {
-              store.relay.handleAgentResponse(verified.deviceId, msg.payload);
-              return;
-            }
-            if (
-              (msg.type === "tunnel_stream_ready" ||
-                msg.type === "tunnel_stream_data" ||
-                msg.type === "tunnel_stream_close" ||
-                msg.type === "tunnel_stream_error") &&
-              typeof msg.tunnelId === "string" &&
-              typeof msg.streamId === "string"
-            ) {
-              store.relay.handleTunnelStreamMessage(verified.deviceId, msg as TunnelStreamFrame);
-            }
-          } catch {
-            // Ignore malformed agent message
+          });
+
+          ws.on("close", () => {
+            store.relay.unregisterAgentSocket(verified.deviceId, ws);
+          });
+          ws.on("error", () => {
+            store.relay.unregisterAgentSocket(verified.deviceId, ws);
+          });
+        };
+
+        const deviceKey = getDevicePublicKey(verified.deviceId);
+        if (deviceKey?.status === "revoked") {
+          ws.close(4403, "device-revoked");
+          return;
+        }
+        if (!deviceKey?.publicKey) {
+          if (process.env["MYSHELL_AGENT_WS_POP_REQUIRED"] === "true") {
+            ws.close(4403, "device-proof-key-required");
+            return;
+          }
+          // Explicit compatibility path for pre-key enrollments only. Devices
+          // with a bound key always prove possession, regardless of client claims.
+          ws.send(JSON.stringify({ type: "device_proof_not_required", reason: "legacy-device-key-unbound" }));
+          activateAuthenticatedSocket();
+          return;
+        }
+
+        const challenge = createDeviceKeyChallenge({
+          deviceId: verified.deviceId,
+          hostname: verified.deviceId,
+          platform: "linux",
+          publicKey: deviceKey.publicKey,
+          publicKeyFingerprint: deviceKey.publicKeyFingerprint ?? computeEd25519Fingerprint(deviceKey.publicKey),
+        });
+        const connectionId = randomUUID();
+        const proofMessage = Buffer.from(JSON.stringify({
+          protocol: "myshell-agent-ws-pop-v1",
+          audience: "myshell-agent-relay",
+          deviceId: verified.deviceId,
+          connectionId,
+          challengeId: challenge.id,
+          nonce: challenge.challengeNonce,
+          expiresAt: challenge.expiresAt,
+        })).toString("base64");
+
+        let proofSettled = false;
+        const proofTimeout = setTimeout(() => {
+          if (proofSettled) return;
+          proofSettled = true;
+          consumeChallenge(challenge.id);
+          ws.close(4408, "device-proof-timeout");
+        }, 10_000);
+        proofTimeout.unref();
+        ws.once("close", () => {
+          clearTimeout(proofTimeout);
+          if (!proofSettled) {
+            proofSettled = true;
+            consumeChallenge(challenge.id);
           }
         });
+        ws.send(JSON.stringify({
+          type: "device_proof_challenge",
+          challengeId: challenge.id,
+          messageBase64: proofMessage,
+          expiresAt: challenge.expiresAt,
+        }));
+        ws.once("message", (raw) => {
+          if (proofSettled) return;
 
-        ws.on("close", () => {
-          store.relay.unregisterAgentSocket(verified.deviceId, ws);
-        });
-        ws.on("error", () => {
-          store.relay.unregisterAgentSocket(verified.deviceId, ws);
+          const rejectProof = (reason: string, countFailure: boolean) => {
+            proofSettled = true;
+            clearTimeout(proofTimeout);
+            consumeChallenge(challenge.id);
+            if (countFailure) {
+              try {
+                enforceAgentWebSocketProofRateLimit(verified.deviceId, sourceIp);
+              } catch (error) {
+                if (error instanceof RateLimitExceededError) {
+                  ws.close(4429, "device-proof-rate-limited");
+                  return;
+                }
+                console.error("Agent WebSocket proof rate-limit enforcement failed:", error);
+                ws.close(1011, "device-proof-unavailable");
+                return;
+              }
+            }
+            ws.close(4401, reason);
+          };
+
+          let response: {
+            type?: string;
+            challengeId?: string;
+            signature?: string;
+          };
+          try {
+            response = JSON.parse(raw.toString()) as typeof response;
+          } catch {
+            rejectProof("device-proof-malformed", Date.parse(challenge.expiresAt) > Date.now());
+            return;
+          }
+
+          const pending = getPendingChallenge(challenge.id);
+          const challengeUnexpired = Date.parse(challenge.expiresAt) > Date.now();
+          const challengeBoundToDevice =
+            pending?.deviceId === verified.deviceId &&
+            pending.challengeNonce === challenge.challengeNonce;
+          const valid = response.type === "device_proof" &&
+            response.challengeId === challenge.id &&
+            typeof response.signature === "string" &&
+            pending?.status === "pending" &&
+            challengeBoundToDevice &&
+            challengeUnexpired &&
+            verifyAgentSocketProof(deviceKey.publicKey!, proofMessage, response.signature);
+          const consumed = consumeChallenge(challenge.id);
+          if (!valid || !consumed) {
+            proofSettled = true;
+            clearTimeout(proofTimeout);
+            if (challengeUnexpired) {
+              try {
+                enforceAgentWebSocketProofRateLimit(verified.deviceId, req.socket.remoteAddress ?? "");
+              } catch (error) {
+                if (error instanceof RateLimitExceededError) {
+                  ws.close(4429, "device-proof-rate-limited");
+                  return;
+                }
+                console.error("Agent WebSocket proof rate-limit enforcement failed:", error);
+                ws.close(1011, "device-proof-unavailable");
+                return;
+              }
+            }
+            ws.close(4401, "device-proof-invalid");
+            return;
+          }
+          proofSettled = true;
+          clearTimeout(proofTimeout);
+          ws.send(JSON.stringify({ type: "device_proof_ok", connectionId }));
+          activateAuthenticatedSocket();
         });
       });
     } catch {
