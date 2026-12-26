@@ -400,12 +400,6 @@ export async function executeRemoteMcpTool(
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
   try {
-    const init = await requestMcp(server.endpoint, 1, "initialize", {
-      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
-    }, undefined, undefined, bearerToken);
-    const protocolVersion = String(init.result?.protocolVersion ?? "");
-    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
-    await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
     let result: Record<string, unknown>;
     if (server.transport === "stdio") {
       const stdioRes = await runStdioMcpSession(
@@ -417,6 +411,12 @@ export async function executeRemoteMcpTool(
       if (callRes?.error) throw new Error(`mcp-provider-error-${String(callRes.error.code ?? "unknown")}:${String(callRes.error.message ?? "unknown")}`);
       result = callRes?.result ?? {};
     } else {
+      const init = await requestMcp(server.endpoint, 1, "initialize", {
+        protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "MyShell", version: "0.1.0" },
+      }, undefined, undefined, bearerToken);
+      const protocolVersion = String(init.result?.protocolVersion ?? "");
+      if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+      await requestMcp(server.endpoint, null, "notifications/initialized", undefined, protocolVersion, init.sessionId, bearerToken);
       const response = await requestMcp(server.endpoint, 2, "tools/call", { name: tool.name, arguments: args }, protocolVersion, init.sessionId, bearerToken);
       result = response.result ?? {};
     }
@@ -457,7 +457,6 @@ export function executeApprovedRemoteMcpTool(
   });
 }
 
-/** Backwards-compatible read-only entry point. */
 /** Backwards-compatible read-only entry point. */
 export function executeRemoteReadOnlyMcpTool(
   userUid: string,
