@@ -2,6 +2,7 @@ package relay
 
 import (
 	"testing"
+	"encoding/json"
 	"time"
 
 	"myshell/agent-go/internal/runtime"
@@ -38,5 +39,34 @@ func TestIsValidExecuteEnvelopeAllowsElevatedRisk(t *testing.T) {
 	}
 	if !IsValidExecuteEnvelope(env, "device-1", now) {
 		t.Fatal("a more restrictive risk classification should remain valid")
+	}
+}
+
+func TestMinimumRiskForProxyMethods(t *testing.T) {
+	cases := []struct {
+		method string
+		want   string
+	}{
+		{"GET", "read"},
+		{"HEAD", "read"},
+		{"OPTIONS", "read"},
+		{"POST", "write"},
+		{"PUT", "write"},
+		{"PATCH", "write"},
+		{"DELETE", "destructive"},
+		{"TRACE", "privileged"},
+	}
+	for _, tc := range cases {
+		payload, _ := json.Marshal(map[string]string{"method": tc.method})
+		got := minimumRiskForTool(runtime.ExecutionInput{ToolName: "proxy.http_request", Content: string(payload)})
+		if got != tc.want {
+			t.Errorf("minimumRiskForTool(%s) = %s, want %s", tc.method, got, tc.want)
+		}
+	}
+}
+
+func TestMinimumRiskForSystemUpdatesIsRead(t *testing.T) {
+	if got := minimumRiskForTool(runtime.ExecutionInput{ToolName: "system.updates"}); got != "read" {
+		t.Fatalf("system.updates risk = %s, want read", got)
 	}
 }
