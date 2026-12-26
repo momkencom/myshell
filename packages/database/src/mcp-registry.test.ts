@@ -52,7 +52,7 @@ describe("persistent MCP registry", () => {
   });
 
   it("denies discovered tools by default and only enables explicitly classified read-only tools", () => {
-    const server = registerMcpServer({ userUid: uid, name: "policy-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const server = registerMcpServer({ userUid: uid, name: "remote-write-policy-server", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
     const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
     expect(tool?.enabled).toBe(false);
     expect(tool?.risk).toBe("unknown");
