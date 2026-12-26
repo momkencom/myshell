@@ -97,15 +97,18 @@ func validateBrowserURL(raw string) error {
 	if err != nil || u.Host == "" || u.User != nil { return errors.New("invalid-browser-url") }
 	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" { return errors.New("unsupported-url-scheme") }
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	allowLocal := os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") == "true"
 	if host == "" || host == "metadata" || host == "metadata.google.internal" ||
 		strings.HasSuffix(host, ".metadata.google.internal") ||
-		strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") ||
-		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") ||
-		strings.HasSuffix(host, ".home") || strings.HasSuffix(host, ".corp") {
+		strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") {
 		return errors.New("ssrf-blocked-host")
 	}
-	allowLocal := os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") == "true"
+	if !allowLocal && (host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
+		strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".home") ||
+		strings.HasSuffix(host, ".corp")) {
+		return errors.New("ssrf-blocked-host")
+	}
 	if ip := net.ParseIP(host); ip != nil {
 		if browserIPBlocked(ip, allowLocal) { return errors.New("ssrf-blocked-host") }
 		return nil
