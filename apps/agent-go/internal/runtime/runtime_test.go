@@ -262,3 +262,25 @@ func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
 		t.Fatalf("proxy request failed: %+v", res)
 	}
 }
+
+func TestExecuteEnforcesReadOnlyModeForAllWriteTools(t *testing.T) {
+	root := t.TempDir()
+	policy := config.DevicePolicy{
+		Mode: "read-only",
+		ShellEnabled: true,
+		AllowedPaths: []string{root},
+	}
+	write := Execute(ExecutionInput{
+		ToolName: "files.write",
+		Risk: "write",
+		Policy: policy,
+		Path: filepath.Join(root, "blocked.txt"),
+		Content: "must not be written",
+	})
+	if write.Allowed || write.Reason != "read-only" {
+		t.Fatalf("expected read-only denial, got %+v", write)
+	}
+	if _, err := os.Stat(filepath.Join(root, "blocked.txt")); !os.IsNotExist(err) {
+		t.Fatal("read-only policy must not create files")
+	}
+}
