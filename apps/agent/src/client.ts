@@ -72,6 +72,7 @@ const ALLOWED_AGENT_TOOLS = new Set([
   "plugin.invoke",
   "plugin.logs",
   "plugin.uninstall",
+  "agent.version",
 ]);
 
 function boundedString(value: unknown, maxLength: number, required = false): value is string | undefined {
@@ -143,6 +144,7 @@ export interface AgentClientOptions {
   reconnectMaxDelayMs?: number;
   maxConcurrentExecutions?: number;
   random?: () => number;
+  agentVersion?: string;
   onState?: (state: "connecting" | "connected" | "disconnected" | "stopped") => void;
 }
 
@@ -234,6 +236,7 @@ export class AgentWebSocketClient {
         headers: {
           Authorization: `Bearer ${token}`,
           "X-MyShell-Device-Id": this.options.deviceId,
+          "X-MyShell-Agent-Version": this.options.agentVersion ?? "0.5.1",
         },
         maxPayload: 8_388_608,
         perMessageDeflate: false,
@@ -283,15 +286,16 @@ export class AgentWebSocketClient {
 
   private sendHeartbeat(socket: WebSocket): void {
     if (socket.readyState !== WebSocket.OPEN) return;
+    const agentVersion = this.options.agentVersion ?? "0.5.1";
     void collectHostMetrics()
       .then((metrics) => {
         if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: "heartbeat", metrics }), () => undefined);
+          socket.send(JSON.stringify({ type: "heartbeat", metrics, agentVersion }), () => undefined);
         }
       })
       .catch(() => {
         if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: "heartbeat" }), () => undefined);
+          socket.send(JSON.stringify({ type: "heartbeat", agentVersion }), () => undefined);
         }
       });
   }

@@ -527,6 +527,7 @@ export class MyShellSqliteRepository {
     id: string,
     nowIso: string,
     metrics?: DeviceMetricsRecord,
+    agentVersion?: string,
   ): Promise<DeviceRecord | undefined> {
     try {
       const rows = await db
@@ -544,6 +545,10 @@ export class MyShellSqliteRepository {
       if (metrics) {
         patch.metricsJson = metrics;
         patch.metricsUpdatedAt = metrics.collectedAt || nowIso;
+      }
+      const cleanVersion = typeof agentVersion === "string" ? agentVersion.trim().slice(0, 32) : "";
+      if (cleanVersion) {
+        patch.agentVersion = cleanVersion;
       }
 
       const updated = await db

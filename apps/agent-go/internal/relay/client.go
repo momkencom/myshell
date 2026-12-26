@@ -28,6 +28,7 @@ var (
 		"command.exec": true, "files.list": true, "files.read": true, "files.search": true,
 		"files.write": true, "files.edit": true, "files.mkdir": true, "files.rename": true,
 		"files.delete": true, "system.updates": true,
+		"agent.version": true, "agent.upgrade": true,
 		"skills.list": true, "skills.load": true, "skills.install": true, "skills.uninstall": true,
 		"plugin.install": true, "plugin.start": true, "plugin.stop": true, "plugin.restart": true,
 		"plugin.health": true, "plugin.check-prereqs": true, "plugin.discover-local": true,
@@ -66,13 +67,22 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 
 type Client struct {
 	Creds         config.Credentials
+	AgentVersion  string
 	GetPolicy     func() config.DevicePolicy
 	OnState       func(state string)
+	OnUpgraded    func()
 	tunnelManager *runtime.TunnelManager
 	mu            sync.Mutex
 	consumed      map[string]bool
 	activeExecs   int
 	maxConcurrent int
+}
+
+func (c *Client) resolvedVersion() string {
+	if strings.TrimSpace(c.AgentVersion) != "" {
+		return strings.TrimSpace(c.AgentVersion)
+	}
+	return config.DefaultVersion
 }
 
 func NewClient(creds config.Credentials, getPolicy func() config.DevicePolicy) *Client {
@@ -128,6 +138,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.Creds.AgentToken)
 	headers.Set("X-MyShell-Device-Id", c.Creds.DeviceID)
+	headers.Set("X-MyShell-Agent-Version", c.resolvedVersion())
 
 	conn, err := ws.Dial(relayURL, headers, 10*time.Second)
 	if err != nil {
@@ -150,8 +161,9 @@ func (c *Client) runOnce(ctx context.Context) error {
 	// Initial heartbeat + 30s ticker
 	sendHeartbeat := func() {
 		payload, err := json.Marshal(map[string]any{
-			"type":    "heartbeat",
-			"metrics": metrics.Collect(),
+			"type":         "heartbeat",
+			"agentVersion": c.resolvedVersion(),
+			"metrics":      metrics.Collect(),
 		})
 		if err == nil {
 			_ = conn.WriteText(payload)
@@ -253,6 +265,8 @@ func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	input.Policy = policy
 	input.TunnelManager = c.tunnelManager
 	input.ApprovalGranted = verifiedApproval
+	input.AgentVersion = c.resolvedVersion()
+	input.ServerURL = c.Creds.ServerURL
 
 	res := runtime.Execute(input)
 	payload := map[string]any{
@@ -273,4 +287,8 @@ func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	}
 	raw, _ := json.Marshal(map[string]any{"type": "result", "payload": payload})
 	_ = conn.WriteText(raw)
+
+	if env.Payload.ToolName == "agent.upgrade" && res.Allowed && c.OnUpgraded != nil {
+		time.AfterFunc(800*time.Millisecond, c.OnUpgraded)
+	}
 }

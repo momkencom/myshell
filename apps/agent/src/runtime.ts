@@ -138,6 +138,7 @@ export async function executeLocalOsOperation(
   const isUpdatesTool = input.toolName === "system.updates";
   if (
     input.toolName !== "metrics.snapshot" &&
+    input.toolName !== "agent.version" &&
     !supportedBrowserTools.has(input.toolName) &&
     !isPluginTool &&
     !isProxyTool &&
@@ -341,6 +342,21 @@ export async function executeLocalOsOperation(
         allowed: true,
         reason: "permitted",
         output: JSON.stringify({ ok: true, closed, tunnelId: String(payload["tunnelId"] ?? "") }),
+        redactedCount: 0,
+        truncated: false,
+      };
+    }
+
+    if (input.toolName === "agent.version") {
+      return {
+        allowed: true,
+        reason: "permitted",
+        output: JSON.stringify({
+          agentVersion: "0.5.1",
+          platform: process.platform,
+          arch: process.arch,
+          runtime: "node",
+        }),
         redactedCount: 0,
         truncated: false,
       };

@@ -7,6 +7,7 @@ import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LatencySparkline } from "@/components/dashboard/latency-sparkline";
 import {
   Dialog,
   DialogContent,
@@ -36,6 +37,7 @@ type McpServer = {
   enabled: boolean;
   protocolVersion?: string | null;
   lastDiscoveredAt?: string | null;
+  latencyHistory?: number[];
 };
 
 type McpTool = {
@@ -93,6 +95,8 @@ export function McpServerRegistrySection() {
   const [loading, setLoading] = React.useState(true);
   const [detailsLoading, setDetailsLoading] = React.useState(false);
   const [busy, setBusy] = React.useState<string | null>(null);
+  const [pingIntervalMinutes, setPingIntervalMinutes] = React.useState<number>(0);
+  const [alertThresholdMs, setAlertThresholdMs] = React.useState<number>(500);
 
   const [name, setName] = React.useState("");
   const [endpoint, setEndpoint] = React.useState("");
@@ -122,6 +126,60 @@ export function McpServerRegistrySection() {
   React.useEffect(() => {
     void loadServers();
   }, [loadServers]);
+
+  React.useEffect(() => {
+    if (pingIntervalMinutes <= 0) return;
+    const intervalMs = pingIntervalMinutes * 60 * 1000;
+    const timer = setInterval(() => {
+      servers
+        .filter((s) => s.enabled && ["streamable-http", "sse", "stdio"].includes(s.transport))
+        .forEach((server) => {
+          void (async () => {
+            try {
+              const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}/ping`, {
+                method: "POST",
+              });
+              const data = (await response.json()) as { ok?: boolean; latencyMs?: number };
+              const latencyMs = data.latencyMs ?? 0;
+              if (response.ok && data.ok) {
+                setServers((prev) =>
+                  prev.map((s) =>
+                    s.id === server.id
+                      ? {
+                          ...s,
+                          status: "ready",
+                          latencyHistory: [...(s.latencyHistory ?? []).slice(-19), latencyMs],
+                        }
+                      : s,
+                  ),
+                );
+                if (latencyMs > alertThresholdMs) {
+                  toast.warning(
+                    ar
+                      ? `تنبيه تلقائي: تأخير مرتفع في "${server.name}" (${latencyMs}ms)`
+                      : `Alert: High latency on "${server.name}" (${latencyMs}ms)`,
+                  );
+                }
+              } else {
+                setServers((prev) =>
+                  prev.map((s) => (s.id === server.id ? { ...s, status: "degraded" } : s)),
+                );
+                toast.error(
+                  ar
+                    ? `تنبيه: خادم MCP غير متجيب "${server.name}"`
+                    : `Alert: MCP server unreachable "${server.name}"`,
+                );
+              }
+            } catch {
+              setServers((prev) =>
+                prev.map((s) => (s.id === server.id ? { ...s, status: "degraded" } : s)),
+              );
+            }
+          })();
+        });
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [pingIntervalMinutes, servers, alertThresholdMs, ar]);
 
   const loadDetails = async (serverId: string) => {
     setDetailsLoading(true);
@@ -217,13 +275,42 @@ export function McpServerRegistrySection() {
       if (!response.ok || !data.ok) {
         throw new Error(errorMessage(data, "ping-failed"));
       }
+      const latencyMs = data.latencyMs ?? 0;
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === server.id
+            ? {
+                ...s,
+                status: "ready",
+                latencyHistory: [...(s.latencyHistory ?? []).slice(-19), latencyMs],
+              }
+            : s,
+        ),
+      );
       toast.success(
         ar
-          ? `الاتصال ناجح · ${data.latencyMs ?? 0} مللي ثانية`
-          : `Ping successful · ${data.latencyMs ?? 0}ms`,
+          ? `الاتصال ناجح · ${latencyMs} مللي ثانية`
+          : `Ping successful · ${latencyMs}ms`,
       );
+      if (latencyMs > alertThresholdMs) {
+        toast.warning(
+          ar
+            ? `تنبيه: تجاوزت تأخيرات الخادم "${server.name}" الحد (${latencyMs}ms > ${alertThresholdMs}ms)`
+            : `Alert: Server "${server.name}" latency exceeded threshold (${latencyMs}ms > ${alertThresholdMs}ms)`,
+        );
+      }
       await loadServers();
     } catch (error) {
+      setServers((prev) =>
+        prev.map((s) =>
+          s.id === server.id
+            ? {
+                ...s,
+                status: "degraded",
+              }
+            : s,
+        ),
+      );
       toast.error(error instanceof Error ? error.message : "ping-failed");
       await loadServers();
     } finally {
@@ -296,7 +383,33 @@ export function McpServerRegistrySection() {
               : "Discovered provider tools start disabled until an administrator reviews and enables read access."}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>{ar ? "جدول الفحص:" : "Ping Schedule:"}</span>
+            <select
+              value={pingIntervalMinutes}
+              onChange={(e) => setPingIntervalMinutes(Number(e.target.value))}
+              className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground"
+            >
+              <option value={0}>{ar ? "معطّل" : "Disabled"}</option>
+              <option value={1}>{ar ? "كل دقيقة (1م)" : "Every 1m"}</option>
+              <option value={5}>{ar ? "كل 5 دقائق (5م)" : "Every 5m"}</option>
+              <option value={15}>{ar ? "كل 15 دقيقة (15م)" : "Every 15m"}</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span>{ar ? "تنبيه التأخير:" : "Alert Threshold:"}</span>
+            <select
+              value={alertThresholdMs}
+              onChange={(e) => setAlertThresholdMs(Number(e.target.value))}
+              className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground"
+            >
+              <option value={200}>200ms</option>
+              <option value={350}>350ms</option>
+              <option value={500}>500ms</option>
+              <option value={1000}>1000ms</option>
+            </select>
+          </div>
           <Button
             type="button"
             variant="outline"
@@ -387,6 +500,14 @@ export function McpServerRegistrySection() {
                           ? "لم يُكتشف بعد"
                           : "Never discovered"}
                     </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <LatencySparkline
+                      samples={server.latencyHistory ?? []}
+                      width={68}
+                      height={20}
+                      showValue={true}
+                    />
                   </div>
                 </div>
 

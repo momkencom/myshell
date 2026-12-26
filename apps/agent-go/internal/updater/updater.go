@@ -3,6 +3,7 @@ package updater
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,13 @@ type Result struct {
 	SHA256     string
 }
 
+type LatestReleaseInfo struct {
+	LatestVersion          string `json:"latestVersion"`
+	Tag                    string `json:"tag"`
+	ReleasedAt             string `json:"releasedAt"`
+	SourceTarballAvailable bool   `json:"sourceTarballAvailable"`
+}
+
 func validateUpdateURL(serverURL string) (string, error) {
 	u := config.NormalizeServerURL(serverURL)
 	if strings.HasPrefix(u, "https://") ||
@@ -33,6 +41,27 @@ func validateUpdateURL(serverURL string) (string, error) {
 		return u, nil
 	}
 	return "", errors.New("server URL must use https:// (or http://localhost for local dev)")
+}
+
+func FetchLatestRelease(serverURL string) (LatestReleaseInfo, error) {
+	safeURL, err := validateUpdateURL(serverURL)
+	if err != nil {
+		return LatestReleaseInfo{}, err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Get(safeURL + "/install/releases/latest.json")
+	if err != nil {
+		return LatestReleaseInfo{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return LatestReleaseInfo{}, fmt.Errorf("release check failed: http %d", resp.StatusCode)
+	}
+	var info LatestReleaseInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&info); err != nil {
+		return LatestReleaseInfo{}, err
+	}
+	return info, nil
 }
 
 func parseChecksumForArtifact(manifest string, artifact string) string {

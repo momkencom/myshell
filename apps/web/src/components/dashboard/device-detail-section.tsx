@@ -15,11 +15,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ArrowUpCircle,
   Boxes,
   Check,
   CheckCircle2,
   Copy,
   Cpu,
+  Download,
   FolderOpen,
   Globe,
   HardDrive,
@@ -51,6 +53,12 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { authFetch, useLocale } from "@/components/providers";
+import {
+  compareClientAgentVersions,
+  type AgentReleaseSummary,
+  type AgentUpgradeResult,
+  type AgentVersionCheckResult,
+} from "@/lib/agent-version";
 import { DeviceManagementActions } from "./device-management-actions";
 import { DeviceSkillsCard } from "./device-skills-card";
 import {
@@ -156,13 +164,40 @@ export function DeviceDetailSection({
   const [repairSession, setRepairSession] = React.useState<PairingSessionRecord | null>(null);
   const [copiedRepairCode, setCopiedRepairCode] = React.useState(false);
 
+  // Agent version check & web upgrade state
+  const [releaseInfo, setReleaseInfo] = React.useState<AgentReleaseSummary | null>(null);
+  const [versionCheck, setVersionCheck] = React.useState<AgentVersionCheckResult | null>(null);
+  const [upgradeResult, setUpgradeResult] = React.useState<AgentUpgradeResult | null>(null);
+  const [checkingVersion, setCheckingVersion] = React.useState(false);
+  const [upgradingAgent, setUpgradingAgent] = React.useState(false);
+  const [copiedUpgradeCmd, setCopiedUpgradeCmd] = React.useState<"cli" | "installer" | null>(null);
+
   const serverLatencySig = (device?.tunnelLatencyHistory ?? []).join(",");
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void authFetch("/v1/devices/agent-release", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as AgentReleaseSummary;
+        if (!cancelled && data?.latestVersion) {
+          setReleaseInfo(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   React.useEffect(() => {
     setRepairSession(null);
     setCopiedRepairCode(false);
     setConfirmingAgentRepair(false);
     setPingResult(null);
+    setVersionCheck(null);
+    setUpgradeResult(null);
+    setCopiedUpgradeCmd(null);
     setLatencySamples(device?.tunnelLatencyHistory ?? []);
   }, [device?.id]);
 
@@ -504,6 +539,141 @@ export function DeviceDetailSection({
       );
     } finally {
       setConnectingTunnel(false);
+    }
+  };
+
+  const handleCheckAgentVersion = async () => {
+    setCheckingVersion(true);
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/version-check`, {
+        method: "POST",
+      });
+      const payload = (await res.json().catch(() => ({}))) as AgentVersionCheckResult;
+      if (!res.ok || !payload.latestVersion) {
+        throw new Error(payload.error || "version-check-failed");
+      }
+      setVersionCheck(payload);
+      if (payload.release) {
+        setReleaseInfo(payload.release);
+      }
+      if (payload.source === "live-tunnel") {
+        await onUpdated();
+      }
+      if (payload.isHostEmbedded) {
+        toast.info(
+          ar
+            ? `وكيل مضيف مدمج (v${payload.installedVersion})`
+            : `Host-embedded agent (v${payload.installedVersion})`,
+        );
+      } else if (payload.updateAvailable) {
+        toast.warning(
+          ar
+            ? `يتوفر تحديث للوكيل: v${payload.installedVersion} ← v${payload.latestVersion}`
+            : `Agent update available: v${payload.installedVersion} -> v${payload.latestVersion}`,
+        );
+      } else if (payload.comparison === "up-to-date" || payload.comparison === "ahead") {
+        toast.success(
+          ar
+            ? `الوكيل محدث (v${payload.installedVersion})`
+            : `Agent is up to date (v${payload.installedVersion})`,
+        );
+      } else {
+        toast.info(
+          ar
+            ? `الإصدار المسجل: v${payload.installedVersion} · أحدث إصدار: v${payload.latestVersion}`
+            : `Installed: v${payload.installedVersion} · Latest: v${payload.latestVersion}`,
+        );
+      }
+    } catch {
+      toast.error(
+        ar ? "تعذر فحص إصدار الوكيل." : "Unable to check agent version.",
+      );
+    } finally {
+      setCheckingVersion(false);
+    }
+  };
+
+  const handleUpgradeAgent = async () => {
+    if (isRevoked) return;
+    setUpgradingAgent(true);
+    const toastId = toast.loading(
+      ar
+        ? `جارٍ ترقية الوكيل على "${device.name}"...`
+        : `Upgrading agent on ${device.name}...`,
+    );
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/upgrade`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fromSource: false }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as AgentUpgradeResult;
+      if (!res.ok && !payload.status) {
+        throw new Error(payload.error || "upgrade-failed");
+      }
+      setUpgradeResult(payload);
+      if (payload.ok && payload.status === "upgraded") {
+        toast.success(
+          ar
+            ? `تمت ترقية الوكيل: v${payload.previousVersion} ← v${payload.targetVersion}`
+            : `Agent upgraded: v${payload.previousVersion} -> v${payload.targetVersion}`,
+          {
+            id: toastId,
+            description: payload.artifact
+              ? `${payload.artifact}${payload.sha256 ? ` · ${payload.sha256.slice(0, 12)}…` : ""}`
+              : undefined,
+          },
+        );
+        await onUpdated();
+        const recheck = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/version-check`, {
+          method: "POST",
+        }).catch(() => null);
+        if (recheck?.ok) {
+          const checked = (await recheck.json().catch(() => null)) as AgentVersionCheckResult | null;
+          if (checked?.latestVersion) setVersionCheck(checked);
+        }
+      } else if (payload.status === "offline") {
+        toast.warning(
+          ar
+            ? "النفق الحي غير متصل — استخدم أمر CLI للترقية"
+            : "Live tunnel offline — run the CLI upgrade command on the device",
+          { id: toastId },
+        );
+      } else if (payload.status === "host-embedded") {
+        toast.info(
+          ar
+            ? "هذا الوكيل مدمج مع الخادم المضيف ويُحدّث معه تلقائياً."
+            : "This host-embedded agent is managed with the server runtime.",
+          { id: toastId },
+        );
+      } else {
+        toast.error(
+          payload.error
+            ? `${ar ? "فشلت الترقية:" : "Upgrade failed:"} ${payload.error}`
+            : ar
+              ? "تعذرت ترقية الوكيل."
+              : "Could not upgrade agent.",
+          { id: toastId },
+        );
+      }
+    } catch {
+      toast.error(
+        ar ? "تعذر الاتصال بالخادم لترقية الوكيل." : "Unable to reach server for agent upgrade.",
+        { id: toastId },
+      );
+    } finally {
+      setUpgradingAgent(false);
+    }
+  };
+
+  const handleCopyUpgradeCommand = async (kind: "cli" | "installer", cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedUpgradeCmd(kind);
+      toast.success(t.actions.copied);
+      setTimeout(() => setCopiedUpgradeCmd(null), 1800);
+    } catch {
+      toast.error(ar ? "تعذر نسخ الأمر." : "Could not copy command.");
     }
   };
 
@@ -971,8 +1141,28 @@ export function DeviceDetailSection({
               <span dir="ltr" className="font-mono">{device.hostname}</span>
               <span aria-hidden="true">·</span>
               <span dir="ltr" className="font-mono tabular-nums">
-                v{device.agentVersion || "—"}
+                v{versionCheck?.installedVersion ?? (device.agentVersion || "—")}
               </span>
+              {(() => {
+                const isHostEmbedded = device.region === "local-host";
+                const latest = versionCheck?.latestVersion ?? releaseInfo?.latestVersion;
+                const cmp =
+                  versionCheck?.comparison ??
+                  (latest ? compareClientAgentVersions(device.agentVersion, latest).comparison : "unknown");
+                const hasUpdate = !isHostEmbedded && cmp === "outdated" && Boolean(latest);
+                if (!hasUpdate) return null;
+                return (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400 tabular-nums">
+                      <ArrowUpCircle className="size-3.5" aria-hidden="true" />
+                      <span>
+                        {ar ? `يتوفر تحديث (v${latest})` : `Update available (v${latest})`}
+                      </span>
+                    </span>
+                  </>
+                );
+              })()}
               <span aria-hidden="true">·</span>
               <span className="truncate">{t.modes[device.policy.mode]}</span>
               {device.verificationMethod && (
@@ -1293,6 +1483,287 @@ export function DeviceDetailSection({
           </div>
 
 
+
+          {/* Agent Version & Release Updates */}
+          {(() => {
+            const isHostEmbedded = device.region === "local-host";
+            const installed = versionCheck?.installedVersion ?? (device.agentVersion || "unknown");
+            const latest = versionCheck?.latestVersion ?? releaseInfo?.latestVersion ?? "—";
+            const comparison =
+              versionCheck?.comparison ??
+              (latest !== "—"
+                ? compareClientAgentVersions(device.agentVersion, latest).comparison
+                : "unknown");
+            const updateAvailable = !isHostEmbedded && comparison === "outdated";
+            const serverOrigin =
+              versionCheck?.release?.serverUrl ??
+              releaseInfo?.serverUrl ??
+              (typeof window !== "undefined" ? window.location.origin : "https://shell.momken.com");
+            const cliCmd =
+              upgradeResult?.cliUpgradeCommand ??
+              versionCheck?.cliUpgradeCommand ??
+              `myshell upgrade --server ${serverOrigin}`;
+            const installerCmd =
+              upgradeResult?.installerUpgradeCommand ??
+              versionCheck?.installerUpgradeCommand ??
+              `curl -fsSL ${serverOrigin}/install/remote-linux.sh | sh`;
+            const matchingArtifacts = (versionCheck?.release?.artifacts ?? releaseInfo?.artifacts ?? []).filter(
+              (a) => a.platform === device.platform,
+            );
+
+            return (
+              <Card className="gap-3 py-4 shadow-none">
+                <CardHeader className="flex flex-col gap-3 px-5 pb-0 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <CardTitle className="text-sm font-semibold">
+                        {ar ? "إصدار وكيل الجهاز والتحديثات" : "Client agent version & updates"}
+                      </CardTitle>
+                      <SemanticStatus
+                        tone={
+                          isHostEmbedded
+                            ? "neutral"
+                            : updateAvailable
+                              ? "warning"
+                              : comparison === "up-to-date" || comparison === "ahead"
+                                ? "success"
+                                : "neutral"
+                        }
+                        icon={
+                          isHostEmbedded
+                            ? "check"
+                            : updateAvailable
+                              ? "alert"
+                              : comparison === "up-to-date" || comparison === "ahead"
+                                ? "check"
+                                : "offline"
+                        }
+                        label={
+                          isHostEmbedded
+                            ? ar
+                              ? "مدمج مع المضيف"
+                              : "Host-embedded"
+                            : updateAvailable
+                              ? ar
+                                ? "يتوفر تحديث"
+                                : "Update available"
+                              : comparison === "up-to-date"
+                                ? ar
+                                  ? "محدث"
+                                  : "Up to date"
+                                : comparison === "ahead"
+                                  ? ar
+                                    ? "إصدار أحدث"
+                                    : "Ahead"
+                                  : ar
+                                    ? "غير محدد"
+                                    : "Unknown"
+                        }
+                      />
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {isHostEmbedded
+                        ? ar
+                          ? "وكيل الخادم المحلي مدمج مع المنصة ويُدار تلقائياً مع تحديثات الخادم."
+                          : "The local host agent runs embedded inside the server runtime and updates with the platform."
+                        : updateAvailable
+                          ? ar
+                            ? `إصدار أحدث متاح للتثبيت المباشر عبر الويب (${installed} ← ${latest}).`
+                            : `A newer client release is ready to install from the web (${installed} -> ${latest}).`
+                          : ar
+                            ? "قارن الإصدار المثبت على الجهاز مع أحدث إصدار رسمي أو نفّذ الترقية عن بُعد."
+                            : "Compare the installed client agent against the latest server release or upgrade remotely."}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={checkingVersion || isRevoked}
+                      onClick={() => void handleCheckAgentVersion()}
+                      className="min-h-[36px] whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        className={`size-3.5 ${checkingVersion ? "animate-spin" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {checkingVersion
+                          ? ar
+                            ? "جارٍ الفحص..."
+                            : "Checking..."
+                          : ar
+                            ? "فحص الإصدار"
+                            : "Check version"}
+                      </span>
+                    </Button>
+                    {!isHostEmbedded && (
+                      <Button
+                        type="button"
+                        variant={updateAvailable ? "default" : "outline"}
+                        size="sm"
+                        disabled={upgradingAgent || isRevoked}
+                        onClick={() => void handleUpgradeAgent()}
+                        className="min-h-[36px] whitespace-nowrap"
+                      >
+                        {upgradingAgent ? (
+                          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Download className="size-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {upgradingAgent
+                            ? ar
+                              ? "جارٍ الترقية..."
+                              : "Upgrading..."
+                            : updateAvailable
+                              ? ar
+                                ? `ترقية إلى v${latest}`
+                                : `Upgrade to v${latest}`
+                              : ar
+                                ? "ترقية من الويب"
+                                : "Upgrade from web"}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+                </CardHeader>
+
+                <CardContent className="px-5 space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                    <div className="rounded-lg border bg-muted/20 px-3.5 py-2.5 space-y-0.5">
+                      <div className="text-muted-foreground">
+                        {ar ? "الإصدار المثبت" : "Installed version"}
+                      </div>
+                      <div dir="ltr" className="font-mono text-sm font-semibold tabular-nums">
+                        v{installed}
+                      </div>
+                      {versionCheck && (
+                        <div className="text-[11px] text-muted-foreground">
+                          {versionCheck.source === "live-tunnel"
+                            ? ar
+                              ? "تم التحقق عبر النفق الحي"
+                              : "Verified via live tunnel"
+                            : ar
+                              ? "من آخر نبضة مسجلة"
+                              : "From last recorded heartbeat"}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border bg-muted/20 px-3.5 py-2.5 space-y-0.5">
+                      <div className="text-muted-foreground">
+                        {ar ? "أحدث إصدار متاح" : "Latest client release"}
+                      </div>
+                      <div dir="ltr" className="font-mono text-sm font-semibold tabular-nums">
+                        {latest === "—" ? "—" : `v${latest}`}
+                      </div>
+                      {releaseInfo?.releasedAt && (
+                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                          {formatDate(releaseInfo.releasedAt, locale)}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border bg-muted/20 px-3.5 py-2.5 space-y-0.5">
+                      <div className="text-muted-foreground">
+                        {ar ? "حالة التوافق" : "Release channel"}
+                      </div>
+                      <div className="text-sm font-semibold">
+                        {isHostEmbedded
+                          ? ar
+                            ? "Node مدمج"
+                            : "Embedded Node"
+                          : device.liveTunnelConnected
+                            ? ar
+                              ? "ترقية فورية متاحة"
+                              : "Web upgrade ready"
+                            : ar
+                              ? "يتطلب CLI أو النفق الحي"
+                              : "CLI / tunnel required"}
+                      </div>
+                      {matchingArtifacts.length > 0 && !isHostEmbedded && (
+                        <div dir="ltr" className="text-[11px] text-muted-foreground font-mono truncate">
+                          {matchingArtifacts.map((a) => a.arch).join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {upgradeResult?.ok && upgradeResult.status === "upgraded" && (
+                    <div
+                      role="status"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200"
+                    >
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {ar
+                            ? `تمت الترقية بنجاح من v${upgradeResult.previousVersion} إلى v${upgradeResult.targetVersion}`
+                            : `Upgraded successfully from v${upgradeResult.previousVersion} to v${upgradeResult.targetVersion}`}
+                        </span>
+                      </div>
+                      {upgradeResult.artifact && (
+                        <span dir="ltr" className="font-mono text-[11px] opacity-85">
+                          {upgradeResult.artifact}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {!isHostEmbedded && (!device.liveTunnelConnected || upgradeResult?.status === "offline") && (
+                    <div className="rounded-lg border border-dashed bg-muted/25 p-3 space-y-2 text-xs">
+                      <p className="font-medium text-foreground">
+                        {ar
+                          ? "ترقية يدوية عبر الطرفية (عندما يكون النفق الحي غير متصل):"
+                          : "Manual terminal upgrade (when the live tunnel is offline):"}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2">
+                        <code dir="ltr" className="font-mono text-[11px] text-muted-foreground break-all select-all">
+                          {cliCmd}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void handleCopyUpgradeCommand("cli", cliCmd)}
+                          className="h-7 px-2 shrink-0"
+                        >
+                          {copiedUpgradeCmd === "cli" ? (
+                            <Check className="size-3.5 text-emerald-500" aria-hidden="true" />
+                          ) : (
+                            <Copy className="size-3.5" aria-hidden="true" />
+                          )}
+                          <span>{ar ? "نسخ" : "Copy"}</span>
+                        </Button>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2">
+                        <code dir="ltr" className="font-mono text-[11px] text-muted-foreground break-all select-all">
+                          {installerCmd}
+                        </code>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void handleCopyUpgradeCommand("installer", installerCmd)}
+                          className="h-7 px-2 shrink-0"
+                        >
+                          {copiedUpgradeCmd === "installer" ? (
+                            <Check className="size-3.5 text-emerald-500" aria-hidden="true" />
+                          ) : (
+                            <Copy className="size-3.5" aria-hidden="true" />
+                          )}
+                          <span>{ar ? "نسخ" : "Copy"}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })()}
 
           <DeviceSkillsCard device={device} />
 
@@ -1891,17 +2362,50 @@ export function DeviceDetailSection({
                     <span>{ar ? "نسخ معرّف الجهاز" : "Copy device ID"}</span>
                   </Button>
                   {!isRevoked && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={heartbeating}
-                      onClick={() => void handleHeartbeat()}
-                      className="min-h-[38px]"
-                    >
-                      <Activity className="size-3.5" aria-hidden="true" />
-                      <span>{t.actions.sendHeartbeat}</span>
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={heartbeating}
+                        onClick={() => void handleHeartbeat()}
+                        className="min-h-[38px]"
+                      >
+                        <Activity className="size-3.5" aria-hidden="true" />
+                        <span>{t.actions.sendHeartbeat}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={checkingVersion}
+                        onClick={() => void handleCheckAgentVersion()}
+                        className="min-h-[38px]"
+                      >
+                        <RefreshCw
+                          className={`size-3.5 ${checkingVersion ? "animate-spin" : ""}`}
+                          aria-hidden="true"
+                        />
+                        <span>{ar ? "فحص الإصدار" : "Check version"}</span>
+                      </Button>
+                      {device.region !== "local-host" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={upgradingAgent}
+                          onClick={() => void handleUpgradeAgent()}
+                          className="min-h-[38px]"
+                        >
+                          {upgradingAgent ? (
+                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="size-3.5" aria-hidden="true" />
+                          )}
+                          <span>{ar ? "ترقية من الويب" : "Upgrade from web"}</span>
+                        </Button>
+                      )}
+                    </>
                   )}
                 </div>
               </CardContent>

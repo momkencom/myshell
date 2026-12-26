@@ -3,6 +3,7 @@
 import * as React from "react";
 import type { DeviceMode, DeviceRecord, DeviceStatus, Platform } from "@myshell/contracts";
 import {
+  ArrowUpCircle,
   ChevronLeft,
   ChevronRight,
   Laptop,
@@ -22,7 +23,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useRouter } from "next/navigation";
-import { useLocale } from "@/components/providers";
+import { authFetch, useLocale } from "@/components/providers";
+import { compareClientAgentVersions, type AgentReleaseSummary } from "@/lib/agent-version";
 import { SemanticStatus } from "./status-label";
 
 interface DevicesSectionProps {
@@ -56,6 +58,23 @@ export function DevicesSection({
   const [statusFilter, setStatusFilter] = React.useState<"all" | DeviceStatus>("all");
   const [platformFilter, setPlatformFilter] = React.useState<"all" | Platform>("all");
   const [modeFilter, setModeFilter] = React.useState<"all" | DeviceMode>("all");
+  const [latestReleaseVersion, setLatestReleaseVersion] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void authFetch("/v1/devices/agent-release", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as AgentReleaseSummary;
+        if (!cancelled && data?.latestVersion) {
+          setLatestReleaseVersion(data.latestVersion);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -217,8 +236,15 @@ export function DevicesSection({
                   <div className="min-w-0 space-y-0.5">
                     <div className="text-sm font-semibold truncate">{device.name}</div>
                     <div className="text-xs text-muted-foreground truncate tabular-nums">
-                      {t.filters[device.platform]} · {t.modes[device.policy.mode]} · {device.agentVersion || "—"} ·{" "}
-                      {formatRelativeTime(device.lastHeartbeatAt, locale)}
+                      {t.filters[device.platform]} · {t.modes[device.policy.mode]} · {device.agentVersion || "—"}
+                      {device.region !== "local-host" &&
+                      latestReleaseVersion &&
+                      compareClientAgentVersions(device.agentVersion, latestReleaseVersion).updateAvailable
+                        ? locale === "ar"
+                          ? ` (تحديث v${latestReleaseVersion})`
+                          : ` (v${latestReleaseVersion} available)`
+                        : ""}{" "}
+                      · {formatRelativeTime(device.lastHeartbeatAt, locale)}
                     </div>
                   </div>
                 </div>
@@ -286,6 +312,22 @@ export function DevicesSection({
                       </div>
                       <div className="text-[11px] text-muted-foreground tabular-nums flex flex-wrap items-center gap-1.5">
                         <span>Agent {device.agentVersion || "—"}</span>
+                        {device.region !== "local-host" &&
+                          latestReleaseVersion &&
+                          compareClientAgentVersions(device.agentVersion, latestReleaseVersion)
+                            .updateAvailable && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
+                                <ArrowUpCircle className="size-3" aria-hidden="true" />
+                                <span>
+                                  {locale === "ar"
+                                    ? `تحديث v${latestReleaseVersion}`
+                                    : `v${latestReleaseVersion} available`}
+                                </span>
+                              </span>
+                            </>
+                          )}
                         {device.verificationMethod && (
                           <>
                             <span aria-hidden="true">·</span>

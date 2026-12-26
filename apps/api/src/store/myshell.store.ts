@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
 import { Injectable } from "@nestjs/common";
 import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
@@ -69,6 +70,12 @@ import {
 } from "../proxy-security.js";
 import { fetchDirectService } from "../proxy-transport.js";
 import { runStdioMcpSession } from "../mcp/mcp-stdio-client.js";
+import {
+  compareAgentVersions,
+  getLatestAgentReleaseInfo,
+  type AgentReleaseInfo,
+  type AgentVersionComparison,
+} from "../devices/agent-release.js";
 
 function minutesFromNow(mins: number): string {
   return new Date(Date.now() + mins * 60_000).toISOString();
@@ -307,9 +314,14 @@ export class MyShellStore {
   async recordAgentHeartbeat(
     deviceId: string,
     rawMetrics?: unknown,
+    agentVersion?: string,
   ): Promise<DeviceRecord | undefined> {
     const metrics = rawMetrics !== undefined ? sanitizeDeviceMetrics(rawMetrics) : undefined;
-    return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString(), metrics);
+    const cleanVersion =
+      typeof agentVersion === "string" && agentVersion.trim()
+        ? agentVersion.trim().slice(0, 32)
+        : undefined;
+    return this.repo.recordAgentHeartbeatById(deviceId, new Date().toISOString(), metrics, cleanVersion);
   }
 
   async pingDeviceTunnel(
@@ -396,15 +408,84 @@ export class MyShellStore {
     if (device.status === "revoked") {
       return { ok: false, error: "device-revoked" };
     }
+    const emitter = new EventEmitter();
+    let currentSimVersion = device.agentVersion || "1.0.0-go";
+    const relay = this.relay;
     const mockSocket = {
       readyState: 1,
-      send: (_data: string, cb?: (err?: Error) => void) => { cb?.(); },
-      ping: (_data: Buffer, _options?: unknown, cb?: (err?: Error) => void) => { cb?.(); },
-      close: () => {},
-      terminate: () => {},
-      on: () => {},
-      off: () => {},
-      once: () => {},
+      send: (rawData: string, cb?: (err?: Error) => void) => {
+        cb?.();
+        try {
+          const parsed = JSON.parse(rawData) as {
+            type?: string;
+            envelope?: {
+              requestId?: string;
+              deviceId?: string;
+              payload?: { toolName?: string };
+            };
+          };
+          if (parsed.type === "execute" && parsed.envelope?.requestId && parsed.envelope.payload?.toolName) {
+            const reqId = parsed.envelope.requestId;
+            const toolName = parsed.envelope.payload.toolName;
+            if (toolName === "agent.version") {
+              setTimeout(() => {
+                relay.handleAgentResponse(deviceId, {
+                  requestId: reqId,
+                  allowed: true,
+                  reason: "permitted",
+                  output: JSON.stringify({
+                    agentVersion: currentSimVersion,
+                    platform: device.platform,
+                    arch: "amd64",
+                    simulated: true,
+                  }),
+                  redactedCount: 0,
+                });
+              }, 15);
+            } else if (toolName === "agent.upgrade") {
+              const release = getLatestAgentReleaseInfo();
+              const prev = currentSimVersion;
+              currentSimVersion = release.latestVersion;
+              setTimeout(() => {
+                relay.handleAgentResponse(deviceId, {
+                  requestId: reqId,
+                  allowed: true,
+                  reason: "permitted",
+                  output: JSON.stringify({
+                    upgraded: true,
+                    previousVersion: prev,
+                    agentVersion: release.latestVersion,
+                    artifact: `myshell-agent-${device.platform === "darwin" ? "darwin" : "linux"}-amd64`,
+                    source: "prebuilt (SHA-256 verified)",
+                    restartScheduled: true,
+                    simulated: true,
+                  }),
+                  redactedCount: 0,
+                });
+              }, 25);
+            }
+          }
+        } catch {
+          // ignore non-JSON or unrelated frames
+        }
+      },
+      ping: (data: Buffer, _options?: unknown, cb?: (err?: Error) => void) => {
+        cb?.();
+        setTimeout(() => {
+          emitter.emit("pong", data);
+        }, 12);
+      },
+      close: () => {
+        mockSocket.readyState = 3;
+        emitter.emit("close");
+      },
+      terminate: () => {
+        mockSocket.readyState = 3;
+        emitter.emit("close");
+      },
+      on: (event: string, listener: (...args: unknown[]) => void) => emitter.on(event, listener),
+      off: (event: string, listener: (...args: unknown[]) => void) => emitter.off(event, listener),
+      once: (event: string, listener: (...args: unknown[]) => void) => emitter.once(event, listener),
     };
     this.relay.registerAgentSocket(deviceId, userUid, mockSocket as any);
     const checkedAt = new Date().toISOString();
@@ -413,6 +494,294 @@ export class MyShellStore {
     return {
       ok: true,
       device: this.withLiveFlag(baseDevice),
+    };
+  }
+
+  getAgentReleaseInfo(serverUrl?: string): AgentReleaseInfo {
+    return getLatestAgentReleaseInfo(serverUrl);
+  }
+
+  async checkDeviceAgentVersion(
+    userUid: string,
+    deviceId: string,
+    serverUrl?: string,
+  ): Promise<{
+    ok: boolean;
+    deviceId: string;
+    installedVersion: string;
+    latestVersion: string;
+    comparison: AgentVersionComparison;
+    updateAvailable: boolean;
+    isHostEmbedded: boolean;
+    liveTunnelConnected: boolean;
+    source: "live-tunnel" | "recorded";
+    checkedAt: string;
+    release: AgentReleaseInfo;
+    cliUpgradeCommand: string;
+    installerUpgradeCommand: string;
+    device?: DeviceRecord;
+    error?: string;
+  }> {
+    const checkedAt = new Date().toISOString();
+    const release = getLatestAgentReleaseInfo(serverUrl);
+    const cliUpgradeCommand = `myshell upgrade --server ${release.serverUrl}`;
+    const installerUpgradeCommand = `curl -fsSL ${release.serverUrl}/install/remote-linux.sh | sh`;
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return {
+        ok: false,
+        deviceId,
+        installedVersion: "unknown",
+        latestVersion: release.latestVersion,
+        comparison: "unknown",
+        updateAvailable: false,
+        isHostEmbedded: false,
+        liveTunnelConnected: false,
+        source: "recorded",
+        checkedAt,
+        release,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        error: "device-not-found",
+      };
+    }
+
+    const isHostEmbedded = device.region === "local-host";
+    const live = this.relay.hasLiveAgent(device.id);
+    let installedVersion = device.agentVersion || "unknown";
+    let source: "live-tunnel" | "recorded" = "recorded";
+    let updatedDevice = device;
+
+    if (live && device.status !== "revoked") {
+      try {
+        const envelope = this.relay.createEnvelope(
+          device.id,
+          {
+            toolName: "agent.version",
+            toolGroup: "devices",
+            risk: "read" as OperationRisk,
+            source: "console" as const,
+            policy: device.policy,
+          },
+          5_000,
+        );
+        const liveRes = await this.relay.dispatchToLiveAgent(envelope, 5_000);
+        if (liveRes.result?.allowed && liveRes.result.output) {
+          const parsed = JSON.parse(liveRes.result.output) as { agentVersion?: unknown };
+          if (typeof parsed.agentVersion === "string" && parsed.agentVersion.trim()) {
+            installedVersion = parsed.agentVersion.trim().slice(0, 32);
+            source = "live-tunnel";
+            const saved = await this.repo.recordAgentHeartbeatById(
+              device.id,
+              checkedAt,
+              undefined,
+              installedVersion,
+            );
+            if (saved) updatedDevice = saved;
+          }
+        }
+      } catch {
+        // Fallback cleanly to recorded agentVersion
+      }
+    }
+
+    const cmp = compareAgentVersions(installedVersion, release.latestVersion);
+    return {
+      ok: true,
+      deviceId: device.id,
+      installedVersion: cmp.installedVersion,
+      latestVersion: cmp.latestVersion,
+      comparison: cmp.comparison,
+      updateAvailable: isHostEmbedded ? false : cmp.updateAvailable,
+      isHostEmbedded,
+      liveTunnelConnected: live,
+      source,
+      checkedAt,
+      release,
+      cliUpgradeCommand,
+      installerUpgradeCommand,
+      device: this.withLiveFlag(updatedDevice),
+    };
+  }
+
+  async upgradeDeviceAgent(
+    userUid: string,
+    deviceId: string,
+    actor: string,
+    options?: { fromSource?: boolean; serverUrl?: string },
+  ): Promise<{
+    ok: boolean;
+    status: "upgraded" | "up-to-date" | "host-embedded" | "offline" | "revoked" | "error";
+    previousVersion: string;
+    targetVersion: string;
+    artifact?: string;
+    sha256?: string;
+    source?: string;
+    restartScheduled?: boolean;
+    cliUpgradeCommand: string;
+    installerUpgradeCommand: string;
+    device?: DeviceRecord;
+    error?: string;
+  }> {
+    const release = getLatestAgentReleaseInfo(options?.serverUrl);
+    const cliUpgradeCommand = `myshell upgrade --server ${release.serverUrl}`;
+    const installerUpgradeCommand = `curl -fsSL ${release.serverUrl}/install/remote-linux.sh | sh`;
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return {
+        ok: false,
+        status: "error",
+        previousVersion: "unknown",
+        targetVersion: release.latestVersion,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        error: "device-not-found",
+      };
+    }
+
+    if (device.status === "revoked") {
+      return {
+        ok: false,
+        status: "revoked",
+        previousVersion: device.agentVersion,
+        targetVersion: release.latestVersion,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        device: this.withLiveFlag(device),
+        error: "device-revoked",
+      };
+    }
+
+    if (device.region === "local-host") {
+      return {
+        ok: false,
+        status: "host-embedded",
+        previousVersion: device.agentVersion,
+        targetVersion: release.latestVersion,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        device: this.withLiveFlag(device),
+        error: "host-embedded-agent-managed-with-server",
+      };
+    }
+
+    if (!this.relay.hasLiveAgent(device.id)) {
+      return {
+        ok: false,
+        status: "offline",
+        previousVersion: device.agentVersion,
+        targetVersion: release.latestVersion,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        device: this.withLiveFlag(device),
+        error: "device-agent-offline",
+      };
+    }
+
+    const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
+    const approvalToken = tokenHash
+      ? signApprovalToken(tokenHash, {
+          approvalId: `upgrade-${crypto.randomBytes(6).toString("hex")}`,
+          deviceId: device.id,
+          toolName: "agent.upgrade",
+        })
+      : undefined;
+
+    const envelope = this.relay.createEnvelope(
+      device.id,
+      {
+        toolName: "agent.upgrade",
+        toolGroup: "devices",
+        risk: "privileged" as OperationRisk,
+        content: JSON.stringify({
+          serverUrl: release.serverUrl,
+          fromSource: Boolean(options?.fromSource),
+        }),
+        approvalGranted: true,
+        ...(approvalToken ? { approvalToken } : {}),
+        source: "console" as const,
+        policy: device.policy,
+      },
+      60_000,
+    );
+
+    const liveRes = await this.relay.dispatchToLiveAgent(envelope, 60_000);
+    if (!liveRes.result || !liveRes.result.allowed) {
+      const reason = liveRes.result?.reason ?? liveRes.error ?? "agent-upgrade-failed";
+      await this.appendAudit(userUid, {
+        deviceId: device.id,
+        deviceName: device.name,
+        toolGroup: "devices",
+        action: "agent.upgrade",
+        risk: "privileged",
+        decision: "denied",
+        reason,
+        actor,
+        lifecycleState: liveRes.lifecycleState,
+      });
+      return {
+        ok: false,
+        status: "error",
+        previousVersion: device.agentVersion,
+        targetVersion: release.latestVersion,
+        cliUpgradeCommand,
+        installerUpgradeCommand,
+        device: this.withLiveFlag(device),
+        error: reason,
+      };
+    }
+
+    let parsed: {
+      artifact?: string;
+      sha256?: string;
+      source?: string;
+      agentVersion?: string;
+      restartScheduled?: boolean;
+    } = {};
+    if (liveRes.result.output) {
+      try {
+        parsed = JSON.parse(liveRes.result.output) as typeof parsed;
+      } catch {
+        // fallback below
+      }
+    }
+
+    const nextVersion =
+      typeof parsed.agentVersion === "string" && parsed.agentVersion.trim()
+        ? parsed.agentVersion.trim().slice(0, 32)
+        : release.latestVersion;
+
+    const updated = await this.repo.recordAgentHeartbeatById(
+      device.id,
+      new Date().toISOString(),
+      undefined,
+      nextVersion,
+    );
+
+    await this.appendAudit(userUid, {
+      deviceId: device.id,
+      deviceName: device.name,
+      toolGroup: "devices",
+      action: "agent.upgrade",
+      risk: "privileged",
+      decision: "permitted",
+      reason: `upgraded-${device.agentVersion || "unknown"}-to-${nextVersion}`,
+      actor,
+      lifecycleState: "completed",
+    });
+
+    return {
+      ok: true,
+      status: "upgraded",
+      previousVersion: device.agentVersion,
+      targetVersion: nextVersion,
+      ...(parsed.artifact ? { artifact: parsed.artifact } : {}),
+      ...(parsed.sha256 ? { sha256: parsed.sha256 } : {}),
+      ...(parsed.source ? { source: parsed.source } : {}),
+      restartScheduled: parsed.restartScheduled ?? true,
+      cliUpgradeCommand,
+      installerUpgradeCommand,
+      device: this.withLiveFlag(updated ?? device),
     };
   }
 

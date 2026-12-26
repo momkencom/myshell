@@ -23,6 +23,7 @@ import (
 	"myshell/agent-go/internal/config"
 	"myshell/agent-go/internal/discovery"
 	"myshell/agent-go/internal/metrics"
+	"myshell/agent-go/internal/updater"
 )
 
 const (
@@ -52,6 +53,8 @@ type ExecutionInput struct {
 	ApprovalToken   string              `json:"approvalToken,omitempty"`
 	Source          string              `json:"source,omitempty"`
 	TunnelManager   *TunnelManager      `json:"-"`
+	AgentVersion    string              `json:"-"`
+	ServerURL       string              `json:"-"`
 }
 
 type ExecutionOutput struct {
@@ -230,6 +233,59 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		snap := metrics.Collect()
 		data, _ := json.Marshal(snap)
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)})
+
+	case "agent.version":
+		ver := strings.TrimSpace(input.AgentVersion)
+		if ver == "" {
+			ver = config.DefaultVersion
+		}
+		exePath, _ := os.Executable()
+		data, _ := json.Marshal(map[string]any{
+			"agentVersion":   ver,
+			"platform":       config.DetectPlatform(),
+			"arch":           config.DetectArch(),
+			"executablePath": exePath,
+		})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)})
+
+	case "agent.upgrade":
+		var opts struct {
+			ServerURL  string `json:"serverUrl"`
+			FromSource bool   `json:"fromSource"`
+		}
+		if strings.TrimSpace(input.Content) != "" {
+			_ = json.Unmarshal([]byte(input.Content), &opts)
+		}
+		srv := strings.TrimSpace(input.ServerURL)
+		if srv == "" {
+			srv = strings.TrimSpace(opts.ServerURL)
+		}
+		if srv == "" {
+			return ExecutionOutput{Allowed: false, Reason: "server-url-required"}
+		}
+		prevVer := strings.TrimSpace(input.AgentVersion)
+		if prevVer == "" {
+			prevVer = config.DefaultVersion
+		}
+		res, err := updater.SelfUpdate(srv, "", opts.FromSource)
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
+		}
+		nextVer := prevVer
+		if rel, relErr := updater.FetchLatestRelease(srv); relErr == nil && strings.TrimSpace(rel.LatestVersion) != "" {
+			nextVer = strings.TrimSpace(rel.LatestVersion)
+		}
+		out, _ := json.Marshal(map[string]any{
+			"upgraded":         true,
+			"previousVersion":  prevVer,
+			"agentVersion":     nextVer,
+			"targetPath":       res.TargetPath,
+			"artifact":         res.Artifact,
+			"source":           res.Source,
+			"sha256":           res.SHA256,
+			"restartScheduled": true,
+		})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
 	case "system.updates":
 		return finalize(execCommand(input.Policy, "apt list --upgradable 2>/dev/null || dnf check-update 2>/dev/null || echo 'no-package-manager-updates'"))

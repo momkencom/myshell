@@ -24,6 +24,7 @@ import { MyShellStore } from "../store/myshell.store.js";
 import { HostDeviceService } from "./host-device.service.js";
 import { enforceEnrollmentRateLimit } from "./enrollment-rate-limit.js";
 import { normalizeAgentEnrollmentMetadata } from "./enrollment-validation.js";
+import { resolveInstallerOrigin } from "./agent-installer.js";
 
 
 @Controller("v1")
@@ -48,6 +49,13 @@ export class DevicesController {
     if (status) filters.status = status;
     if (q) filters.q = q;
     return { devices: await this.store.listDevices(uid, filters) };
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Get("devices/agent-release")
+  async getLatestAgentRelease(@Req() req: Request) {
+    const origin = resolveInstallerOrigin(req);
+    return this.store.getAgentReleaseInfo(origin);
   }
 
   @UseGuards(LocalSessionGuard)
@@ -127,6 +135,40 @@ export class DevicesController {
     }
     if (result.error === "device-revoked") {
       throw new BadRequestException({ error: "device-revoked", id });
+    }
+    return result;
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/version-check")
+  async checkDeviceVersion(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Req() req: Request,
+  ) {
+    const origin = resolveInstallerOrigin(req);
+    const result = await this.store.checkDeviceAgentVersion(uid, id, origin);
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
+    }
+    return result;
+  }
+
+  @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/upgrade")
+  async upgradeDeviceAgent(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Req() req: Request,
+    @Body() body?: { fromSource?: boolean },
+  ) {
+    const origin = resolveInstallerOrigin(req);
+    const result = await this.store.upgradeDeviceAgent(uid, id, uid, {
+      fromSource: body?.fromSource === true,
+      serverUrl: origin,
+    });
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
     }
     return result;
   }
@@ -393,7 +435,7 @@ export class DevicesController {
   @Post("agents/heartbeat")
   async heartbeat(
     @Headers("authorization") authHeader: string | undefined,
-    @Body() body: { deviceId?: string; metrics?: unknown },
+    @Body() body: { deviceId?: string; metrics?: unknown; agentVersion?: unknown },
   ) {
     const rawToken =
       typeof authHeader === "string" && authHeader.startsWith("Bearer ")
@@ -407,7 +449,8 @@ export class DevicesController {
     if (targetDeviceId !== verified.deviceId) {
       throw new UnauthorizedException({ error: "unauthorized-device-mismatch" });
     }
-    const device = await this.store.recordAgentHeartbeat(verified.deviceId, body?.metrics);
+    const agentVersion = typeof body?.agentVersion === "string" ? body.agentVersion : undefined;
+    const device = await this.store.recordAgentHeartbeat(verified.deviceId, body?.metrics, agentVersion);
     if (!device) {
       throw new NotFoundException({ error: "device-not-found-or-revoked" });
     }

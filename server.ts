@@ -446,9 +446,14 @@ async function bootstrap() {
         return;
       }
 
+      const headerAgentVersion =
+        typeof req.headers["x-myshell-agent-version"] === "string"
+          ? req.headers["x-myshell-agent-version"].trim()
+          : undefined;
+
       wss.handleUpgrade(req, socket, head, (ws) => {
         store.relay.registerAgentSocket(verified.deviceId, verified.userUid, ws);
-        void store.recordAgentHeartbeat(verified.deviceId);
+        void store.recordAgentHeartbeat(verified.deviceId, undefined, headerAgentVersion);
         setTimeout(() => {
           void store.flushQueuedJobsForDevice(verified.deviceId).catch((err) => {
             console.error("Failed to flush queued jobs for device:", err);
@@ -460,6 +465,7 @@ async function bootstrap() {
             const msg = JSON.parse(raw.toString()) as {
               type?: string;
               metrics?: unknown;
+              agentVersion?: unknown;
               payload?: LiveAgentResponsePayload;
               tunnelId?: string;
               streamId?: string;
@@ -469,7 +475,9 @@ async function bootstrap() {
             };
             if (msg.type === "heartbeat") {
               store.relay.touchAgentHeartbeat(verified.deviceId);
-              void store.recordAgentHeartbeat(verified.deviceId, msg.metrics);
+              const heartbeatVersion =
+                typeof msg.agentVersion === "string" ? msg.agentVersion.trim() : headerAgentVersion;
+              void store.recordAgentHeartbeat(verified.deviceId, msg.metrics, heartbeatVersion);
               return;
             }
             if (msg.type === "result" && msg.payload?.requestId) {

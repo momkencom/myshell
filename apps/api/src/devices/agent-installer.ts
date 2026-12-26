@@ -1,19 +1,17 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Express, Request, Response } from "express";
+import {
+  ALLOWED_BINARY_ARTIFACTS,
+  buildChecksumsManifest,
+  getAgentDistDir,
+  getAgentGoDir,
+  getLatestAgentReleaseInfo,
+  SOURCE_TARBALL_NAME,
+} from "./agent-release.js";
 
-const ALLOWED_BINARY_ARTIFACTS = new Set([
-  "myshell-agent-linux-amd64",
-  "myshell-agent-linux-arm64",
-  "myshell-agent-darwin-amd64",
-  "myshell-agent-darwin-arm64",
-]);
-
-const SOURCE_TARBALL_NAME = "myshell-agent-go-src.tar.gz";
-
-function resolveInstallerOrigin(req: Request): string {
+export function resolveInstallerOrigin(req: Request): string {
   const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim();
   if (forwardedHost && /^[a-zA-Z0-9.:-]+$/.test(forwardedHost)) {
@@ -30,24 +28,6 @@ function resolveInstallerOrigin(req: Request): string {
     return `${proto}://${host}`;
   }
   return "https://shell.momken.com";
-}
-
-function getAgentGoDir(): string {
-  const candidates = [
-    path.resolve(process.cwd(), "apps/agent-go"),
-    path.resolve(process.cwd(), "../agent-go"),
-    path.resolve(process.cwd(), "../../apps/agent-go"),
-  ];
-  for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, "go.mod"))) {
-      return dir;
-    }
-  }
-  return candidates[0]!;
-}
-
-function getAgentDistDir(): string {
-  return path.join(getAgentGoDir(), "dist");
 }
 
 export function renderRemoteLinuxInstallerScript(serverUrl: string): string {
@@ -275,18 +255,6 @@ fi
 `;
 }
 
-function buildChecksumsManifest(distDir: string): string {
-  if (!fs.existsSync(distDir)) return "";
-  const lines: string[] = [];
-  for (const name of [...ALLOWED_BINARY_ARTIFACTS].sort()) {
-    const filePath = path.join(distDir, name);
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
-    const hash = createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-    lines.push(`${hash}  ${name}`);
-  }
-  return lines.join("\n") + (lines.length > 0 ? "\n" : "");
-}
-
 export function mountAgentInstallerRoutes(app: Express): void {
   app.get("/install/remote-linux.sh", (req: Request, res: Response) => {
     const origin = resolveInstallerOrigin(req);
@@ -297,6 +265,17 @@ export function mountAgentInstallerRoutes(app: Express): void {
       .setHeader("Cache-Control", "no-store")
       .setHeader("X-Content-Type-Options", "nosniff")
       .send(script);
+  });
+
+  app.get("/install/releases/latest.json", (req: Request, res: Response) => {
+    const origin = resolveInstallerOrigin(req);
+    const info = getLatestAgentReleaseInfo(origin);
+    res
+      .status(200)
+      .setHeader("Content-Type", "application/json; charset=utf-8")
+      .setHeader("Cache-Control", "no-store")
+      .setHeader("X-Content-Type-Options", "nosniff")
+      .json(info);
   });
 
   app.get("/install/releases/SHA256SUMS.txt", (_req: Request, res: Response) => {

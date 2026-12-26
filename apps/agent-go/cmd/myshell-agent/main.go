@@ -384,7 +384,23 @@ func cmdUpdate(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	serverURL := fs.String("server", defaultServerURL(), "MyShell server URL")
 	fromSource := fs.Bool("from-source", false, "Build from hosted Go source tarball instead of prebuilt binary")
+	checkOnly := fs.Bool("check", false, "Check installed version against latest release without installing")
 	_ = fs.Parse(args)
+
+	fmt.Printf("Installed: %s (%s/%s)\n", agentVersion, config.DetectPlatform(), config.DetectArch())
+	if rel, err := updater.FetchLatestRelease(*serverURL); err == nil && rel.LatestVersion != "" {
+		fmt.Printf("Latest   : %s (released %s)\n", rel.LatestVersion, rel.ReleasedAt)
+		if *checkOnly {
+			if strings.TrimPrefix(agentVersion, "v") == strings.TrimPrefix(rel.LatestVersion, "v") {
+				fmt.Println("Status   : up-to-date")
+			} else {
+				fmt.Println("Status   : update-available")
+			}
+			return nil
+		}
+	} else if *checkOnly {
+		return fmt.Errorf("unable to check latest release: %v", err)
+	}
 
 	res, err := updater.SelfUpdate(*serverURL, "", *fromSource)
 	if err != nil {
@@ -432,6 +448,7 @@ func cmdRun() error {
 	defer cancel()
 
 	client := relay.NewClient(creds, config.LoadPolicy)
+	client.AgentVersion = agentVersion
 	var store *localdb.Store
 	if s, err := localdb.OpenDefault(); err == nil {
 		store = s
@@ -442,9 +459,25 @@ func cmdRun() error {
 			Actor:     creds.DeviceID,
 			Action:    "agent.start",
 			Decision:  "ok",
-			Message:   "Starting myshell relay agent",
+			Message:   "Starting myshell relay agent v" + agentVersion,
 		})
 		scheduler.StartLoop(ctx, store, creds)
+	}
+	client.OnUpgraded = func() {
+		if store != nil {
+			_ = store.AppendAudit(localdb.LogEntry{
+				Level:     "info",
+				Component: "updater",
+				Actor:     "web-console",
+				Action:    "agent.upgrade",
+				Decision:  "ok",
+				Message:   "Remote upgrade completed; restarting agent process",
+			})
+		}
+		if exe, err := os.Executable(); err == nil {
+			_ = syscall.Exec(exe, os.Args, os.Environ())
+		}
+		cancel()
 	}
 	client.OnState = func(state string) {
 		fmt.Printf("[%s] relay=%s device=%s\n", time.Now().UTC().Format(time.RFC3339), state, creds.DeviceID)
