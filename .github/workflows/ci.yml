@@ -48,6 +48,11 @@ jobs:
         run: go test -race ./...
       - name: Verify canonical connector-agent command
         run: pnpm agent version
+      - name: Verify Go is the only connector-agent implementation
+        run: |
+          test ! -e apps/agent
+          test -f apps/agent-go/cmd/myshell-agent/main.go
+          node -e 'const p=require("./package.json"); if (!p.scripts.agent.includes("apps/agent-go")) process.exit(1)'
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
