@@ -90,3 +90,13 @@ func TestSaveCloudPolicyRejectsInvalidRevisionAndMode(t *testing.T) {
 		t.Fatal("expected unknown mode to be rejected")
 	}
 }
+
+func TestMergePolicyRejectsTraversalPaths(t *testing.T) {
+	got := MergePolicy(
+		DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{"/srv/myshell-ro/../etc"}},
+		DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{"/srv/myshell-ro/../etc/passwd"}},
+	)
+	if len(got.AllowedPaths) != 0 {
+		t.Fatalf("path traversal must not survive policy intersection: %#v", got.AllowedPaths)
+	}
+}
