@@ -1,22 +1,53 @@
-# MyShell Agent Runtime
+# MyShell Connector Agent Runtime
 
-## Existing components
+## Canonical implementation
 
-The Node.js/TypeScript agent is in `apps/agent`. Its current modules cover CLI, client connection, runtime/service lifecycle, credentials, local discovery, commands/files, processes, browser, metrics, backup, tunnels and Agent Skills.
+`apps/agent-go` is the canonical device-side connector agent. The root `pnpm agent` command launches this Go implementation. New agent features, fixes, releases, installers and service integrations must target this implementation only.
 
-## Runtime design constraints
+The legacy TypeScript implementation in `apps/agent` is being retired. It must not be used for new development, published as an installer/release, or selected by runtime scripts. Its source is retained temporarily only as a migration reference until the Go capability and protocol parity gates are complete.
 
-- Keep device identity bound to the existing pairing/enrollment lifecycle.
-- Prefer authenticated outbound agent connectivity; do not expose private credentials to model-facing tools.
-- Enforce command allowlists, blocked commands, allowed working paths and trust/approval gates on the device-side execution path.
+## Existing Go components
+
+- CLI and lifecycle: `apps/agent-go/cmd/myshell-agent`
+- Configuration, credentials and local policy: `internal/config`
+- Device verification and enrollment: `internal/verify`
+- Authenticated outbound relay and WebSocket transport: `internal/relay`, `internal/ws`
+- Runtime execution and browser/tunnel support: `internal/runtime`
+- Local discovery and gateway sync: `internal/discovery`
+- Local SQLite persistence, audit and task results: `internal/localdb`
+- Metrics and scheduled health checks: `internal/metrics`, `internal/scheduler`
+- Background service and self-update: `internal/service`, `internal/updater`
+
+## Migration parity requirements
+
+Before deleting `apps/agent`, complete and test parity for all legacy capabilities, including:
+
+- CLI flags and command compatibility.
+- Credential storage, policy merge and approval-token verification.
+- WebSocket reconnect, heartbeat, command envelope validation and output redaction.
+- File operations and command execution with path confinement and argv-only execution.
+- Process inspection/search, local discovery and plugin/tool integrations.
+- Browser automation, backup operations and tunnel lifecycle.
+- Agent Skills install/list/load/uninstall behavior.
+- Service installation, upgrade, restart, uninstall and shutdown behavior.
+
+Do not infer parity from matching command names. Each behavior needs tests against the existing API and relay contracts on supported operating systems.
+
+## Security invariants
+
+- Device identity remains bound to the existing enrollment and verification lifecycle.
+- Agent connectivity is authenticated and outbound-only; do not expose private credentials to model-facing tools.
+- Enforce local command allowlists, blocked commands, allowed working paths, read-only mode, risk floors and trust/approval gates at the device execution boundary.
+- Unknown operations and risk levels fail closed.
+- Command execution must remain argv-based without implicit shell execution.
 - Redact output before persistence or return to the caller.
-- Report capability availability from the running agent, not from a static target catalog.
-- On shutdown, close sessions and tunnels cleanly; persist recoverable job/session state before exit where supported.
+- Report capability availability from the running Go agent, not a static target catalog.
+- Close sessions and tunnels cleanly on shutdown and persist recoverable state where supported.
 
 ## Platform support
 
-Do not infer Windows/macOS parity from the Node.js implementation alone. Each platform-specific capability requires an adapter and CI/runtime tests on that platform.
+Go agent release artifacts currently target Linux and macOS amd64/arm64. Do not infer Windows parity from the legacy implementation or from cross-compilation alone. Each platform-specific capability requires adapter and CI/runtime tests on that platform.
 
-## Current gaps
+## Current known gaps
 
-Durable generic task recovery, lease-based multi-agent coordination and a uniform agent capability registry are not established as complete by the current source audit.
+The legacy agent source contains dedicated backup, plugin, process/search, skills, and file/command modules with their own tests. The Go tree has discovery, runtime, browser/tunnel, relay, scheduler, service, updater, metrics, verification and local persistence packages, but equivalent coverage for every legacy module has not yet been demonstrated. Keep the legacy source until these gaps are closed and tested.
