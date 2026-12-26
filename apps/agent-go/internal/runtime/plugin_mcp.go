@@ -132,6 +132,38 @@ func resolvePluginExecutable(command, cwd string) (string, error) {
 	return command, nil
 }
 
+const maxPluginCommandOutputBytes = 64 * 1024
+
+type cappedPluginBuffer struct {
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedPluginBuffer) Write(p []byte) (int, error) {
+	original := len(p)
+	remaining := b.limit - b.buffer.Len()
+	if remaining > 0 {
+		writeLen := len(p)
+		if writeLen > remaining {
+			writeLen = remaining
+		}
+		_, _ = b.buffer.Write(p[:writeLen])
+	}
+	if remaining < len(p) {
+		b.truncated = true
+	}
+	return original, nil
+}
+
+func (b *cappedPluginBuffer) String() string {
+	result := b.buffer.String()
+	if b.truncated {
+		result += "\n...[output truncated]"
+	}
+	return result
+}
+
 func runPluginCommand(command string, args []string, cwd string, env []string, timeout time.Duration) (int, string, string, error) {
 	executable, err := resolvePluginExecutable(command, cwd)
 	if err != nil {
@@ -142,7 +174,8 @@ func runPluginCommand(command string, args []string, cwd string, env []string, t
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
+	stdout := cappedPluginBuffer{limit: maxPluginCommandOutputBytes}
+	stderr := cappedPluginBuffer{limit: maxPluginCommandOutputBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
@@ -179,7 +212,7 @@ func callStdioMCP(command string, args []string, cwd string, env []string, reque
 	if err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
+	stderr := cappedPluginBuffer{limit: 16 * 1024}
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
