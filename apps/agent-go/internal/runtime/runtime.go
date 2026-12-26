@@ -292,6 +292,15 @@ func finalize(out ExecutionOutput) ExecutionOutput {
 }
 
 func Execute(input ExecutionInput) ExecutionOutput {
+	if _, ok := operationRiskRank[input.Risk]; !ok {
+		return ExecutionOutput{Allowed: false, Reason: "unknown-risk"}
+	}
+	if input.Policy.Mode != "read-only" && input.Policy.Mode != "restricted" && input.Policy.Mode != "full" {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-policy-mode"}
+	}
+	if input.Policy.Mode == "read-only" && input.Risk != "read" {
+		return ExecutionOutput{Allowed: false, Reason: "read-only"}
+	}
 	if requiresApproval(input.Policy, input.Risk) && !input.ApprovalGranted {
 		return ExecutionOutput{Allowed: false, Reason: "approval-required"}
 	}
