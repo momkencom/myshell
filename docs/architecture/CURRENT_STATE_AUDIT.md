@@ -1,5 +1,7 @@
 # MyShell Current-State Audit
 
+> **Historical snapshot:** this audit predates the Go-only connector-agent migration. The legacy TypeScript agent described below has been removed. For the current implementation and supported runtime guarantees, see [Architecture](../architecture.md) and [Connector Agent Runtime](../agents/AGENT_RUNTIME.md).
+
 **Audit branch:** `feat/unified-mcp-skills`  
 **Baseline:** existing `main` snapshot used to create this branch (no merge or deployment performed).  
 **Scope:** repository structure and source-level inspection; runtime and production checks are explicitly not inferred from source review.
