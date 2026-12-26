@@ -4,10 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ForbiddenException, Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
+import { eq } from "drizzle-orm";
 import type { DevicePolicyConfig, DeviceRecord, Platform } from "@myshell/contracts";
 import {
   auditEvents,
   db,
+  devices,
   getSqliteFilePath,
   hashMcpToken,
   computeEd25519Fingerprint,
