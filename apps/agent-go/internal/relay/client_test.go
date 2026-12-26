@@ -1,8 +1,11 @@
 package relay
 
 import (
-	"testing"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"testing"
 	"time"
 
 	"myshell/agent-go/internal/runtime"
@@ -98,4 +101,106 @@ func TestInternalApprovalIsRestrictedToTunnelLifecycle(t *testing.T) {
 	if client.approvalGranted(base) {
 		t.Fatal("user-originated tunnel.open must not inherit internal approval")
 	}
+}
+
+type fakeSocketProofConn struct {
+	reads [][]byte
+	writes [][]byte
+	readTimeout time.Duration
+}
+
+func (c *fakeSocketProofConn) SetReadTimeout(timeout time.Duration) error {
+	c.readTimeout = timeout
+	return nil
+}
+
+func (c *fakeSocketProofConn) ReadText() ([]byte, error) {
+	if len(c.reads) == 0 {
+		return nil, io.EOF
+	}
+	frame := c.reads[0]
+	c.reads = c.reads[1:]
+	return frame, nil
+}
+
+func (c *fakeSocketProofConn) WriteText(payload []byte) error {
+	c.writes = append(c.writes, append([]byte(nil), payload...))
+	return nil
+}
+
+func TestCompleteSocketProofSignsConnectionBoundChallenge(t *testing.T) {
+	t.Setenv("MYSHELL_AGENT_HOME", t.TempDir())
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(config.Credentials{DeviceID: "device-1", PublicKeyBase64: identity.PublicKeyBase64()}, nil)
+	message := []byte(`{"protocol":"myshell-agent-ws-pop-v1","deviceId":"device-1","connectionId":"conn-1"}`)
+	messageBase64 := base64.StdEncoding.EncodeToString(message)
+	challenge, _ := json.Marshal(map[string]string{
+		"type": "device_proof_challenge",
+		"challengeId": "dchg_test",
+		"messageBase64": messageBase64,
+	})
+	ack, _ := json.Marshal(map[string]string{"type": "device_proof_ok"})
+	conn := &fakeSocketProofConn{reads: [][]byte{challenge, ack}}
+	if err := client.completeSocketProof(conn); err != nil {
+		t.Fatalf("completeSocketProof failed: %v", err)
+	}
+	if conn.readTimeout != 15*time.Second {
+		t.Fatalf("proof timeout = %s, want 15s", conn.readTimeout)
+	}
+	if len(conn.writes) != 1 {
+		t.Fatalf("writes = %d, want 1", len(conn.writes))
+	}
+	var proof struct {
+		Type string `json:"type"`
+		ChallengeID string `json:"challengeId"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(conn.writes[0], &proof); err != nil {
+		t.Fatal(err)
+	}
+	signature, err := base64.StdEncoding.DecodeString(proof.Signature)
+	if err != nil || !ed25519.Verify(identity.PublicKey, message, signature) {
+		t.Fatal("relay proof signature did not verify")
+	}
+	if proof.Type != "device_proof" || proof.ChallengeID != "dchg_test" {
+		t.Fatalf("unexpected proof frame: %+v", proof)
+	}
+}
+
+func TestCompleteSocketProofAllowsExplicitLegacyResponse(t *testing.T) {
+	client := NewClient(config.Credentials{DeviceID: "legacy-device"}, nil)
+	legacy, _ := json.Marshal(map[string]string{"type": "device_proof_not_required"})
+	conn := &fakeSocketProofConn{reads: [][]byte{legacy}}
+	if err := client.completeSocketProof(conn); err != nil {
+		t.Fatalf("legacy response should be accepted during compatibility window: %v", err)
+	}
+	if len(conn.writes) != 0 {
+		t.Fatalf("legacy handshake must not send a proof, got %d writes", len(conn.writes))
+	}
+}
+
+func TestCompleteSocketProofRejectsIdentityMismatch(t *testing.T) {
+	t.Setenv("MYSHELL_AGENT_HOME", t.TempDir())
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(config.Credentials{DeviceID: "device-1", PublicKeyBase64: base64.StdEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))}, nil)
+	message := base64.StdEncoding.EncodeToString([]byte("challenge"))
+	challenge, _ := json.Marshal(map[string]string{
+		"type": "device_proof_challenge",
+		"challengeId": "dchg_mismatch",
+		"messageBase64": message,
+	})
+	conn := &fakeSocketProofConn{reads: [][]byte{challenge}}
+	if err := client.completeSocketProof(conn); err == nil {
+		t.Fatal("expected stored identity mismatch to fail closed")
+	}
+	if len(conn.writes) != 0 {
+		t.Fatal("must not send a proof when local identity does not match enrolled key")
+	}
+	_ = identity
 }
