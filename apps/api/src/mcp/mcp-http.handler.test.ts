@@ -1250,18 +1250,15 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const cmdExecJson = (await cmdExecRes.json()) as {
       result?: { isError?: boolean; content?: Array<{ text: string }> };
     };
-    expect(cmdExecJson.result?.isError).toBeFalsy();
-    expect(JSON.parse(cmdExecJson.result?.content?.[0]?.text ?? "{}")).toMatchObject({
-      exitCode: 0,
-      stdout: "up 4 days\n",
-    });
-    expect(dispatchMcpToolCall).toHaveBeenLastCalledWith(
+    // Privileged command execution on a high-trust device requires owner approval.
+    expect(cmdExecJson.result?.isError).toBe(true);
+    expect(cmdExecJson.result?.content?.[0]?.text).toContain("privileged-requires-owner-approval");
+    expect(dispatchMcpToolCall).not.toHaveBeenCalledWith(
       "user-a",
       expect.objectContaining({
         deviceId: remoteDevice.id,
         toolName: "command.exec",
         command: "uptime",
-        path: "/remote/only/workspace",
       }),
     );
 
@@ -1550,7 +1547,12 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       }),
     });
     const runCmdJson = (await runCmdRes.json()) as { result?: { content?: Array<{ text: string }> } };
-    expect(runCmdJson.result?.content?.[0]?.text).toContain("up 5 days");
+    // Raising the device trust level does not bypass owner approval for privileged commands.
+    expect(runCmdJson.result?.content?.[0]?.text).toContain("privileged-requires-owner-approval");
+    expect(dispatchMcpToolCall).not.toHaveBeenCalledWith(
+      "user-a",
+      expect.objectContaining({ deviceId: controlledDevice.id, toolName: "command.exec" }),
+    );
 
     // 3. Switch to --readonly mode and verify tools/list and tools/call
     setMcpReadOnlyMode(true);
