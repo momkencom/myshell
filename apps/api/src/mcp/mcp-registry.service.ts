@@ -622,6 +622,7 @@ export async function executeRemoteMcpTool(
   const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
   const deviceId = tool.deviceId ?? server.deviceId ?? undefined;
   if (options.asynchronous && !options.executionId) {
+    if (activeRemoteExecutions.size >= 100) throw new Error("mcp-execution-queue-full");
     const executionId = recordMcpToolExecution({
       userUid, serverId, toolId, ...(deviceId ? { deviceId } : {}),
       status: "queued", argumentsRedacted: safeArgs,
