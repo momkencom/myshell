@@ -13,6 +13,7 @@ import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/i
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
 import { enforceAgentWebSocketAuthRateLimit } from "./apps/api/src/devices/agent-websocket-rate-limit.js";
+import { enforceAgentWebSocketProofRateLimit } from "./apps/api/src/devices/agent-websocket-proof-rate-limit.js";
 import { mountAgentInstallerRoutes } from "./apps/api/src/devices/agent-installer.js";
 import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload, TunnelStreamFrame } from "./packages/relay/src/index.js";
@@ -587,39 +588,76 @@ async function bootstrap() {
           expiresAt: challenge.expiresAt,
         }));
         ws.once("message", (raw) => {
-          try {
-            const response = JSON.parse(raw.toString()) as {
-              type?: string;
-              challengeId?: string;
-              signature?: string;
-            };
-            const pending = getPendingChallenge(challenge.id);
-            const valid = !proofSettled &&
-              response.type === "device_proof" &&
-              response.challengeId === challenge.id &&
-              typeof response.signature === "string" &&
-              pending?.status === "pending" &&
-              pending.deviceId === verified.deviceId &&
-              pending.challengeNonce === challenge.challengeNonce &&
-              Date.parse(challenge.expiresAt) > Date.now() &&
-              verifyAgentSocketProof(deviceKey.publicKey!, proofMessage, response.signature);
-            const consumed = consumeChallenge(challenge.id);
-            if (!valid || !consumed) {
-              proofSettled = true;
-              clearTimeout(proofTimeout);
-              ws.close(4401, "device-proof-invalid");
-              return;
-            }
-            proofSettled = true;
-            clearTimeout(proofTimeout);
-            ws.send(JSON.stringify({ type: "device_proof_ok", connectionId }));
-            activateAuthenticatedSocket();
-          } catch {
+          if (proofSettled) return;
+
+          const rejectProof = (reason: string, countFailure: boolean) => {
             proofSettled = true;
             clearTimeout(proofTimeout);
             consumeChallenge(challenge.id);
-            ws.close(4401, "device-proof-malformed");
+            if (countFailure) {
+              try {
+                enforceAgentWebSocketProofRateLimit(verified.deviceId, req.socket.remoteAddress ?? "");
+              } catch (error) {
+                if (error instanceof RateLimitExceededError) {
+                  ws.close(4429, "device-proof-rate-limited");
+                  return;
+                }
+                console.error("Agent WebSocket proof rate-limit enforcement failed:", error);
+                ws.close(1011, "device-proof-unavailable");
+                return;
+              }
+            }
+            ws.close(4401, reason);
+          };
+
+          let response: {
+            type?: string;
+            challengeId?: string;
+            signature?: string;
+          };
+          try {
+            response = JSON.parse(raw.toString()) as typeof response;
+          } catch {
+            rejectProof("device-proof-malformed", Date.parse(challenge.expiresAt) > Date.now());
+            return;
           }
+
+          const pending = getPendingChallenge(challenge.id);
+          const challengeUnexpired = Date.parse(challenge.expiresAt) > Date.now();
+          const challengeBoundToDevice =
+            pending?.deviceId === verified.deviceId &&
+            pending.challengeNonce === challenge.challengeNonce;
+          const valid = response.type === "device_proof" &&
+            response.challengeId === challenge.id &&
+            typeof response.signature === "string" &&
+            pending?.status === "pending" &&
+            challengeBoundToDevice &&
+            challengeUnexpired &&
+            verifyAgentSocketProof(deviceKey.publicKey!, proofMessage, response.signature);
+          const consumed = consumeChallenge(challenge.id);
+          if (!valid || !consumed) {
+            proofSettled = true;
+            clearTimeout(proofTimeout);
+            if (challengeUnexpired) {
+              try {
+                enforceAgentWebSocketProofRateLimit(verified.deviceId, req.socket.remoteAddress ?? "");
+              } catch (error) {
+                if (error instanceof RateLimitExceededError) {
+                  ws.close(4429, "device-proof-rate-limited");
+                  return;
+                }
+                console.error("Agent WebSocket proof rate-limit enforcement failed:", error);
+                ws.close(1011, "device-proof-unavailable");
+                return;
+              }
+            }
+            ws.close(4401, "device-proof-invalid");
+            return;
+          }
+          proofSettled = true;
+          clearTimeout(proofTimeout);
+          ws.send(JSON.stringify({ type: "device_proof_ok", connectionId }));
+          activateAuthenticatedSocket();
         });
       });
     } catch {
