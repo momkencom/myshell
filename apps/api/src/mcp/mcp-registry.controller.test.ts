@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NotFoundException } from "@nestjs/common";
+import { BadRequestException } from "@nestjs/common";
 import type { MyShellStore } from "../store/myshell.store.js";
 import { McpRegistryController } from "./mcp-registry.controller.js";
 
@@ -13,7 +13,7 @@ describe("McpRegistryController device association", () => {
       transport: "streamable-http",
       endpoint: "https://mcp.example.test/mcp",
       deviceId: "device-owned-by-another-user",
-    })).rejects.toBeInstanceOf(NotFoundException);
+    })).rejects.toBeInstanceOf(BadRequestException);
     expect(store.getDevice).toHaveBeenCalledWith("owner-a", "device-owned-by-another-user");
   });
 });
