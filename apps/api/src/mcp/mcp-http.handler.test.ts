@@ -1253,12 +1253,16 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     // Privileged command execution on a high-trust device requires owner approval.
     expect(cmdExecJson.result?.isError).toBe(true);
     expect(cmdExecJson.result?.content?.[0]?.text).toContain("privileged-requires-owner-approval");
+    // The earlier myshell.device_exec call is expected to dispatch command.exec
+    // with its own approval flow. This direct command_exec call must not dispatch
+    // an unapproved command to the remote agent.
     expect(dispatchMcpToolCall).not.toHaveBeenCalledWith(
       "user-a",
       expect.objectContaining({
         deviceId: remoteDevice.id,
         toolName: "command.exec",
         command: "uptime",
+        approvalGranted: false,
       }),
     );
 
