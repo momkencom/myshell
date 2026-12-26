@@ -36,6 +36,13 @@ jobs:
           node -e 'const Database=require("better-sqlite3"); const db=new Database(process.env.SQLITE_PATH,{readonly:true}); const names=db.prepare("SELECT name FROM sqlite_master WHERE type = ?").all("table").map(row=>row.name); for (const name of ["users","auth_sessions","devices","pairing_sessions","audit_events","approval_requests","mcp_tokens","jobs","mcp_tool_groups","device_credentials","oauth_clients","oauth_codes","auth_rate_limits","admin_audit_events","_myshell_migrations"]) { if (!names.includes(name)) throw new Error("Missing SQLite table: "+name); } const migrations=db.prepare("SELECT migration_name FROM _myshell_migrations").all().map(row=>row.migration_name); const required=["0001_initial_schema.sql","0002_auth_rate_limits.sql","0003_admin_audit_events.sql","0004_remove_demo_accounts.sql"]; for (const migration of required) if(!migrations.includes(migration)) throw new Error("Missing required migration: "+migration); console.log("Verified SQLite tables:", names.length, "migrations:", migrations.length);'
         env:
           SQLITE_PATH: /tmp/myshell-ci.sqlite
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent-go/go.mod
+          cache-dependency-path: apps/agent-go/go.sum
+      - name: Test Go agent
+        working-directory: apps/agent-go
+        run: go test ./...
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
