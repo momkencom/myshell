@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -62,17 +63,46 @@ func pluginPayloadStrings(payload map[string]any, key string) []string {
 }
 
 func pluginResolvedEnv(payload map[string]any) []string {
-	env := append([]string{}, os.Environ()...)
-	raw, ok := payload["resolvedEnv"].(map[string]any)
-	if !ok {
-		return env
+	// Plugin child processes receive a small OS/runtime baseline, never the
+	// connector's complete environment (which can contain device credentials).
+	allowedBase := map[string]bool{
+		"PATH": true, "HOME": true, "USER": true, "USERNAME": true, "USERPROFILE": true,
+		"TEMP": true, "TMP": true, "TMPDIR": true, "LANG": true, "LC_ALL": true, "LC_CTYPE": true,
+		"SYSTEMROOT": true, "WINDIR": true, "COMSPEC": true, "PATHEXT": true,
+		"APPDATA": true, "LOCALAPPDATA": true, "PROGRAMDATA": true,
+		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true,
 	}
-	for key, value := range raw {
-		text, ok := value.(string)
-		if !ok || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "=\r\n\x00") || strings.ContainsAny(text, "\r\n\x00") {
-			continue
+	protected := map[string]bool{
+		"MYSHELL_AGENT_HOME": true, "MYSHELL_AGENT_TOKEN": true, "MYSHELL_DEVICE_TOKEN": true,
+		"MYSHELL_BACKUP_KEY": true, "MYSHELL_DATABASE_URL": true,
+	}
+	values := make(map[string]string)
+	for _, item := range os.Environ() {
+		key, value, found := strings.Cut(item, "=")
+		upper := strings.ToUpper(key)
+		if found && allowedBase[upper] && !protected[upper] {
+			values[key] = value
 		}
-		env = append(env, key+"="+text)
+	}
+	if raw, ok := payload["resolvedEnv"].(map[string]any); ok {
+		for key, value := range raw {
+			text, ok := value.(string)
+			upper := strings.ToUpper(strings.TrimSpace(key))
+			if !ok || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "=\r\n\x00") ||
+				strings.ContainsAny(text, "\r\n\x00") || protected[upper] {
+				continue
+			}
+			values[key] = text
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	env := make([]string, 0, len(keys))
+	for _, key := range keys {
+		env = append(env, key+"="+values[key])
 	}
 	return env
 }
