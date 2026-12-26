@@ -1617,6 +1617,10 @@ export class MyShellStore implements OnModuleInit {
     for (const job of queuedJobs) {
       if (!this.relay.hasLiveAgent(deviceId)) break;
       const approval = await this.repo.getApprovalByJobId(userUid, job.id);
+      if (approval?.payload?.source === "remote_mcp") {
+        await this.repo.updateJobStatus(userUid, job.id, "cancelled", "Remote MCP approvals must execute through the MCP gateway.");
+        continue;
+      }
       await this.repo.updateJobStatus(userUid, job.id, "running", "Executing on newly connected live agent tunnel...");
 
       const payload = approval?.payload;
@@ -1628,7 +1632,7 @@ export class MyShellStore implements OnModuleInit {
         actor: job.actor,
         approvalGranted: approval?.status === "approved",
         existingJobId: job.id,
-        source: approval?.payload?.source ?? "internal",
+        source: approval?.payload?.source === "remote_mcp" ? "internal" : approval?.payload?.source ?? "internal",
       };
       const cmd = payload?.command ?? approval?.command;
       const pathVal = payload?.path ?? approval?.path;
@@ -2018,7 +2022,7 @@ export class MyShellStore implements OnModuleInit {
           approvalGranted: true,
           approvalRequestId: resolved.id,
           createJob: !resolved.jobId,
-          source: payload?.source ?? "internal",
+          source: payload?.source === "remote_mcp" ? "internal" : payload?.source ?? "internal",
         };
         if (resolved.jobId) dispatchInput.existingJobId = resolved.jobId;
         const cmd = payload?.command ?? resolved.command;
