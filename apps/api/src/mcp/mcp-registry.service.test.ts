@@ -7,8 +7,8 @@ vi.mock("../proxy-transport.js", () => ({
   fetchDirectService: fetchDirectServiceMock, openDirectServiceStream: openDirectServiceStreamMock,
 }));
 
-import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, refreshDiscoveredMcpTools, registerMcpServer, setDiscoveredMcpToolPolicy, setMcpServerStatus } from "@myshell/database";
-import { cancelRemoteMcpExecution, executeRemoteMcpTool, executeApprovedRemoteMcpTool, executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { db, users, devices, approvalGrants, listDiscoveredMcpTools, listMcpServers, listMcpToolExecutions, recordMcpToolExecution, refreshDiscoveredMcpTools, registerMcpServer, setDiscoveredMcpToolPolicy, setMcpServerStatus } from "@myshell/database";
+import { cancelRemoteMcpExecution, executeRemoteMcpTool, executeApprovedRemoteMcpTool, executeRemoteReadOnlyMcpTool, recoverInterruptedRemoteMcpExecutions, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
@@ -283,6 +283,18 @@ describe("remote MCP discovery service", () => {
     const execution = listMcpToolExecutions(uid, server.id).find((item) => item.id === queued.executionId);
     expect(execution?.status).toBe("completed");
     expect(execution?.resultRedacted).toMatchObject({ content: [{ text: "async-result" }] });
+  });
+
+  it("marks queued and running executions failed after process restart without replay", () => {
+    const server = registerMcpServer({ userUid: uid, name: "async-recovery-test-" + Date.now(), transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
+    const [tool] = refreshDiscoveredMcpTools(uid, server.id, [{ name: "lookup", inputSchema: { type: "object" } }]);
+    const queuedId = recordMcpToolExecution({ userUid: uid, serverId: server.id, toolId: tool!.id, status: "queued", argumentsRedacted: { query: "[redacted]" } });
+    const runningId = recordMcpToolExecution({ userUid: uid, serverId: server.id, toolId: tool!.id, status: "running", argumentsRedacted: { query: "[redacted]" } });
+    expect(recoverInterruptedRemoteMcpExecutions()).toBeGreaterThanOrEqual(2);
+    const executions = listMcpToolExecutions(uid, server.id);
+    expect(executions.find((item) => item.id === queuedId)).toMatchObject({ status: "failed", errorCode: "mcp-worker-restarted" });
+    expect(executions.find((item) => item.id === runningId)).toMatchObject({ status: "failed", errorCode: "mcp-worker-restarted" });
+    expect(fetchDirectServiceMock).not.toHaveBeenCalled();
   });
 
   it("cancels an asynchronous execution and persists cancellation", async () => {
