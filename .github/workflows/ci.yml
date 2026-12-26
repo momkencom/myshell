@@ -43,6 +43,11 @@ jobs:
       - name: Test Go agent
         working-directory: apps/agent-go
         run: go test ./...
+      - name: Race-test Go agent
+        working-directory: apps/agent-go
+        run: go test -race ./...
+      - name: Verify canonical connector-agent command
+        run: pnpm agent version
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
