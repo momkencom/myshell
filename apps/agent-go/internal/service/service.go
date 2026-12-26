@@ -28,6 +28,9 @@ func unitPath() (string, bool, error) {
 	case "darwin":
 		return filepath.Join(home, "Library", "LaunchAgents", "com.myshell.agent.plist"), false, nil
 	case "windows":
+		if agentHome := strings.TrimSpace(os.Getenv("MYSHELL_AGENT_HOME")); agentHome != "" {
+			return filepath.Join(agentHome, "service.ps1"), false, nil
+		}
 		appData := os.Getenv("APPDATA")
 		if appData == "" {
 			appData = filepath.Join(home, "AppData", "Roaming")
@@ -53,6 +56,10 @@ func Install() (string, error) {
 			wantedBy = "multi-user.target"
 			args = nil
 		}
+		environmentLine := ""
+		if agentHome := strings.TrimSpace(os.Getenv("MYSHELL_AGENT_HOME")); agentHome != "" {
+			environmentLine = "Environment=MYSHELL_AGENT_HOME=" + strconv.Quote(agentHome) + "\n"
+		}
 		unit := fmt.Sprintf(`[Unit]
 Description=MyShell Go Connector Agent
 Wants=network-online.target
@@ -67,10 +74,10 @@ RestartSec=3
 TimeoutStopSec=15
 KillSignal=SIGTERM
 NoNewPrivileges=true
-
+%s
 [Install]
 WantedBy=%s
-`, strconv.Quote(exe), wantedBy)
+`, strconv.Quote(exe), wantedBy, environmentLine)
 		if err := os.WriteFile(target, []byte(unit), 0o644); err != nil { return "", err }
 		reloadArgs := append(append([]string{}, args...), "daemon-reload")
 		if out, err := exec.Command("systemctl", reloadArgs...).CombinedOutput(); err != nil {
@@ -111,6 +118,10 @@ WantedBy=%s
 		uid := strconv.Itoa(os.Getuid())
 		domain := "gui/" + uid
 		escapedExe := xmlEscape(exe)
+		environmentBlock := ""
+		if agentHome := strings.TrimSpace(os.Getenv("MYSHELL_AGENT_HOME")); agentHome != "" {
+			environmentBlock = "<key>EnvironmentVariables</key><dict><key>MYSHELL_AGENT_HOME</key><string>" + xmlEscape(agentHome) + "</string></dict>"
+		}
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -119,8 +130,9 @@ WantedBy=%s
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>
+  %s
 </dict></plist>
-`, escapedExe)
+`, escapedExe, environmentBlock)
 		if err := os.WriteFile(target, []byte(plist), 0o600); err != nil { return "", err }
 		_, _ = exec.Command("launchctl", "bootout", domain, target).CombinedOutput()
 		if out, err := exec.Command("launchctl", "enable", domain+"/com.myshell.agent").CombinedOutput(); err != nil {
