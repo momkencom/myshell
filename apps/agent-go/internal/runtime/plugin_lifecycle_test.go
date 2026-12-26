@@ -107,3 +107,38 @@ func TestPluginInstallLocalPathAndUninstallConfinedPlugin(t *testing.T) {
 		t.Fatalf("expected plugin directory to be removed, stat error=%v", err)
 	}
 }
+
+func TestValidatePluginRepositoryURLAllowlist(t *testing.T) {
+	t.Setenv("MYSHELL_PLUGIN_GIT_HOST_ALLOWLIST", "")
+	parsed, err := validatePluginRepositoryURL("https://github.com/momkencom/myshell.git")
+	if err != nil || parsed.Hostname() != "github.com" {
+		t.Fatalf("expected GitHub repository URL to be accepted, parsed=%v err=%v", parsed, err)
+	}
+
+	t.Setenv("MYSHELL_PLUGIN_GIT_HOST_ALLOWLIST", "git.example.internal")
+	parsed, err = validatePluginRepositoryURL("https://git.example.internal/team/plugin")
+	if err != nil || parsed.Hostname() != "git.example.internal" {
+		t.Fatalf("expected explicitly allowlisted enterprise host to be accepted, parsed=%v err=%v", parsed, err)
+	}
+}
+
+func TestValidatePluginRepositoryURLRejectsUnsafeURLs(t *testing.T) {
+	t.Setenv("MYSHELL_PLUGIN_GIT_HOST_ALLOWLIST", "")
+	unsafe := []string{
+		"http://github.com/org/repo",
+		"https://evil.example/org/repo",
+		"https://github.com:8443/org/repo",
+		"https://user:pass@github.com/org/repo",
+		"https://github.com/org/repo?redirect=https://evil.example",
+		"https://github.com/org/repo/tree/main",
+		"https://github.com/org/../repo",
+		"https://github.com/org/%2e%2e",
+	}
+	for _, raw := range unsafe {
+		t.Run(raw, func(t *testing.T) {
+			if _, err := validatePluginRepositoryURL(raw); err == nil {
+				t.Fatalf("expected unsafe repository URL to be rejected: %s", raw)
+			}
+		})
+	}
+}
