@@ -100,3 +100,13 @@ func TestMergePolicyRejectsTraversalPaths(t *testing.T) {
 		t.Fatalf("path traversal must not survive policy intersection: %#v", got.AllowedPaths)
 	}
 }
+
+func TestMergePolicyAcceptsRestrictedCloudMode(t *testing.T) {
+	got := MergePolicy(
+		DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{"/srv/data"}},
+		DevicePolicy{Mode: "restricted", ShellEnabled: true, AllowedPaths: []string{"/srv/data"}},
+	)
+	if got.Mode != "restricted" || !got.ShellEnabled {
+		t.Fatalf("expected restricted cloud policy to be applied below full local ceiling: %+v", got)
+	}
+}
