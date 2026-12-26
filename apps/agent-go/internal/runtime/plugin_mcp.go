@@ -482,7 +482,8 @@ func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
 	case "plugin.health":
 		pluginID := pluginPayloadString(payload, "pluginId", "")
 		pluginMu.Lock()
-		proc, running := pluginProcs[pluginID]
+		proc, exists := pluginProcs[pluginID]
+		running := exists && proc != nil && !pluginExited[pluginID]
 		pluginMu.Unlock()
 		if pluginPayloadInt(payload, "httpPort") > 0 {
 			probePayload := map[string]any{
@@ -498,16 +499,19 @@ func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
 		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "running": running && proc != nil && proc.Process != nil})
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
-	case "plugin.stop", "plugin.uninstall":
-		pluginID := pluginPayloadString(payload, "pluginId", "")
-		pluginMu.Lock()
-		if cmd, ok := pluginProcs[pluginID]; ok && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			delete(pluginProcs, pluginID)
-		}
-		pluginMu.Unlock()
-		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
-		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+	case "plugin.install":
+		return executePluginInstall(payload)
+	case "plugin.start":
+		return executePluginStart(payload)
+	case "plugin.restart":
+		_ = stopManagedPlugin(pluginPayloadString(payload, "pluginId", ""))
+		return executePluginStart(payload)
+	case "plugin.stop":
+		return stopManagedPlugin(pluginPayloadString(payload, "pluginId", ""))
+	case "plugin.logs":
+		return pluginLogsResult(pluginPayloadString(payload, "pluginId", ""))
+	case "plugin.uninstall":
+		return executePluginUninstall(payload)
 
 	default:
 		return ExecutionOutput{Allowed: false, Reason: "plugin-operation-not-implemented"}
