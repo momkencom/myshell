@@ -49,10 +49,46 @@ func findChromium() (string, error) {
 	return "", errors.New("chromium-not-installed")
 }
 
+var browserSpecialUseNetworks = func() []*net.IPNet {
+	cidrs := []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24",
+		"192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+		"224.0.0.0/4", "240.0.0.0/4",
+		"2001:db8::/32", "2001:10::/28", "2001:20::/28", "2002::/16",
+		"64:ff9b:1::/48",
+	}
+	networks := make([]*net.IPNet, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err == nil {
+			networks = append(networks, network)
+		}
+	}
+	return networks
+}()
+
+var browserMetadataIPs = []net.IP{
+	net.ParseIP("100.100.100.200"),
+	net.ParseIP("fd00:ec2::254"),
+}
+
 func browserIPBlocked(ip net.IP, allowLocal bool) bool {
-	if ip == nil { return false }
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() { return true }
-	if allowLocal { return false }
+	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	for _, metadataIP := range browserMetadataIPs {
+		if ip.Equal(metadataIP) {
+			return true
+		}
+	}
+	for _, network := range browserSpecialUseNetworks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	if allowLocal {
+		return false
+	}
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
@@ -61,7 +97,12 @@ func validateBrowserURL(raw string) error {
 	if err != nil || u.Host == "" || u.User != nil { return errors.New("invalid-browser-url") }
 	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" { return errors.New("unsupported-url-scheme") }
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" || host == "metadata" || host == "metadata.google.internal" || strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") {
+	if host == "" || host == "metadata" || host == "metadata.google.internal" ||
+		strings.HasSuffix(host, ".metadata.google.internal") ||
+		strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") ||
+		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") ||
+		strings.HasSuffix(host, ".home") || strings.HasSuffix(host, ".corp") {
 		return errors.New("ssrf-blocked-host")
 	}
 	allowLocal := os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") == "true"
@@ -82,9 +123,17 @@ func validateBrowserURL(raw string) error {
 }
 
 func browserNetworkBlockPatterns() []string {
-	patterns := []string{"*://metadata/*", "*://metadata.google.internal/*", "*://169.254.*/*", "*://[fe80:*]/*"}
+	patterns := []string{
+		"*://metadata/*", "*://metadata.google.internal/*", "*://*.metadata.google.internal/*",
+		"*://169.254.*/*", "*://100.64.*/*", "*://100.100.100.200/*",
+		"*://192.0.0.*/*", "*://192.0.2.*/*", "*://192.88.99.*/*",
+		"*://198.18.*/*", "*://198.19.*/*", "*://198.51.100.*/*", "*://203.0.113.*/*",
+		"*://224.*/*", "*://240.*/*", "*://[fe80:*]/*", "*://[2001:db8:*]/*",
+		"*://[fd00:ec2::254]/*",
+	}
 	if os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") != "true" {
-		patterns = append(patterns, "*://localhost/*", "*://*.localhost/*", "*://0.0.0.0/*", "*://127.*/*", "*://10.*/*", "*://192.168.*/*",
+		patterns = append(patterns, "*://localhost/*", "*://*.localhost/*", "*://*.local/*", "*://*.internal/*", "*://*.lan/*", "*://*.home/*", "*://*.corp/*",
+			"*://0.0.0.0/*", "*://127.*/*", "*://10.*/*", "*://192.168.*/*",
 			"*://[::1]/*", "*://[fc*]/*", "*://[fd*]/*")
 		for second := 16; second <= 31; second++ {
 			patterns = append(patterns, fmt.Sprintf("*://172.%d.*/*", second))
