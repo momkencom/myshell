@@ -271,7 +271,6 @@ export function setDiscoveredMcpToolPolicy(input: {
   enabled: boolean;
   risk: "unknown" | "read" | "write" | "destructive";
 }) {
-  if (input.enabled && input.risk !== "read") throw new Error("remote-write-tools-require-approval-workflow");
   const updated = db.update(mcpDiscoveredTools).set({
     enabled: input.enabled,
     risk: input.risk,
