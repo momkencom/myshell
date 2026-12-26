@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"myshell/agent-go/internal/config"
-	"myshell/agent-go/internal/discovery"
 	"myshell/agent-go/internal/metrics"
 	"myshell/agent-go/internal/updater"
 )
