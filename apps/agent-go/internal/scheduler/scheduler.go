@@ -136,7 +136,13 @@ func ExecuteSchedule(sc localdb.Schedule, store *localdb.Store, syncCreds *confi
 			Status: "ok",
 			Detail: fmt.Sprintf("CPU %.1f%% (%d cores), RAM %.0f/%.0f MB", snap.CPUPercent, snap.CPUCores, snap.MemoryUsedMB, snap.MemoryTotalMB),
 		})
-		if id, err := config.LoadOrCreateIdentity(); err == nil {
+		st := store.Stats()
+		findings = append(findings, localdb.Finding{
+			Label:  "local-sqlite",
+			Status: "ok",
+			Detail: fmt.Sprintf("v%d %s · %d runs (%d ok/%d warn/%d fail) · readers=%d", st.SchemaVersion, st.JournalMode, st.TaskRunsTotal, st.TaskRunsOK, st.TaskRunsWarn, st.TaskRunsFail, st.Pool.ReaderOpenConns),
+		})
+		if id, err := config.LoadIdentity(); err == nil {
 			findings = append(findings, localdb.Finding{
 				Label:  "ed25519-identity",
 				Status: "ok",
@@ -176,7 +182,11 @@ func ExecuteSchedule(sc localdb.Schedule, store *localdb.Store, syncCreds *confi
 			localdb.Finding{Label: "cli-tools", Status: "ok", Detail: fmt.Sprintf("%d found", cliCnt)},
 		)
 		if syncCreds != nil {
-			if err := discovery.SyncToGateway(*syncCreds, snap, store.ListTaskRuns(15, "")); err != nil {
+			effectiveCreds := *syncCreds
+			if latest, credErr := config.LoadCredentials(); credErr == nil {
+				effectiveCreds = latest
+			}
+			if err := discovery.SyncToGateway(effectiveCreds, snap, store.ListTaskRuns(15, "")); err != nil {
 				status = "warn"
 				findings = append(findings, localdb.Finding{Label: "gateway-sync", Status: "warn", Detail: err.Error()})
 			} else {

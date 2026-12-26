@@ -36,7 +36,7 @@ func TestPluginLifecycleStartsLogsRestartsAndStopsProcess(t *testing.T) {
 		"args": []any{"-test.run=TestPluginProcessHelper"},
 		"resolvedEnv": map[string]any{"MYSHELL_PLUGIN_TEST_HELPER": "1"},
 	}
-	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true}
+	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{cwd}}
 
 	start := Execute(ExecutionInput{ToolName: "plugin.start", Risk: "write", ApprovalGranted: true, Policy: policy, PluginPayload: payload})
 	if !start.Allowed {
@@ -79,7 +79,7 @@ func TestPluginInstallLocalPathAndUninstallConfinedPlugin(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("MYSHELL_PLUGINS_DIR", root)
 	local := t.TempDir()
-	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true}
+	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{local}}
 
 	verified := Execute(ExecutionInput{
 		ToolName: "plugin.install", Risk: "write", ApprovalGranted: true, Policy: policy,
@@ -174,5 +174,18 @@ func TestPluginInstallRejectsUnknownSourceType(t *testing.T) {
 	})
 	if result.Allowed || result.Reason != "unsupported-plugin-source-type" {
 		t.Fatalf("unknown plugin source type was not rejected: %+v", result)
+	}
+}
+
+func TestPluginInstallRejectsUnconfinedLocalPath(t *testing.T) {
+	local := t.TempDir()
+	res := executePluginInstallWithPolicy(map[string]any{
+		"pluginId":   "unconfined",
+		"slug":       "unconfined",
+		"sourceType": "local",
+		"localPath":  local,
+	}, config.DevicePolicy{Mode: "full", AllowedPaths: []string{t.TempDir()}})
+	if res.Allowed || res.Reason != "path-outside-allowed-roots" {
+		t.Fatalf("expected unconfined local plugin path to be rejected, got %+v", res)
 	}
 }

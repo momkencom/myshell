@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { authFetch, useLocale } from "@/components/providers";
+import { AgentHealthTelemetryWidget } from "./agent-health-telemetry-widget";
 import { OnboardingChecklist } from "./onboarding-checklist";
 import { SemanticStatus } from "./status-label";
 import { TrustSlider } from "./trust-slider";
@@ -236,6 +237,13 @@ export function OverviewSection({
           />
         </CardContent>
       </Card>
+
+      {/* Real-time Go agent health & local task execution telemetry */}
+      <AgentHealthTelemetryWidget
+        devices={overview.devices}
+        onNavigateTelemetry={() => onNavigate("telemetry")}
+        onRefreshOverview={onUpdated}
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Managed Fleet summary */}

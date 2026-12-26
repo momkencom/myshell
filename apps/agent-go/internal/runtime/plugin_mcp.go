@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"myshell/agent-go/internal/config"
 	"myshell/agent-go/internal/discovery"
 )
 
@@ -145,6 +146,21 @@ func pluginWorkingDirectory(payload map[string]any) (string, error) {
 	return base, nil
 }
 
+func pluginWorkingDirectoryForPolicy(payload map[string]any, policy config.DevicePolicy) (string, error) {
+	cwd, err := pluginWorkingDirectory(payload)
+	if err != nil {
+		return "", err
+	}
+	if pluginPayloadString(payload, "sourceType", "") == "local" {
+		confined, confErr := ResolveConfinedPath(cwd, policy.AllowedPaths)
+		if confErr != nil {
+			return "", confErr
+		}
+		return confined, nil
+	}
+	return cwd, nil
+}
+
 func resolvePluginExecutable(command, cwd string) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" || strings.ContainsAny(command, "\r\n\x00") {
@@ -203,6 +219,11 @@ func runPluginCommand(command string, args []string, cwd string, env []string, t
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
+	configureProcessGroup(cmd)
+	cmd.Cancel = func() error {
+		killProcessTree(cmd)
+		return nil
+	}
 	stdout := cappedPluginBuffer{limit: maxPluginCommandOutputBytes}
 	stderr := cappedPluginBuffer{limit: maxPluginCommandOutputBytes}
 	cmd.Stdout = &stdout
@@ -223,6 +244,15 @@ func runPluginCommand(command string, args []string, cwd string, env []string, t
 	return code, stdout.String(), stderr.String(), nil
 }
 
+func formatRedactedStdioError(stderr string, fallback string) error {
+	trimmed := strings.TrimSpace(stderr)
+	if trimmed == "" {
+		return errors.New(fallback)
+	}
+	clean, _ := RedactSecrets(trimmed)
+	return errors.New(truncateUTF8(clean, 512))
+}
+
 func callStdioMCP(command string, args []string, cwd string, env []string, requests []map[string]any, timeout time.Duration) ([]map[string]any, error) {
 	executable, err := resolvePluginExecutable(command, cwd)
 	if err != nil {
@@ -233,6 +263,11 @@ func callStdioMCP(command string, args []string, cwd string, env []string, reque
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
+	configureProcessGroup(cmd)
+	cmd.Cancel = func() error {
+		killProcessTree(cmd)
+		return nil
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -246,30 +281,99 @@ func callStdioMCP(command string, args []string, cwd string, env []string, reque
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	reaped := false
+	cleanup := func() error {
+		_ = stdin.Close()
+		if !reaped {
+			killProcessTree(cmd)
+			reaped = true
+			return cmd.Wait()
+		}
+		return nil
+	}
+	defer func() {
+		_ = cleanup()
+	}()
 
+	writeMsg := func(msg map[string]any) error {
+		encoded, marshalErr := json.Marshal(msg)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if _, writeErr := stdin.Write(append(encoded, '\n')); writeErr != nil {
+			return fmt.Errorf("stdio-mcp-write-failed: %w", writeErr)
+		}
+		return nil
+	}
+
+	// Send initialize first when present, wait for its response, then send
+	// notifications/initialized and the actual request while keeping stdin open.
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	readUntilID := func(targetID string) (map[string]any, bool, error) {
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var response map[string]any
+			if json.Unmarshal([]byte(line), &response) != nil {
+				continue
+			}
+			id, hasID := response["id"]
+			if !hasID || fmt.Sprint(id) != targetID {
+				continue
+			}
+			return response, true, nil
+		}
+		return nil, false, scanner.Err()
+	}
+
+	responses := make([]map[string]any, 0, len(requests))
 	expected := map[string]bool{}
+	sentInit := false
 	for _, request := range requests {
+		method, _ := request["method"].(string)
+		if !sentInit && method == "initialize" {
+			sentInit = true
+			initID, hasInitID := request["id"]
+			if err := writeMsg(request); err != nil {
+				_ = cleanup()
+				return nil, err
+			}
+			if hasInitID {
+				resp, found, scanErr := readUntilID(fmt.Sprint(initID))
+				if scanErr != nil {
+					_ = cleanup()
+					return nil, scanErr
+				}
+				if !found {
+					waitErr := cleanup()
+					if ctx.Err() == context.DeadlineExceeded {
+						return nil, formatRedactedStdioError(stderr.String(), "stdio-mcp-timeout")
+					}
+					if strings.TrimSpace(stderr.String()) != "" {
+						return nil, formatRedactedStdioError(stderr.String(), "stdio-mcp-init-failed")
+					}
+					if waitErr != nil {
+						return nil, fmt.Errorf("stdio-mcp-exited-without-response: %w", waitErr)
+					}
+					return nil, errors.New("stdio-mcp-no-init-response")
+				}
+				responses = append(responses, resp)
+			}
+			continue
+		}
 		if id, ok := request["id"]; ok {
 			expected[fmt.Sprint(id)] = true
 		}
-		encoded, marshalErr := json.Marshal(request)
-		if marshalErr != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			return nil, marshalErr
-		}
-		if _, writeErr := stdin.Write(append(encoded, '\n')); writeErr != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			return nil, fmt.Errorf("stdio-mcp-write-failed: %w", writeErr)
+		if err := writeMsg(request); err != nil {
+			_ = cleanup()
+			return nil, err
 		}
 	}
-	_ = stdin.Close()
 
-	responses := make([]map[string]any, 0, len(expected))
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
-	for scanner.Scan() {
+	for len(expected) > 0 && scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
@@ -284,26 +388,18 @@ func callStdioMCP(command string, args []string, cwd string, env []string, reque
 		}
 		responses = append(responses, response)
 		delete(expected, fmt.Sprint(id))
-		if len(expected) == 0 {
-			_ = cmd.Process.Kill()
-			break
-		}
 	}
 	scanErr := scanner.Err()
-	_ = cmd.Process.Kill()
-	waitErr := cmd.Wait()
+	waitErr := cleanup()
 	if ctx.Err() == context.DeadlineExceeded {
-		if strings.TrimSpace(stderr.String()) != "" {
-			return nil, fmt.Errorf("%s", strings.TrimSpace(stderr.String())[:min(len(strings.TrimSpace(stderr.String())), 512)])
-		}
-		return nil, errors.New("stdio-mcp-timeout")
+		return nil, formatRedactedStdioError(stderr.String(), "stdio-mcp-timeout")
 	}
 	if scanErr != nil {
 		return nil, scanErr
 	}
 	if len(expected) > 0 {
 		if strings.TrimSpace(stderr.String()) != "" {
-			return nil, fmt.Errorf("%s", strings.TrimSpace(stderr.String())[:min(len(strings.TrimSpace(stderr.String())), 512)])
+			return nil, formatRedactedStdioError(stderr.String(), "stdio-mcp-no-tool-response")
 		}
 		if waitErr != nil {
 			return nil, fmt.Errorf("stdio-mcp-exited-without-response: %w", waitErr)
@@ -336,7 +432,7 @@ func mcpRequests(method string, payload map[string]any) []map[string]any {
 	return []map[string]any{initialize, notifications, request}
 }
 
-func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput {
+func doPluginHTTPRequest(payload map[string]any, method string, rawPath string, body io.Reader, timeout time.Duration) ExecutionOutput {
 	host := strings.ToLower(pluginPayloadString(payload, "httpHost", "127.0.0.1"))
 	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		return ExecutionOutput{Allowed: false, Reason: "plugin-http-host-must-be-loopback"}
@@ -345,11 +441,13 @@ func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput
 	if port < 1 || port > 65535 {
 		return ExecutionOutput{Allowed: false, Reason: "plugin-port-required"}
 	}
-	endpoint := pluginPayloadString(payload, "mcpEndpointPath", "/mcp")
-	if strings.Contains(endpoint, "..") || strings.ContainsAny(endpoint, "\r\n\x00") {
+	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\x00") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
 	}
-	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: endpoint}
+	if !strings.HasPrefix(rawPath, "/") {
+		rawPath = "/" + rawPath
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: rawPath}
 	if params, ok := payload["resolvedQueryParams"].(map[string]any); ok {
 		query := u.Query()
 		for key, value := range params {
@@ -359,33 +457,30 @@ func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput
 		}
 		u.RawQuery = query.Encode()
 	}
-	params := map[string]any{}
-	if method == "tools/call" {
-		args, _ := payload["toolArguments"].(map[string]any)
-		params = map[string]any{"name": pluginPayloadString(payload, "toolName", ""), "arguments": args}
-		if strings.TrimSpace(fmt.Sprint(params["name"])) == "" {
-			return ExecutionOutput{Allowed: false, Reason: "plugin-tool-name-required"}
-		}
-	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	req, err := http.NewRequest(method, u.String(), body)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-request"}
 	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if headers, ok := payload["resolvedHeaders"].(map[string]any); ok {
 		for key, value := range headers {
 			text, ok := value.(string)
-			if !ok || strings.ContainsAny(key+text, "\r\n") {
+			if !ok || strings.ContainsAny(key+text, "\r\n\x00") {
 				return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-header"}
+			}
+			if strings.EqualFold(key, "host") || strings.EqualFold(key, "content-length") ||
+				strings.EqualFold(key, "transfer-encoding") || strings.EqualFold(key, "connection") {
+				continue
 			}
 			req.Header.Set(key, text)
 		}
 	}
 	client := &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
+		Timeout:       timeout,
+		Transport:     &http.Transport{Proxy: nil},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)
@@ -403,8 +498,30 @@ func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput
 	if resp.StatusCode >= 400 {
 		return ExecutionOutput{Allowed: false, Reason: "plugin-http-status-" + strconv.Itoa(resp.StatusCode)}
 	}
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+}
+
+func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput {
+	endpoint := pluginPayloadString(payload, "mcpEndpointPath", "/mcp")
+	params := map[string]any{}
+	if method == "tools/call" {
+		args, _ := payload["toolArguments"].(map[string]any)
+		toolName := pluginPayloadString(payload, "toolName", "")
+		if toolName == "" {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-tool-name-required"}
+		}
+		params = map[string]any{"name": toolName, "arguments": args}
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-request-encode-failed"}
+	}
+	res := doPluginHTTPRequest(payload, http.MethodPost, endpoint, bytes.NewReader(body), 15*time.Second)
+	if !res.Allowed {
+		return res
+	}
 	var response map[string]any
-	if err := json.Unmarshal(data, &response); err != nil {
+	if err := json.Unmarshal([]byte(res.Output), &response); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: "plugin-mcp-invalid-response"}
 	}
 	if method == "tools/list" {
@@ -415,7 +532,7 @@ func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput
 		out, _ := json.Marshal(map[string]any{"tools": result["tools"]})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	}
-	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+	return res
 }
 
 func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
@@ -436,7 +553,7 @@ func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
 			if command == "" {
 				return ExecutionOutput{Allowed: false, Reason: "mcp-command-required"}
 			}
-			cwd, err := pluginWorkingDirectory(payload)
+			cwd, err := pluginWorkingDirectoryForPolicy(payload, input.Policy)
 			if err != nil {
 				return ExecutionOutput{Allowed: false, Reason: err.Error()}
 			}
@@ -480,7 +597,7 @@ func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
 			if command == "" {
 				return ExecutionOutput{Allowed: false, Reason: "mcp-command-required"}
 			}
-			cwd, err := pluginWorkingDirectory(payload)
+			cwd, err := pluginWorkingDirectoryForPolicy(payload, input.Policy)
 			if err != nil {
 				return ExecutionOutput{Allowed: false, Reason: err.Error()}
 			}
@@ -562,12 +679,12 @@ func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
 	case "plugin.install":
-		return executePluginInstall(payload)
+		return executePluginInstallWithPolicy(payload, input.Policy)
 	case "plugin.start":
-		return executePluginStart(payload)
+		return executePluginStartWithPolicy(payload, input.Policy)
 	case "plugin.restart":
 		_ = stopManagedPlugin(pluginPayloadString(payload, "pluginId", ""))
-		return executePluginStart(payload)
+		return executePluginStartWithPolicy(payload, input.Policy)
 	case "plugin.stop":
 		return stopManagedPlugin(pluginPayloadString(payload, "pluginId", ""))
 	case "plugin.logs":

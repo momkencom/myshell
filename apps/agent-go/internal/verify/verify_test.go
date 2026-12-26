@@ -269,6 +269,46 @@ func TestPerformEd25519KeyChallenge(t *testing.T) {
 			t.Fatal("verify endpoint must not be called when challenge nonce is invalid")
 		}
 	})
+
+	t.Run("rejects fingerprint mismatch and expired challenge before signing", func(t *testing.T) {
+		id := generateTestIdentity(t)
+		other := generateTestIdentity(t)
+		_, nonceB64 := randomNonceBase64(t)
+		var verifyCalled atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/v1/devices/key/challenge" {
+				_ = json.NewEncoder(w).Encode(ChallengeResult{
+					ChallengeID:          "chg_fp_bad",
+					ChallengeNonce:       nonceB64,
+					PublicKeyFingerprint: config.Fingerprint(other.PublicKey),
+				})
+				return
+			}
+			verifyCalled.Store(true)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		if _, err := NewClient(srv.URL).PerformEd25519KeyChallenge("dev_fp", id); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+			t.Fatalf("expected fingerprint mismatch error, got %v", err)
+		}
+		if verifyCalled.Load() {
+			t.Fatal("verify endpoint must not be called on fingerprint mismatch")
+		}
+
+		expSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ChallengeResult{
+				ChallengeID:    "chg_exp",
+				ChallengeNonce: nonceB64,
+				ExpiresAt:      time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339),
+			})
+		}))
+		defer expSrv.Close()
+		if _, err := NewClient(expSrv.URL).PerformEd25519KeyChallenge("dev_exp", id); err == nil || !strings.Contains(err.Error(), "expired") {
+			t.Fatalf("expected expired challenge error, got %v", err)
+		}
+	})
 }
 
 func TestWaitForApprovalPolling(t *testing.T) {

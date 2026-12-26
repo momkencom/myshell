@@ -19,7 +19,10 @@ const (
 	MaxTunnelChunkBytes   = 64 * 1024
 )
 
-var tunnelIDPattern = regexp.MustCompile(`^tun-[a-zA-Z0-9_-]{4,48}$`)
+var (
+	tunnelIDPattern = regexp.MustCompile(`^tun-[a-zA-Z0-9_-]{4,48}$`)
+	streamIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,64}$`)
+)
 
 type TunnelOutboundFrame struct {
 	Type        string `json:"type"`
@@ -39,6 +42,7 @@ type TunnelInboundFrame struct {
 
 type tunnelBinding struct {
 	tunnelID  string
+	host      string
 	port      int
 	expiresAt time.Time
 	timer     *time.Timer
@@ -95,12 +99,16 @@ func (m *TunnelManager) Open(tunnelID, targetHost string, remotePort, ttlMinutes
 		return "", fmt.Errorf("max-active-tunnels-reached")
 	}
 	m.closeLocked(tunnelID)
+	normalizedHost := targetHost
+	if normalizedHost == "" || normalizedHost == "localhost" {
+		normalizedHost = "127.0.0.1"
+	}
 	expiresAt := now.Add(time.Duration(ttlMinutes) * time.Minute)
-	binding := tunnelBinding{tunnelID: tunnelID, port: remotePort, expiresAt: expiresAt}
+	binding := tunnelBinding{tunnelID: tunnelID, host: normalizedHost, port: remotePort, expiresAt: expiresAt}
 	binding.timer = time.AfterFunc(time.Until(expiresAt), func() { m.Close(tunnelID) })
 	m.bindings[tunnelID] = binding
 	out, _ := json.Marshal(map[string]any{
-		"ok": true, "tunnelId": tunnelID, "targetHost": "127.0.0.1",
+		"ok": true, "tunnelId": tunnelID, "targetHost": normalizedHost,
 		"targetPort": remotePort, "expiresAt": expiresAt.UTC().Format(time.RFC3339),
 	})
 	return string(out), nil
@@ -170,13 +178,13 @@ func (m *TunnelManager) CloseAll() {
 }
 
 func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(TunnelOutboundFrame)) {
+	if !tunnelIDPattern.MatchString(frame.TunnelID) || !streamIDPattern.MatchString(frame.StreamID) {
+		send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "invalid-stream-id"})
+		return
+	}
 	key := frame.TunnelID + ":" + frame.StreamID
 	switch frame.Type {
 	case "tunnel_stream_open":
-		if frame.TunnelID == "" || frame.StreamID == "" || len(frame.StreamID) > 64 {
-			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "invalid-stream-id"})
-			return
-		}
 		m.mu.Lock()
 		binding, ok := m.bindings[frame.TunnelID]
 		if !ok || !binding.expiresAt.After(time.Now()) {
@@ -194,10 +202,14 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "max-tunnel-streams-reached"})
 			return
 		}
+		host := binding.host
+		if host == "" {
+			host = "127.0.0.1"
+		}
 		port := binding.port
 		m.mu.Unlock()
 
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 5*time.Second)
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 5*time.Second)
 		if err != nil {
 			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "dial-failed"})
 			return
@@ -272,6 +284,7 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "invalid-stream-data"})
 			return
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		for len(data) > 0 {
 			n, writeErr := conn.Write(data)
 			if writeErr != nil || n == 0 {

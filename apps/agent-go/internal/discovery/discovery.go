@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,8 +70,19 @@ func sortedMapKeys(m map[string]any) []string {
 	return keys
 }
 
+const maxDiscoveryFileBytes = 512 * 1024
+
+func readLimitedFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxDiscoveryFileBytes))
+}
+
 func parseJSONMcpConfig(src configSource) ([]localdb.DiscoveredAsset, string) {
-	raw, err := os.ReadFile(src.Path)
+	raw, err := readLimitedFile(src.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ""
@@ -182,15 +194,25 @@ func redactArgValues(args []string) []string {
 			continue
 		}
 		lower := strings.ToLower(a)
-		if strings.Contains(lower, "token=") || strings.Contains(lower, "key=") || strings.Contains(lower, "secret=") || strings.Contains(lower, "password=") {
+		if strings.Contains(lower, "token=") || strings.Contains(lower, "key=") ||
+			strings.Contains(lower, "secret=") || strings.Contains(lower, "password=") ||
+			strings.Contains(lower, "auth=") || strings.Contains(lower, "bearer=") {
 			parts := strings.SplitN(a, "=", 2)
 			out = append(out, parts[0]+"=[REDACTED]")
 			continue
 		}
-		if lower == "--token" || lower == "--api-key" || lower == "--secret" || lower == "--password" {
+		if lower == "--token" || lower == "--api-key" || lower == "--apikey" ||
+			lower == "--secret" || lower == "--password" || lower == "--auth" || lower == "--bearer" {
 			out = append(out, a)
 			secretFlag = true
 			continue
+		}
+		if strings.Contains(a, "://") && strings.Contains(a, "@") {
+			if u, err := url.Parse(a); err == nil && u.User != nil {
+				u.User = url.User("[REDACTED]")
+				out = append(out, u.String())
+				continue
+			}
 		}
 		out = append(out, a)
 	}
@@ -198,7 +220,7 @@ func redactArgValues(args []string) []string {
 }
 
 func parseCodexTomlConfig(src configSource) ([]localdb.DiscoveredAsset, string) {
-	raw, err := os.ReadFile(src.Path)
+	raw, err := readLimitedFile(src.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ""
@@ -309,14 +331,16 @@ func defaultMcpConfigSources(home string) []configSource {
 }
 
 func parseSkillFrontmatter(content string) (name, desc string) {
-	if !strings.HasPrefix(content, "---") {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
 		return "", ""
 	}
-	parts := strings.SplitN(content, "---", 3)
-	if len(parts) < 3 {
+	rest := normalized[4:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
 		return "", ""
 	}
-	for _, line := range strings.Split(parts[1], "\n") {
+	for _, line := range strings.Split(rest[:end], "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "name:") {
 			name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
@@ -338,7 +362,10 @@ func scanSkillsDir(label, dir string) []localdb.DiscoveredAsset {
 			continue
 		}
 		skillFile := filepath.Join(dir, e.Name(), "SKILL.md")
-		raw, err := os.ReadFile(skillFile)
+		if info, statErr := os.Lstat(skillFile); statErr != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		raw, err := readLimitedFile(skillFile)
 		if err != nil {
 			continue
 		}
@@ -380,12 +407,16 @@ func detectVersion(binPath string) string {
 
 func scanCLIs() []localdb.DiscoveredAsset {
 	var out []localdb.DiscoveredAsset
+	deadline := time.Now().Add(8 * time.Second)
 	for _, bin := range coreCLITools {
 		path, err := exec.LookPath(bin)
 		if err != nil {
 			continue
 		}
-		ver := detectVersion(path)
+		ver := ""
+		if time.Now().Before(deadline) {
+			ver = detectVersion(path)
+		}
 		out = append(out, localdb.DiscoveredAsset{
 			AssetKey:    assetKey("cli", bin),
 			Kind:        "cli",
@@ -446,7 +477,11 @@ func SyncToGateway(creds config.Credentials, snap localdb.DiscoverySnapshot, run
 	if strings.TrimSpace(creds.ServerURL) == "" || strings.TrimSpace(creds.AgentToken) == "" {
 		return fmt.Errorf("agent not enrolled")
 	}
-	endpoint := config.NormalizeServerURL(creds.ServerURL) + "/v1/agents/discovery"
+	baseURL, err := config.ValidateServerURL(creds.ServerURL)
+	if err != nil {
+		return err
+	}
+	endpoint := baseURL + "/v1/agents/discovery"
 	bodyBytes, err := json.Marshal(map[string]any{
 		"scannedAt": snap.ScannedAt,
 		"assets":    snap.Assets,

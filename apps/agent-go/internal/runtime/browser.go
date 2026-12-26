@@ -21,6 +21,7 @@ import (
 type cdpSession struct {
 	cmd      *exec.Cmd
 	wsURL    string
+	conn     *ws.Conn
 	port     int
 	lastURL  string
 	mu       sync.Mutex
@@ -73,7 +74,13 @@ var browserMetadataIPs = []net.IP{
 }
 
 func browserIPBlocked(ip net.IP, allowLocal bool) bool {
-	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return true
 	}
 	for _, metadataIP := range browserMetadataIPs {
@@ -92,12 +99,16 @@ func browserIPBlocked(ip net.IP, allowLocal bool) bool {
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
-func validateBrowserURL(raw string) error {
+func validateOutboundURL(raw string, allowLocalEnv string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" || u.User != nil { return errors.New("invalid-browser-url") }
-	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" { return errors.New("unsupported-url-scheme") }
+	if err != nil || u.Host == "" || u.User != nil {
+		return errors.New("invalid-url")
+	}
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
+		return errors.New("unsupported-url-scheme")
+	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	allowLocal := os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") == "true"
+	allowLocal := allowLocalEnv != "" && os.Getenv(allowLocalEnv) == "true"
 	if host == "" || host == "metadata" || host == "metadata.google.internal" ||
 		strings.HasSuffix(host, ".metadata.google.internal") ||
 		strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") {
@@ -110,10 +121,11 @@ func validateBrowserURL(raw string) error {
 		return errors.New("ssrf-blocked-host")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if browserIPBlocked(ip, allowLocal) { return errors.New("ssrf-blocked-host") }
+		if browserIPBlocked(ip, allowLocal) {
+			return errors.New("ssrf-blocked-host")
+		}
 		return nil
 	}
-	if !allowLocal && (host == "localhost" || strings.HasSuffix(host, ".localhost")) { return errors.New("ssrf-blocked-host") }
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	ips, lookupErr := net.DefaultResolver.LookupIP(ctx, "ip", host)
@@ -121,7 +133,7 @@ func validateBrowserURL(raw string) error {
 		if allowLocal {
 			return nil
 		}
-		return errors.New("browser-host-resolution-failed")
+		return errors.New("host-resolution-failed")
 	}
 	for _, ip := range ips {
 		if browserIPBlocked(ip, allowLocal) {
@@ -129,6 +141,19 @@ func validateBrowserURL(raw string) error {
 		}
 	}
 	return nil
+}
+
+func validateBrowserURL(raw string) error {
+	err := validateOutboundURL(raw, "MYSHELL_ALLOW_LOCAL_BROWSER")
+	if err != nil {
+		if err.Error() == "invalid-url" {
+			return errors.New("invalid-browser-url")
+		}
+		if err.Error() == "host-resolution-failed" {
+			return errors.New("browser-host-resolution-failed")
+		}
+	}
+	return err
 }
 
 func browserNetworkBlockPatterns() []string {
@@ -152,10 +177,25 @@ func browserNetworkBlockPatterns() []string {
 }
 
 func closeCDPSession(session *cdpSession) {
-	if session == nil || session.cmd == nil || session.cmd.Process == nil { return }
+	if session == nil {
+		return
+	}
+	session.mu.Lock()
+	conn := session.conn
+	session.conn = nil
+	session.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close(1000, "session-closed")
+	}
+	if session.cmd == nil || session.cmd.Process == nil {
+		return
+	}
 	_ = session.cmd.Process.Kill()
 	if session.done != nil {
-		select { case <-session.done: case <-time.After(2*time.Second): }
+		select {
+		case <-session.done:
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -201,6 +241,7 @@ func ensureBrowserSession(sessionID string) (*cdpSession, error) {
 	port, err := nextBrowserPortLocked()
 	if err != nil { return nil, err }
 	cmd := exec.Command(bin, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		"--remote-debugging-address=127.0.0.1",
 		fmt.Sprintf("--remote-debugging-port=%d", port), "about:blank")
 	if err := cmd.Start(); err != nil { return nil, fmt.Errorf("chromium-start-failed:%w", err) }
 	done := make(chan struct{})
@@ -244,17 +285,34 @@ func ensureBrowserSession(sessionID string) (*cdpSession, error) {
 	return s, nil
 }
 
-func (s *cdpSession) call(method string, params map[string]any) (map[string]any, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.nextID++
-	id := s.nextID
-
+func (s *cdpSession) ensureConnLocked() (*ws.Conn, error) {
+	if s.conn != nil {
+		return s.conn, nil
+	}
 	conn, err := ws.Dial(s.wsURL, http.Header{}, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close(1000, "done")
+	_ = conn.SetReadTimeout(15 * time.Second)
+	s.conn = conn
+	return conn, nil
+}
+
+func (s *cdpSession) dropConnLocked() {
+	if s.conn != nil {
+		_ = s.conn.Close(1000, "reset")
+		s.conn = nil
+	}
+}
+
+func (s *cdpSession) callLocked(method string, params map[string]any, waitEvent string, eventTimeout time.Duration) (map[string]any, error) {
+	s.nextID++
+	id := s.nextID
+
+	conn, err := s.ensureConnLocked()
+	if err != nil {
+		return nil, err
+	}
 
 	req, err := json.Marshal(map[string]any{
 		"id":     id,
@@ -265,31 +323,81 @@ func (s *cdpSession) call(method string, params map[string]any) (map[string]any,
 		return nil, err
 	}
 	if err := conn.WriteText(req); err != nil {
+		s.dropConnLocked()
 		return nil, err
 	}
 
 	deadline := time.Now().Add(15 * time.Second)
+	var result map[string]any
+	gotResponse := false
 	for time.Now().Before(deadline) {
 		raw, err := conn.ReadText()
 		if err != nil {
+			s.dropConnLocked()
 			return nil, err
 		}
 		var msg struct {
 			ID     int            `json:"id"`
+			Method string         `json:"method"`
 			Result map[string]any `json:"result"`
 			Error  *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(raw, &msg) != nil || msg.ID != id {
+		if json.Unmarshal(raw, &msg) != nil {
 			continue
 		}
-		if msg.Error != nil {
-			return nil, errors.New(msg.Error.Message)
+		if msg.ID == id {
+			if msg.Error != nil {
+				return nil, errors.New(msg.Error.Message)
+			}
+			result = msg.Result
+			gotResponse = true
+			if waitEvent == "" {
+				return result, nil
+			}
+			break
 		}
-		return msg.Result, nil
 	}
-	return nil, errors.New("cdp-timeout")
+	if !gotResponse {
+		return nil, errors.New("cdp-timeout")
+	}
+	if waitEvent != "" {
+		evDeadline := time.Now().Add(eventTimeout)
+		for time.Now().Before(evDeadline) {
+			_ = conn.SetReadTimeout(time.Until(evDeadline))
+			raw, err := conn.ReadText()
+			if err != nil {
+				break
+			}
+			var ev struct {
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(raw, &ev) == nil && ev.Method == waitEvent {
+				break
+			}
+		}
+		_ = conn.SetReadTimeout(15 * time.Second)
+	}
+	return result, nil
+}
+
+func (s *cdpSession) call(method string, params map[string]any) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.callLocked(method, params, "", 0)
+}
+
+func cdpEvalBoolResult(res map[string]any) bool {
+	if res == nil {
+		return false
+	}
+	inner, ok := res["result"].(map[string]any)
+	if !ok {
+		return false
+	}
+	val, ok := inner["value"].(bool)
+	return ok && val
 }
 
 func executeBrowserTool(input ExecutionInput) ExecutionOutput {
@@ -302,14 +410,17 @@ func executeBrowserTool(input ExecutionInput) ExecutionOutput {
 		if err := validateBrowserURL(input.URL); err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
-		if _, err := s.call("Page.enable", map[string]any{}); err != nil {
+		s.mu.Lock()
+		if _, err := s.callLocked("Page.enable", map[string]any{}, "", 0); err != nil {
+			s.mu.Unlock()
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
-		if _, err := s.call("Page.navigate", map[string]any{"url": input.URL}); err != nil {
+		if _, err := s.callLocked("Page.navigate", map[string]any{"url": input.URL}, "Page.loadEventFired", 2*time.Second); err != nil {
+			s.mu.Unlock()
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
 		s.lastURL = input.URL
-		time.Sleep(600 * time.Millisecond)
+		s.mu.Unlock()
 		out, _ := json.Marshal(map[string]any{"url": input.URL, "status": "navigated"})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 
@@ -349,7 +460,7 @@ func executeBrowserTool(input ExecutionInput) ExecutionOutput {
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
-		out, _ := json.Marshal(map[string]any{"clicked": true, "selector": input.Selector, "result": res["result"]})
+		out, _ := json.Marshal(map[string]any{"clicked": cdpEvalBoolResult(res), "selector": input.Selector, "result": res["result"]})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 
 	case "browser.type":
@@ -363,7 +474,7 @@ func executeBrowserTool(input ExecutionInput) ExecutionOutput {
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
-		out, _ := json.Marshal(map[string]any{"typed": true, "selector": input.Selector, "result": res["result"]})
+		out, _ := json.Marshal(map[string]any{"typed": cdpEvalBoolResult(res), "selector": input.Selector, "result": res["result"]})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	}
 	return ExecutionOutput{Allowed: false, Reason: "unsupported-browser-tool"}

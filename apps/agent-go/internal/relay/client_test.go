@@ -75,6 +75,25 @@ func TestMinimumRiskForSystemUpdatesIsRead(t *testing.T) {
 	}
 }
 
+func TestMinimumRiskForSkillsTools(t *testing.T) {
+	cases := []struct {
+		tool string
+		want string
+	}{
+		{"skills.list", "read"},
+		{"skills.load", "read"},
+		{"skills.check", "read"},
+		{"skills.install", "write"},
+		{"skills.update", "write"},
+		{"skills.uninstall", "destructive"},
+	}
+	for _, tc := range cases {
+		if got := minimumRiskForTool(runtime.ExecutionInput{ToolName: tc.tool}); got != tc.want {
+			t.Errorf("minimumRiskForTool(%s) = %s, want %s", tc.tool, got, tc.want)
+		}
+	}
+}
+
 func TestInternalApprovalIsRestrictedToTunnelLifecycle(t *testing.T) {
 	client := NewClient(config.Credentials{DeviceID: "device-1"}, func() config.DevicePolicy {
 		return config.DefaultPolicy()
@@ -203,4 +222,80 @@ func TestCompleteSocketProofRejectsIdentityMismatch(t *testing.T) {
 		t.Fatal("must not send a proof when local identity does not match enrolled key")
 	}
 	_ = identity
+}
+
+func TestMinimumRiskForPluginExecutionTools(t *testing.T) {
+	if got := minimumRiskForTool(runtime.ExecutionInput{
+		ToolName:      "plugin.discover",
+		PluginPayload: map[string]any{"transport": "stdio-mcp"},
+	}); got != "privileged" {
+		t.Fatalf("stdio-mcp plugin.discover risk = %s, want privileged", got)
+	}
+	if got := minimumRiskForTool(runtime.ExecutionInput{
+		ToolName:      "plugin.discover",
+		PluginPayload: map[string]any{"transport": "http-mcp"},
+	}); got != "read" {
+		t.Fatalf("http-mcp plugin.discover risk = %s, want read", got)
+	}
+	if got := minimumRiskForTool(runtime.ExecutionInput{
+		ToolName:      "plugin.install",
+		PluginPayload: map[string]any{"installSteps": []any{map[string]any{"command": "npm"}}},
+	}); got != "privileged" {
+		t.Fatalf("plugin.install with installSteps risk = %s, want privileged", got)
+	}
+	if got := minimumRiskForTool(runtime.ExecutionInput{
+		ToolName:      "plugin.start",
+		PluginPayload: map[string]any{"command": "/bin/echo"},
+	}); got != "privileged" {
+		t.Fatalf("plugin.start with command risk = %s, want privileged", got)
+	}
+}
+
+func TestPruneConsumedNoncesRemovesExpiredEntries(t *testing.T) {
+	client := NewClient(config.Credentials{DeviceID: "device-1"}, nil)
+	nowMs := time.Now().UnixMilli()
+	client.consumed["expired"] = nowMs - 1000
+	client.consumed["fresh"] = nowMs + 60000
+	client.pruneConsumedLocked(nowMs)
+	if _, exists := client.consumed["expired"]; exists {
+		t.Fatal("expected expired nonce to be pruned")
+	}
+	if _, exists := client.consumed["fresh"]; !exists {
+		t.Fatal("expected fresh nonce to be retained")
+	}
+}
+
+func TestCompleteSocketProofRejectsDeviceMismatchAndShortNonce(t *testing.T) {
+	t.Setenv("MYSHELL_AGENT_HOME", t.TempDir())
+	identity, err := config.LoadOrCreateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(config.Credentials{DeviceID: "device-1", PublicKeyBase64: identity.PublicKeyBase64()}, nil)
+	wrongDev := base64.StdEncoding.EncodeToString([]byte(`{"protocol":"myshell-agent-ws-pop-v1","deviceId":"device-other"}`))
+	chWrong, _ := json.Marshal(map[string]string{
+		"type":          "device_proof_challenge",
+		"challengeId":   "dchg_wrong",
+		"messageBase64": wrongDev,
+	})
+	conn := &fakeSocketProofConn{reads: [][]byte{chWrong}}
+	if err := client.completeSocketProof(conn); err == nil {
+		t.Fatal("expected deviceId mismatch in socket proof challenge to fail")
+	}
+	if len(conn.writes) != 0 {
+		t.Fatal("must not transmit signature for mismatched deviceId challenge")
+	}
+}
+
+func TestIsValidExecuteEnvelopeRejectsNullBytes(t *testing.T) {
+	now := time.Now()
+	env := ExecuteEnvelope{
+		RequestID: "req_123e4567-e89b-12d3-a456-426614174000",
+		DeviceID:  "device-1",
+		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339),
+		Payload:   runtime.ExecutionInput{ToolName: "files.read", ToolGroup: "files", Risk: "read", Path: "/tmp/a\x00b"},
+	}
+	if IsValidExecuteEnvelope(env, "device-1", now) {
+		t.Fatal("expected null byte in Path to be rejected")
+	}
 }

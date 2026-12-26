@@ -55,14 +55,37 @@ func minimumRiskForTool(input runtime.ExecutionInput) string {
 	case "metrics.snapshot", "agent.version",
 		"browser.navigate", "browser.extract", "browser.screenshot",
 		"proxy.probe", "files.list", "files.read", "files.search", "system.updates",
-		"backup.verify", "tunnel.probe", "skills.list", "skills.load",
+		"backup.verify", "tunnel.probe", "skills.list", "skills.load", "skills.check",
 		"plugin.health", "plugin.check-prereqs", "plugin.discover-local",
-		"plugin.discover", "plugin.logs":
+		"plugin.logs":
+		return "read"
+	case "plugin.discover":
+		if input.PluginPayload != nil {
+			transport, _ := input.PluginPayload["transport"].(string)
+			t := strings.ToLower(strings.TrimSpace(transport))
+			if t == "stdio-mcp" || t == "dual-http-mcp" {
+				return "privileged"
+			}
+		}
 		return "read"
 	case "files.write", "files.edit", "files.mkdir", "files.rename",
 		"backup.create", "tunnel.open", "tunnel.close",
-		"skills.install", "plugin.install", "plugin.start", "plugin.stop",
-		"plugin.restart", "browser.click", "browser.type":
+		"skills.install", "skills.update", "plugin.stop",
+		"browser.click", "browser.type":
+		return "write"
+	case "plugin.install":
+		if input.PluginPayload != nil {
+			if steps, ok := input.PluginPayload["installSteps"].([]any); ok && len(steps) > 0 {
+				return "privileged"
+			}
+		}
+		return "write"
+	case "plugin.start", "plugin.restart":
+		if input.PluginPayload != nil {
+			if cmd, ok := input.PluginPayload["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+				return "privileged"
+			}
+		}
 		return "write"
 	case "files.delete", "backup.prune", "skills.uninstall", "plugin.uninstall":
 		return "destructive"
@@ -86,6 +109,9 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 	if !reqIDPattern.MatchString(env.RequestID) || env.DeviceID != expectedDeviceID {
 		return false
 	}
+	if err := config.ValidateDeviceID(expectedDeviceID); err != nil {
+		return false
+	}
 	exp, err := time.Parse(time.RFC3339, env.ExpiresAt)
 	if err != nil {
 		return false
@@ -93,7 +119,26 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 	if !exp.After(now) || exp.After(now.Add(5*time.Minute)) {
 		return false
 	}
-	if !allowedTools[env.Payload.ToolName] || strings.TrimSpace(env.Payload.ToolGroup) == "" {
+	if !allowedTools[env.Payload.ToolName] {
+		return false
+	}
+	toolGroup := strings.TrimSpace(env.Payload.ToolGroup)
+	if toolGroup == "" || len(toolGroup) > 64 || config.HasControlChars(toolGroup) {
+		return false
+	}
+	if len(env.Payload.Path) > 4096 || strings.ContainsRune(env.Payload.Path, 0) {
+		return false
+	}
+	if len(env.Payload.Destination) > 4096 || strings.ContainsRune(env.Payload.Destination, 0) {
+		return false
+	}
+	if len(env.Payload.Command) > 16384 || strings.ContainsRune(env.Payload.Command, 0) {
+		return false
+	}
+	if len(env.Payload.SessionID) > 128 || config.HasControlChars(env.Payload.SessionID) {
+		return false
+	}
+	if len(env.Payload.Source) > 64 || config.HasControlChars(env.Payload.Source) {
 		return false
 	}
 	minimumRisk := minimumRiskForTool(env.Payload)
@@ -113,7 +158,7 @@ type Client struct {
 	OnUpgraded    func()
 	tunnelManager *runtime.TunnelManager
 	mu            sync.Mutex
-	consumed      map[string]bool
+	consumed      map[string]int64
 	activeExecs   int
 	maxConcurrent int
 }
@@ -130,7 +175,7 @@ func NewClient(creds config.Credentials, getPolicy func() config.DevicePolicy) *
 		Creds:         creds,
 		GetPolicy:     getPolicy,
 		tunnelManager: runtime.NewTunnelManager(),
-		consumed:      map[string]bool{},
+		consumed:      map[string]int64{},
 		maxConcurrent: 4,
 	}
 }
@@ -202,10 +247,28 @@ func (c *Client) completeSocketProof(conn socketProofConn) error {
 	if challenge.Type == "device_proof_not_required" {
 		return nil
 	}
-	if challenge.Type != "device_proof_challenge" || strings.TrimSpace(challenge.ChallengeID) == "" || strings.TrimSpace(challenge.MessageBase64) == "" {
+	if challenge.Type != "device_proof_challenge" ||
+		config.ValidateChallengeID(challenge.ChallengeID) != nil ||
+		strings.TrimSpace(challenge.MessageBase64) == "" {
 		return errors.New("agent-socket-proof-unexpected-handshake-frame")
 	}
-	identity, err := config.LoadOrCreateIdentity()
+	msgBytes, err := config.DecodeChallengeNonce(challenge.MessageBase64)
+	if err != nil {
+		return fmt.Errorf("agent-socket-proof-invalid-nonce: %w", err)
+	}
+	var structured struct {
+		Protocol string `json:"protocol"`
+		DeviceID string `json:"deviceId"`
+	}
+	if json.Unmarshal(msgBytes, &structured) == nil {
+		if structured.Protocol != "" && structured.Protocol != "myshell-agent-ws-pop-v1" {
+			return errors.New("agent-socket-proof-protocol-mismatch")
+		}
+		if structured.DeviceID != "" && structured.DeviceID != c.Creds.DeviceID {
+			return errors.New("agent-socket-proof-device-mismatch")
+		}
+	}
+	identity, err := config.LoadIdentity()
 	if err != nil {
 		return fmt.Errorf("agent-socket-proof-identity-unavailable: %w", err)
 	}
@@ -241,7 +304,17 @@ func (c *Client) completeSocketProof(conn socketProofConn) error {
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
-	relayURL := config.RelayWebSocketURL(c.Creds.ServerURL)
+	safeServerURL, err := config.ValidateServerURL(c.Creds.ServerURL)
+	if err != nil {
+		return err
+	}
+	if err := config.ValidateDeviceID(c.Creds.DeviceID); err != nil {
+		return err
+	}
+	if err := config.ValidateAgentToken(c.Creds.AgentToken); err != nil {
+		return err
+	}
+	relayURL := config.RelayWebSocketURL(safeServerURL)
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.Creds.AgentToken)
 	headers.Set("X-MyShell-Device-Id", c.Creds.DeviceID)
@@ -328,23 +401,46 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 		if (msg.Type == "tunnel_stream_open" || msg.Type == "tunnel_stream_data" || msg.Type == "tunnel_stream_close") &&
 			msg.TunnelID != "" && msg.StreamID != "" {
-			c.tunnelManager.HandleStreamFrame(runtime.TunnelInboundFrame{
+			inbound := runtime.TunnelInboundFrame{
 				Type:        msg.Type,
 				TunnelID:    msg.TunnelID,
 				StreamID:    msg.StreamID,
 				ChunkBase64: msg.ChunkBase64,
 				Reason:      msg.Reason,
-			}, func(out runtime.TunnelOutboundFrame) {
+			}
+			send := func(out runtime.TunnelOutboundFrame) {
 				if data, err := json.Marshal(out); err == nil {
 					_ = conn.WriteText(data)
 				}
-			})
+			}
+			if msg.Type == "tunnel_stream_open" {
+				go c.tunnelManager.HandleStreamFrame(inbound, send)
+			} else {
+				c.tunnelManager.HandleStreamFrame(inbound, send)
+			}
 			continue
 		}
 		if msg.Type != "execute" || !IsValidExecuteEnvelope(msg.Envelope, c.Creds.DeviceID, time.Now()) {
 			continue
 		}
-		go c.handleExecute(conn, msg.Envelope)
+		c.dispatchExecute(conn, msg.Envelope)
+	}
+}
+
+func (c *Client) pruneConsumedLocked(nowMs int64) {
+	for nonce, exp := range c.consumed {
+		if exp <= nowMs {
+			delete(c.consumed, nonce)
+		}
+	}
+	// Safety cap to prevent unbounded memory growth under abnormal load.
+	if len(c.consumed) > 4096 {
+		for nonce := range c.consumed {
+			delete(c.consumed, nonce)
+			if len(c.consumed) <= 2048 {
+				break
+			}
+		}
 	}
 }
 
@@ -356,21 +452,34 @@ func (c *Client) approvalGranted(env ExecuteEnvelope) bool {
 		env.Payload.ApprovalGranted &&
 		(env.Payload.ToolName == "tunnel.open" || env.Payload.ToolName == "tunnel.close")
 	if env.Payload.ApprovalToken != "" && c.Creds.AgentToken != "" {
+		nowMs := time.Now().UnixMilli()
 		c.mu.Lock()
+		c.pruneConsumedLocked(nowMs)
+		seen := make(map[string]bool, len(c.consumed))
+		for nonce := range c.consumed {
+			seen[nonce] = true
+		}
 		tokenApproved := runtime.VerifyApprovalToken(
 			runtime.HashAgentTokenForApproval(c.Creds.AgentToken),
 			env.Payload.ApprovalToken,
 			c.Creds.DeviceID,
 			env.Payload.ToolName,
-			c.consumed,
+			seen,
 		)
+		if tokenApproved {
+			for nonce := range seen {
+				if _, exists := c.consumed[nonce]; !exists {
+					c.consumed[nonce] = nowMs + int64((15*time.Minute)/time.Millisecond)
+				}
+			}
+		}
 		c.mu.Unlock()
 		approved = approved || tokenApproved
 	}
 	return approved
 }
 
-func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
+func (c *Client) dispatchExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	c.mu.Lock()
 	if c.activeExecs >= c.maxConcurrent {
 		c.mu.Unlock()
@@ -389,7 +498,10 @@ func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	}
 	c.activeExecs++
 	c.mu.Unlock()
+	go c.handleExecute(conn, env)
+}
 
+func (c *Client) handleExecute(conn *ws.Conn, env ExecuteEnvelope) {
 	defer func() {
 		c.mu.Lock()
 		c.activeExecs--

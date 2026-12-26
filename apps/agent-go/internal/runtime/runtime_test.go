@@ -138,6 +138,16 @@ func TestRedactSecrets(t *testing.T) {
 	if strings.Contains(redacted, "super_secret_token_value_12345") || strings.Contains(redacted, "msh_dev_abcdefghijkl1234") {
 		t.Fatalf("secret leaked in redacted output: %q", redacted)
 	}
+	extra := "aws=AKIAIOSFODNN7EXAMPLE pat=github_pat_11ABCDEFG0123456789xyz slack=xoxb-1234567890-abcdef url=https://alice:supersecret@db.internal/app key=-----BEGIN PRIVATE KEY-----"
+	extraRedacted, extraCount := RedactSecrets(extra)
+	if extraCount < 5 {
+		t.Fatalf("expected >= 5 extra redactions, got %d (%q)", extraCount, extraRedacted)
+	}
+	for _, leak := range []string{"AKIAIOSFODNN7EXAMPLE", "github_pat_11ABCDEFG", "xoxb-1234567890", "alice:supersecret", "BEGIN PRIVATE KEY"} {
+		if strings.Contains(extraRedacted, leak) {
+			t.Fatalf("expected %q to be redacted in %q", leak, extraRedacted)
+		}
+	}
 }
 
 func TestVerifyApprovalTokenAndReplayRejection(t *testing.T) {
@@ -252,7 +262,7 @@ func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
 	if !sLoad.Allowed || !strings.Contains(sLoad.Output, "# Demo Skill") {
 		t.Fatalf("skills.load failed: %+v", sLoad)
 	}
-	sUn := Execute(ExecutionInput{ToolName: "skills.uninstall", Risk: "write", Policy: policy, Query: "demo-skill"})
+	sUn := Execute(ExecutionInput{ToolName: "skills.uninstall", Risk: "destructive", Policy: policy, Query: "demo-skill", ApprovalGranted: true})
 	if !sUn.Allowed {
 		t.Fatalf("skills.uninstall failed: %+v", sUn)
 	}
@@ -359,6 +369,7 @@ func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
 }
 
 func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
+	t.Setenv("MYSHELL_ALLOW_LOCAL_PROXY", "true")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s, want POST", r.Method)
@@ -379,14 +390,58 @@ func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
 	defer server.Close()
 
 	payload, err := json.Marshal(map[string]any{
-		"method": "POST",
+		"method":  "POST",
 		"headers": map[string]string{"X-MyShell-Test": "present"},
-		"body": "payload",
+		"body":    "payload",
 	})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	res := proxyRequest(server.URL, string(payload))
 	if !res.Allowed || !strings.Contains(res.Output, `"status":201`) || !strings.Contains(res.Output, "created") {
 		t.Fatalf("proxy request failed: %+v", res)
+	}
+}
+
+func TestProxyRequestBlocksLocalAndMetadataByDefault(t *testing.T) {
+	t.Setenv("MYSHELL_ALLOW_LOCAL_PROXY", "false")
+	for _, target := range []string{
+		"http://127.0.0.1:8080/health",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://metadata.google.internal/",
+		"http://[::ffff:169.254.169.254]/",
+	} {
+		res := proxyRequest(target, `{"method":"GET"}`)
+		if res.Allowed || res.Reason != "ssrf-blocked-host" {
+			t.Fatalf("expected SSRF block for %q, got %+v", target, res)
+		}
+	}
+}
+
+func TestFilesDeleteBlocksAllowedRoot(t *testing.T) {
+	root := t.TempDir()
+	policy := config.DevicePolicy{Mode: "full", AllowedPaths: []string{root}}
+	res := filesDelete(policy, root)
+	if res.Allowed || res.Reason != "cannot-delete-allowed-root" {
+		t.Fatalf("expected root deletion block, got %+v", res)
+	}
+}
+
+func TestBackupRejectsTamperedHeaderAAD(t *testing.T) {
+	key := "test-backup-encryption-key-2026"
+	compressed, err := compressBackupArchive([]byte("sensitive-backup-payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := encryptBackupArchive(compressed, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Flip a byte in the salt header; AAD validation must reject tampering.
+	tampered := append([]byte(nil), enc...)
+	tampered[len(backupMagic)] ^= 0xFF
+	if _, err := decryptBackupArchive(tampered, key); err == nil {
+		t.Fatal("expected tampered backup header to fail authentication")
 	}
 }
 
@@ -433,4 +488,102 @@ func TestExecuteTunnelOpenAcceptsGatewayTargetPortPayload(t *testing.T) {
 	if !result.Allowed { t.Fatalf("gateway-shaped tunnel.open was rejected: %+v", result) }
 	if !strings.Contains(result.Output, `"targetPort":`) { t.Fatalf("tunnel.open response missing targetPort: %s", result.Output) }
 	manager.CloseAll()
+}
+
+func TestSkillsListFrontmatterAndFileWalk(t *testing.T) {
+	skillsDir := t.TempDir()
+	t.Setenv("MYSHELL_SKILLS_DIR", skillsDir)
+	policy := config.DevicePolicy{Mode: "full"}
+
+	payload, _ := json.Marshal(map[string]any{
+		"content": "---\nname: ops-audit\ndescription: \"Audit Linux hosts\"\n---\n\n# Ops Audit\n",
+		"files": map[string]string{
+			"scripts/check.sh":    "#!/bin/sh\necho ok\n",
+			"references/guide.md": "# Guide\n",
+		},
+	})
+	inst := Execute(ExecutionInput{ToolName: "skills.install", Risk: "write", Policy: policy, Query: "ops-audit", Content: string(payload)})
+	if !inst.Allowed {
+		t.Fatalf("skills.install failed: %+v", inst)
+	}
+
+	listRes := Execute(ExecutionInput{ToolName: "skills.list", Risk: "read", Policy: policy})
+	if !listRes.Allowed {
+		t.Fatalf("skills.list failed: %+v", listRes)
+	}
+	var parsed struct {
+		Total  int `json:"total"`
+		Skills []struct {
+			Name          string   `json:"name"`
+			Description   string   `json:"description"`
+			HasScripts    bool     `json:"hasScripts"`
+			HasReferences bool     `json:"hasReferences"`
+			Files         []string `json:"files"`
+			InstallMethod string   `json:"installMethod"`
+			SizeBytes     int64    `json:"sizeBytes"`
+		} `json:"skills"`
+	}
+	if err := json.Unmarshal([]byte(listRes.Output), &parsed); err != nil {
+		t.Fatalf("decode skills.list output: %v", err)
+	}
+	if parsed.Total != 1 || len(parsed.Skills) != 1 {
+		t.Fatalf("expected 1 skill, got total=%d len=%d", parsed.Total, len(parsed.Skills))
+	}
+	sk := parsed.Skills[0]
+	if sk.Name != "ops-audit" || sk.Description != "Audit Linux hosts" {
+		t.Fatalf("unexpected skill metadata: %+v", sk)
+	}
+	if !sk.HasScripts || !sk.HasReferences || sk.InstallMethod != "native" || sk.SizeBytes == 0 {
+		t.Fatalf("unexpected skill flags/size: %+v", sk)
+	}
+	for _, f := range sk.Files {
+		if f == ".myshell-skill.json" {
+			t.Fatalf("skills.list must exclude internal metadata file, got %v", sk.Files)
+		}
+	}
+}
+
+func TestSkillsInstallGuardsAndCheckAndUpdateFallback(t *testing.T) {
+	skillsDir := t.TempDir()
+	t.Setenv("MYSHELL_SKILLS_DIR", skillsDir)
+	policy := config.DevicePolicy{Mode: "full"}
+
+	first := Execute(ExecutionInput{ToolName: "skills.install", Risk: "write", Policy: policy, Query: "guard-skill", Content: `{"content":"# Guard v1"}`})
+	if !first.Allowed {
+		t.Fatalf("initial skills.install failed: %+v", first)
+	}
+	dup := Execute(ExecutionInput{ToolName: "skills.install", Risk: "write", Policy: policy, Query: "guard-skill", Content: `{"content":"# Guard v2","overwrite":false}`})
+	if dup.Allowed || dup.Reason != "skill-already-exists" {
+		t.Fatalf("expected skill-already-exists, got %+v", dup)
+	}
+	httpRejected := Execute(ExecutionInput{ToolName: "skills.install", Risk: "write", Policy: policy, Query: "insecure-skill", Content: `{"sourceUrl":"http://example.com/SKILL.md","useCli":false}`})
+	if httpRejected.Allowed || httpRejected.Reason != "skill-source-requires-https" {
+		t.Fatalf("expected skill-source-requires-https, got %+v", httpRejected)
+	}
+
+	checkRes := Execute(ExecutionInput{ToolName: "skills.check", Risk: "read", Policy: policy})
+	if !checkRes.Allowed {
+		t.Fatalf("skills.check failed: %+v", checkRes)
+	}
+	var checked struct {
+		CliChecked   bool `json:"cliChecked"`
+		UpdatesCount int  `json:"updatesCount"`
+		Total        int  `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(checkRes.Output), &checked); err != nil {
+		t.Fatalf("decode skills.check output: %v", err)
+	}
+	if checked.CliChecked || checked.UpdatesCount != 0 || checked.Total != 1 {
+		t.Fatalf("unexpected skills.check result with custom dir: %+v", checked)
+	}
+
+	// Updating a native skill with no stored remote source must fail cleanly.
+	updateMissingSrc := Execute(ExecutionInput{ToolName: "skills.update", Risk: "write", Policy: policy, Query: "guard-skill"})
+	if updateMissingSrc.Allowed || updateMissingSrc.Reason != "skill-update-source-unavailable" {
+		t.Fatalf("expected skill-update-source-unavailable, got %+v", updateMissingSrc)
+	}
+	updateAllNoSrc := Execute(ExecutionInput{ToolName: "skills.update", Risk: "write", Policy: policy})
+	if updateAllNoSrc.Allowed || updateAllNoSrc.Reason != "skill-update-source-unavailable" {
+		t.Fatalf("expected skill-update-source-unavailable for batch update without sources, got %+v", updateAllNoSrc)
+	}
 }

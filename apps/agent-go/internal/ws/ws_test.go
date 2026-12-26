@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,4 +82,36 @@ func TestReadTimeoutRefreshesAcrossControlFrames(t *testing.T) {
 	if err != nil { t.Fatalf("ReadText expired despite recent control frames: %v", err) }
 	if string(got) != "ok" { t.Fatalf("ReadText = %q, want ok", got) }
 	if err := <-serverDone; err != nil { t.Fatal(err) }
+}
+
+func TestDialRejectsCRLFInHeaders(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, acceptErr := ln.Accept(); acceptErr == nil {
+			_ = c.Close()
+		}
+	}()
+	h := http.Header{}
+	h.Set("X-Injected", "ok\r\nEvil: true")
+	if _, err := Dial("ws://"+ln.Addr().String()+"/ws", h, time.Second); err == nil || !strings.Contains(err.Error(), "invalid-header") {
+		t.Fatalf("expected invalid-header error, got %v", err)
+	}
+}
+
+func TestReadTextRejectsOversizedOrFragmentedControlFrame(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	conn := &Conn{raw: client, br: bufio.NewReader(client)}
+	go func() {
+		// Ping opcode with extended length 126 (invalid RFC 6455 control frame)
+		_, _ = server.Write([]byte{0x89, 126, 0x00, 130})
+	}()
+	if _, err := conn.ReadText(); err == nil || !strings.Contains(err.Error(), "invalid-control-frame") {
+		t.Fatalf("expected invalid-control-frame error, got %v", err)
+	}
 }

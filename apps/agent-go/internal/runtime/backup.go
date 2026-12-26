@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -167,13 +168,15 @@ func encryptBackupArchive(compressed []byte, password string) ([]byte, error) {
 	if err != nil { return nil, err }
 	gcm, err := cipher.NewGCM(block)
 	if err != nil { return nil, err }
-	sealed := gcm.Seal(nil, nonce, compressed, nil)
+	aad := make([]byte, 0, len(backupMagic)+backupSaltBytes+backupNonceBytes)
+	aad = append(aad, backupMagic...)
+	aad = append(aad, salt...)
+	aad = append(aad, nonce...)
+	sealed := gcm.Seal(nil, nonce, compressed, aad)
 	ciphertext := sealed[:len(sealed)-backupTagBytes]
 	tag := sealed[len(sealed)-backupTagBytes:]
 	out := make([]byte, 0, backupHeaderBytes+len(ciphertext))
-	out = append(out, backupMagic...)
-	out = append(out, salt...)
-	out = append(out, nonce...)
+	out = append(out, aad...)
 	out = append(out, tag...)
 	out = append(out, ciphertext...)
 	return out, nil
@@ -186,36 +189,65 @@ func decryptBackupArchive(encrypted []byte, password string) ([]byte, error) {
 	if !bytes.Equal(encrypted[:len(backupMagic)], backupMagic) {
 		return nil, errors.New("invalid-archive-magic")
 	}
-	if len(password) < 16 { return nil, errors.New("missing-backup-encryption-key") }
+	if len(password) < 16 {
+		return nil, errors.New("missing-backup-encryption-key")
+	}
 	saltStart := len(backupMagic)
 	nonceStart := saltStart + backupSaltBytes
 	tagStart := nonceStart + backupNonceBytes
 	cipherStart := tagStart + backupTagBytes
+	headerAAD := encrypted[:tagStart]
 	salt := encrypted[saltStart:nonceStart]
 	nonce := encrypted[nonceStart:tagStart]
 	tag := encrypted[tagStart:cipherStart]
 	ciphertext := encrypted[cipherStart:]
 	key, err := scrypt.Key([]byte(password), salt, 1<<14, 8, 1, 32)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	block, err := aes.NewCipher(key)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	gcm, err := cipher.NewGCM(block)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	sealed := append(append([]byte(nil), ciphertext...), tag...)
-	compressed, err := gcm.Open(nil, nonce, sealed, nil)
-	if err != nil { return nil, errors.New("archive-auth-tag-or-key-mismatch") }
+	compressed, err := gcm.Open(nil, nonce, sealed, headerAAD)
+	if err != nil {
+		// Backward compatibility for legacy MSHBK1 archives written without header AAD.
+		compressed, err = gcm.Open(nil, nonce, sealed, nil)
+		if err != nil {
+			return nil, errors.New("archive-auth-tag-or-key-mismatch")
+		}
+	}
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil { return nil, errors.New("invalid-backup-compression") }
+	if err != nil {
+		return nil, errors.New("invalid-backup-compression")
+	}
 	defer reader.Close()
-	plain, err := io.ReadAll(io.LimitReader(reader, backupMaxBytes+1024*1024))
-	if err != nil { return nil, errors.New("backup-decompression-failed") }
-	if len(plain) > backupMaxBytes+1024*1024 { return nil, errors.New("backup-size-limit-exceeded") }
+	maxPlain := backupMaxBytes + 1024*1024
+	plain, err := io.ReadAll(io.LimitReader(reader, int64(maxPlain)+1))
+	if err != nil {
+		return nil, errors.New("backup-decompression-failed")
+	}
+	if len(plain) > maxPlain {
+		return nil, errors.New("backup-size-limit-exceeded")
+	}
 	return plain, nil
 }
 
 func createSQLiteSnapshot(ctx context.Context, source, staging string) error {
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(source)+"?mode=ro")
-	if err != nil { return err }
+	dsn := (&url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(source),
+		RawQuery: "mode=ro",
+	}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	_, err = db.ExecContext(ctx, "VACUUM INTO ?", staging)
@@ -330,17 +362,40 @@ func verifyEncryptedBackup(input ExecutionInput, payload backupPayload) Executio
 
 func pruneEncryptedBackups(input ExecutionInput, payload backupPayload) ExecutionOutput {
 	root, err := backupRootDirectory()
-	if err != nil { return ExecutionOutput{Allowed: false, Reason: "backup-root-unavailable"} }
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "backup-root-unavailable"}
+	}
 	names := payload.ArchiveNames
-	if len(names) == 0 && input.Path != "" { names = []string{filepath.Base(input.Path)} }
+	if len(names) == 0 && input.Path != "" {
+		names = []string{filepath.Base(input.Path)}
+	}
 	removed := make([]string, 0, len(names))
+	skipped := make([]string, 0)
+	failed := make([]string, 0)
 	for _, name := range names {
 		target, err := safeBackupArchivePath(root, name)
-		if err != nil { continue }
-		if err := os.Remove(target); err == nil || os.IsNotExist(err) { removed = append(removed, name) }
+		if err != nil {
+			skipped = append(skipped, name)
+			continue
+		}
+		if err := os.Remove(target); err == nil || os.IsNotExist(err) {
+			removed = append(removed, name)
+		} else {
+			failed = append(failed, name)
+		}
 	}
-	out, _ := json.Marshal(map[string]any{"pruned": true, "removed": removed})
-	return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+	ok := len(failed) == 0 && len(skipped) == 0
+	reason := "permitted"
+	if !ok {
+		reason = "backup-prune-partial"
+	}
+	out, _ := json.Marshal(map[string]any{
+		"pruned":  ok,
+		"removed": removed,
+		"skipped": skipped,
+		"failed":  failed,
+	})
+	return finalize(ExecutionOutput{Allowed: len(removed) > 0 || ok, Reason: reason, Output: string(out)})
 }
 
 func executeEncryptedBackupTool(input ExecutionInput) ExecutionOutput {

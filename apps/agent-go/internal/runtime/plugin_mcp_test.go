@@ -52,7 +52,7 @@ func TestGoAgentDiscoversStdioMCPTools(t *testing.T) {
 	got := Execute(ExecutionInput{
 		ToolName: "plugin.discover",
 		Risk:     "read",
-		Policy:   config.DevicePolicy{Mode: "full", ShellEnabled: true},
+		Policy:   config.DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{cwd}},
 		PluginPayload: map[string]any{
 			"pluginId": "stdio-fixture",
 			"slug": "stdio-fixture",
@@ -81,7 +81,7 @@ func TestGoAgentInvokesStdioMCPTool(t *testing.T) {
 	got := Execute(ExecutionInput{
 		ToolName: "plugin.invoke",
 		Risk:     "read",
-		Policy:   config.DevicePolicy{Mode: "full", ShellEnabled: true},
+		Policy:   config.DevicePolicy{Mode: "full", ShellEnabled: true, AllowedPaths: []string{cwd}},
 		PluginPayload: map[string]any{
 			"pluginId": "stdio-fixture",
 			"slug": "stdio-fixture",

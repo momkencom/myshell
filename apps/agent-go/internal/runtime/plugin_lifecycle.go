@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"myshell/agent-go/internal/config"
 )
 
 var (
@@ -103,9 +105,7 @@ func appendPluginLog(pluginID, stream, raw string) {
 			continue
 		}
 		clean, _ := RedactSecrets(line)
-		if len(clean) > 500 {
-			clean = clean[:500]
-		}
+		clean = truncateUTF8(clean, 500)
 		pluginLogs[pluginID] = append(pluginLogs[pluginID], fmt.Sprintf("[%s] [%s] %s", time.Now().UTC().Format(time.RFC3339), stream, clean))
 		if len(pluginLogs[pluginID]) > 200 {
 			pluginLogs[pluginID] = append([]string(nil), pluginLogs[pluginID][len(pluginLogs[pluginID])-200:]...)
@@ -139,6 +139,7 @@ func startManagedPlugin(pluginID, command string, args []string, cwd string, env
 	cmd := exec.Command(executable, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
+	configureProcessGroup(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
@@ -211,12 +212,12 @@ func stopManagedPlugin(pluginID string) ExecutionOutput {
 	if cmd == nil || cmd.Process == nil || exited {
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: "Plugin was not running."})
 	}
-	_ = cmd.Process.Signal(os.Interrupt)
+	interruptProcessTree(cmd)
 	if done != nil {
 		select {
 		case <-done:
 		case <-time.After(400 * time.Millisecond):
-			_ = cmd.Process.Kill()
+			killProcessTree(cmd)
 			select {
 			case <-done:
 			case <-time.After(2 * time.Second):
@@ -224,7 +225,7 @@ func stopManagedPlugin(pluginID string) ExecutionOutput {
 			}
 		}
 	} else {
-		_ = cmd.Process.Kill()
+		killProcessTree(cmd)
 	}
 	return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: "Plugin stopped."})
 }
@@ -273,6 +274,10 @@ func validatePluginRepositoryURL(raw string) (*url.URL, error) {
 }
 
 func executePluginInstall(payload map[string]any) ExecutionOutput {
+	return executePluginInstallWithPolicy(payload, config.DevicePolicy{})
+}
+
+func executePluginInstallWithPolicy(payload map[string]any, policy config.DevicePolicy) ExecutionOutput {
 	sourceType := pluginPayloadString(payload, "sourceType", "")
 	switch sourceType {
 	case "local", "github", "catalog", "package":
@@ -280,7 +285,7 @@ func executePluginInstall(payload map[string]any) ExecutionOutput {
 		return ExecutionOutput{Allowed: false, Reason: "unsupported-plugin-source-type"}
 	}
 	if sourceType == "local" {
-		cwd, err := pluginWorkingDirectory(payload)
+		cwd, err := pluginWorkingDirectoryForPolicy(payload, policy)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
@@ -392,9 +397,13 @@ func executePluginInstall(payload map[string]any) ExecutionOutput {
 }
 
 func executePluginStart(payload map[string]any) ExecutionOutput {
+	return executePluginStartWithPolicy(payload, config.DevicePolicy{})
+}
+
+func executePluginStartWithPolicy(payload map[string]any, policy config.DevicePolicy) ExecutionOutput {
 	transport := pluginPayloadString(payload, "transport", "")
 	if transport == "stdio-mcp" {
-		cwd, err := pluginWorkingDirectory(payload)
+		cwd, err := pluginWorkingDirectoryForPolicy(payload, policy)
 		if err != nil {
 			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
@@ -419,7 +428,7 @@ func executePluginStart(payload map[string]any) ExecutionOutput {
 		}
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: "Attached to running local endpoint."})
 	}
-	cwd, err := pluginWorkingDirectory(payload)
+	cwd, err := pluginWorkingDirectoryForPolicy(payload, policy)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
@@ -429,6 +438,13 @@ func executePluginStart(payload map[string]any) ExecutionOutput {
 func executePluginUninstall(payload map[string]any) ExecutionOutput {
 	pluginID := pluginPayloadString(payload, "pluginId", "")
 	_ = stopManagedPlugin(pluginID)
+	pluginMu.Lock()
+	delete(pluginLogs, pluginID)
+	delete(pluginProcs, pluginID)
+	delete(pluginStartedAt, pluginID)
+	delete(pluginExited, pluginID)
+	delete(pluginDone, pluginID)
+	pluginMu.Unlock()
 	if pluginPayloadString(payload, "sourceType", "") != "local" {
 		dir, err := pluginDirectory(pluginPayloadString(payload, "slug", ""))
 		if err != nil {

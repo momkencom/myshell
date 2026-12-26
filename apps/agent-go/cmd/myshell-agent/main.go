@@ -101,7 +101,7 @@ Commands:
   doctor          Verify local config, identity key, metrics, and server connectivity
   service         Manage background service (install|start|stop|restart|status|uninstall)
   token           Update stored agent credential (set)
-  skills          Manage local SKILL.md modules (list|load|install|uninstall)
+  skills          Manage local SKILL.md modules (list|load|check|update|uninstall)
   version         Print agent version and platform`)
 }
 
@@ -474,9 +474,7 @@ func cmdRun() error {
 				Message:   "Remote upgrade completed; restarting agent process",
 			})
 		}
-		if exe, err := os.Executable(); err == nil {
-			_ = syscall.Exec(exe, os.Args, os.Environ())
-		}
+		restartSelf()
 		cancel()
 	}
 	client.OnState = func(state string) {
@@ -678,8 +676,10 @@ func cmdDoctor() error {
 	fmt.Printf("Version     : %s (%s/%s)\n", agentVersion, config.DetectPlatform(), config.DetectArch())
 	fmt.Printf("Config Dir  : %s\n", dir)
 	fmt.Printf("CPU / RAM   : %.1f%% (%d cores) / %.0f MB of %.0f MB\n", snap.CPUPercent, snap.CPUCores, snap.MemoryUsedMB, snap.MemoryTotalMB)
-	if id, err := config.LoadOrCreateIdentity(); err == nil {
+	if id, err := config.LoadIdentity(); err == nil {
 		fmt.Printf("Ed25519 Key : %s\n", config.Fingerprint(id.PublicKey))
+	} else {
+		fmt.Printf("Ed25519 Key : unavailable (%v)\n", err)
 	}
 	if creds, err := config.LoadCredentials(); err == nil {
 		fmt.Printf("Enrolled    : yes (%s)\n", creds.DeviceID)
@@ -733,19 +733,54 @@ func cmdSkills(args []string) error {
 	switch args[0] {
 	case "list":
 		res := runtime.Execute(runtime.ExecutionInput{ToolName: "skills.list", ToolGroup: "files", Risk: "read"})
-		fmt.Println(res.Output)
+		if res.Output != "" {
+			fmt.Println(res.Output)
+		}
+		if !res.Allowed {
+			return fmt.Errorf("%s", res.Reason)
+		}
 	case "load":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: myshell-agent skills load <name>")
 		}
 		res := runtime.Execute(runtime.ExecutionInput{ToolName: "skills.load", ToolGroup: "files", Risk: "read", Query: args[1]})
-		fmt.Println(res.Output)
+		if res.Output != "" {
+			fmt.Println(res.Output)
+		}
+		if !res.Allowed {
+			return fmt.Errorf("%s", res.Reason)
+		}
 	case "uninstall":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: myshell-agent skills uninstall <name>")
 		}
 		res := runtime.Execute(runtime.ExecutionInput{ToolName: "skills.uninstall", ToolGroup: "files", Risk: "destructive", Query: args[1], ApprovalGranted: true})
-		fmt.Println(res.Output)
+		if res.Output != "" {
+			fmt.Println(res.Output)
+		}
+		if !res.Allowed {
+			return fmt.Errorf("%s", res.Reason)
+		}
+	case "check":
+		res := runtime.Execute(runtime.ExecutionInput{ToolName: "skills.check", ToolGroup: "files", Risk: "read"})
+		if res.Output != "" {
+			fmt.Println(res.Output)
+		}
+		if !res.Allowed {
+			return fmt.Errorf("%s", res.Reason)
+		}
+	case "update":
+		target := ""
+		if len(args) >= 2 {
+			target = args[1]
+		}
+		res := runtime.Execute(runtime.ExecutionInput{ToolName: "skills.update", ToolGroup: "files", Risk: "write", Query: target, ApprovalGranted: true})
+		if res.Output != "" {
+			fmt.Println(res.Output)
+		}
+		if !res.Allowed {
+			return fmt.Errorf("%s", res.Reason)
+		}
 	default:
 		return fmt.Errorf("unknown skills subcommand: %s", args[0])
 	}

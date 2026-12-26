@@ -1,9 +1,6 @@
 package qr
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
 // RenderTerminal renders a compact scannable QR code (EC Level L, Byte mode,
 // Versions 1-6) using Unicode half-block characters with zero external deps.
@@ -254,7 +251,6 @@ func encode(payload []byte) ([][]bool, bool) {
 		mat[8][n-8+i] = ((fmtBits >> uint(7-i)) & 1) == 1
 	}
 
-	_ = fmt.Sprintf // keep import minimal
 	return mat, true
 }
 

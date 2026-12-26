@@ -9,18 +9,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"net"
+	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"myshell/agent-go/internal/config"
 	"myshell/agent-go/internal/metrics"
@@ -72,13 +72,29 @@ var (
 	secretPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9._\-]{16,}`),
 		regexp.MustCompile(`ghp_[a-zA-Z0-9]{20,}`),
+		regexp.MustCompile(`github_pat_[a-zA-Z0-9_]{22,}`),
 		regexp.MustCompile(`msh_(?:dev|tok|setup)_[a-zA-Z0-9_\-]{12,}`),
 		regexp.MustCompile(`sk-[a-zA-Z0-9_\-]{20,}`),
+		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
+		regexp.MustCompile(`xox[baprs]-[a-zA-Z0-9-]{10,}`),
+		regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
+		regexp.MustCompile(`://[^/\s:@]+:[^/\s@]+@`),
 	}
 	skillSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	pluginMu         sync.Mutex
 	pluginProcs      = map[string]*exec.Cmd{}
 )
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
 
 func RedactSecrets(raw string) (string, int) {
 	count := 0
@@ -88,6 +104,9 @@ func RedactSecrets(raw string) (string, int) {
 			count++
 			if strings.HasPrefix(strings.ToLower(match), "bearer ") {
 				return "Bearer [REDACTED]"
+			}
+			if strings.HasPrefix(match, "://") && strings.HasSuffix(match, "@") {
+				return "://[REDACTED]@"
 			}
 			return "[REDACTED]"
 		})
@@ -285,11 +304,46 @@ func finalize(out ExecutionOutput) ExecutionOutput {
 		out.Output = redacted
 		out.RedactedCount = count
 		if len(out.Output) > MaxOutputBytes {
-			out.Output = out.Output[:MaxOutputBytes]
+			out.Output = truncateUTF8(out.Output, MaxOutputBytes)
 			out.Truncated = true
 		}
 	}
 	return out
+}
+
+func writeLocalFileAtomic(target string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".myshell-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func Execute(input ExecutionInput) ExecutionOutput {
@@ -485,10 +539,19 @@ func execCommand(policy config.DevicePolicy, command string) ExecutionOutput {
 	defer cancel()
 	// Execute argv directly; never route user-controlled commands through a shell.
 	cmd := exec.CommandContext(ctx, fields[0], fields[1:]...)
-	var stdout, stderr bytes.Buffer
+	configureProcessGroup(cmd)
+	cmd.Cancel = func() error {
+		killProcessTree(cmd)
+		return nil
+	}
+	stdout := cappedPluginBuffer{limit: MaxOutputBytes}
+	stderr := cappedPluginBuffer{limit: MaxOutputBytes}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return ExecutionOutput{Allowed: false, Reason: "command-timeout"}
+	}
 	exitCode := 0
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -599,7 +662,11 @@ func filesWrite(policy config.DevicePolicy, rawPath string, content string) Exec
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
-	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+	perm := os.FileMode(0o644)
+	if info, statErr := os.Stat(target); statErr == nil {
+		perm = info.Mode().Perm()
+	}
+	if err := writeLocalFileAtomic(target, []byte(content), perm); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
 	out, _ := json.Marshal(map[string]any{"written": true, "path": target, "bytes": len(content)})
@@ -614,16 +681,28 @@ func filesEdit(policy config.DevicePolicy, rawPath string, oldText string, newTe
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
-	raw, err := os.ReadFile(target)
+	info, err := os.Stat(target)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, MaxReadBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return ExecutionOutput{Allowed: false, Reason: readErr.Error()}
+	}
+	if len(raw) > MaxReadBytes {
+		return ExecutionOutput{Allowed: false, Reason: "file-too-large-to-edit"}
 	}
 	src := string(raw)
 	if !strings.Contains(src, oldText) {
 		return ExecutionOutput{Allowed: false, Reason: "edit-target-not-found"}
 	}
 	updated := strings.Replace(src, oldText, newText, 1)
-	if err := os.WriteFile(target, []byte(updated), 0o644); err != nil {
+	if err := writeLocalFileAtomic(target, []byte(updated), info.Mode().Perm()); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
 	out, _ := json.Marshal(map[string]any{"edited": true, "path": target})
@@ -672,6 +751,28 @@ func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
+	for _, root := range policy.AllowedPaths {
+		cleaned := strings.TrimSpace(root)
+		if cleaned == "" {
+			continue
+		}
+		if cleaned == "*" {
+			if target == string(os.PathSeparator) || target == filepath.VolumeName(target)+string(os.PathSeparator) {
+				return ExecutionOutput{Allowed: false, Reason: "cannot-delete-allowed-root"}
+			}
+			continue
+		}
+		absRoot, absErr := filepath.Abs(filepath.Clean(cleaned))
+		if absErr != nil {
+			continue
+		}
+		if resolvedRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+			absRoot = resolvedRoot
+		}
+		if target == absRoot {
+			return ExecutionOutput{Allowed: false, Reason: "cannot-delete-allowed-root"}
+		}
+	}
 	if err := os.RemoveAll(target); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
@@ -682,6 +783,9 @@ func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
 func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-url"}
+	}
+	if err := validateOutboundURL(rawURL, "MYSHELL_ALLOW_LOCAL_PROXY"); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
 	var payload struct {
 		Method  string            `json:"method"`
@@ -694,7 +798,9 @@ func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 		}
 	}
 	method := strings.ToUpper(strings.TrimSpace(payload.Method))
-	if method == "" { method = http.MethodGet }
+	if method == "" {
+		method = http.MethodGet
+	}
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
 	default:
@@ -705,13 +811,25 @@ func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-request"}
 	}
 	for name, value := range payload.Headers {
+		if strings.ContainsAny(name+value, "\r\n\x00") {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-header"}
+		}
 		if strings.EqualFold(name, "host") || strings.EqualFold(name, "content-length") ||
 			strings.EqualFold(name, "transfer-encoding") || strings.EqualFold(name, "connection") {
 			continue
 		}
 		req.Header.Set(name, value)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too-many-redirects")
+			}
+			return validateOutboundURL(nextReq.URL.String(), "MYSHELL_ALLOW_LOCAL_PROXY")
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
@@ -793,7 +911,22 @@ func fetchSkillMarkdownHTTP(rawURL string) (string, error) {
 	if !strings.HasPrefix(rawURL, "https://") {
 		return "", errors.New("skill-source-requires-https")
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
+	if err := validateOutboundURL(rawURL, ""); err != nil {
+		return "", err
+	}
+	client := &http.Client{
+		Timeout:   12 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too-many-redirects")
+			}
+			if nextReq.URL.Scheme != "https" {
+				return errors.New("skill-source-requires-https")
+			}
+			return validateOutboundURL(nextReq.URL.String(), "")
+		},
+	}
 	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", err
@@ -833,6 +966,63 @@ func fetchSkillFromSourceSlug(sourceSlug string, slug string) (string, string, e
 	return "", "", lastErr
 }
 
+type skillLockEntry struct {
+	Source       string `json:"source"`
+	SourceURL    string `json:"sourceUrl"`
+	ComputedHash string `json:"computedHash"`
+	InstalledAt  string `json:"installedAt"`
+}
+
+func readSkillLockEntries() map[string]skillLockEntry {
+	entries := map[string]skillLockEntry{}
+	if strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")) != "" {
+		return entries
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return entries
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".agents", ".skill-lock.json"))
+	if err != nil {
+		return entries
+	}
+	var doc struct {
+		Skills map[string]skillLockEntry `json:"skills"`
+	}
+	if err := json.Unmarshal(raw, &doc); err == nil && doc.Skills != nil {
+		return doc.Skills
+	}
+	return entries
+}
+
+func parseSkillFrontmatter(content string) map[string]string {
+	fm := map[string]string{}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
+		return fm
+	}
+	rest := normalized[4:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
+		return fm
+	}
+	for _, line := range strings.Split(rest[:end], "\n") {
+		idx := strings.Index(line, ":")
+		if idx <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(line[:idx])
+		v := strings.TrimSpace(line[idx+1:])
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if k != "" && v != "" {
+			fm[k] = v
+		}
+	}
+	return fm
+}
+
 func skillsList() ExecutionOutput {
 	base, err := skillsBaseDir()
 	if err != nil {
@@ -843,6 +1033,7 @@ func skillsList() ExecutionOutput {
 		out, _ := json.Marshal(map[string]any{"skillsRoot": base, "skills": []any{}, "total": 0})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	}
+	lockEntries := readSkillLockEntries()
 	skills := []map[string]any{}
 	for _, e := range entries {
 		if !e.IsDir() || !skillSlugPattern.MatchString(e.Name()) {
@@ -854,29 +1045,96 @@ func skillsList() ExecutionOutput {
 		if err != nil {
 			continue
 		}
+		files := []string{}
+		hasScripts := false
+		hasReferences := false
+		var totalSize int64
+		_ = filepath.WalkDir(skillDir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, relErr := filepath.Rel(skillDir, p)
+			if relErr != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == ".myshell-skill.json" {
+				return nil
+			}
+			if len(files) < 100 {
+				files = append(files, rel)
+			}
+			if strings.HasPrefix(rel, "scripts/") {
+				hasScripts = true
+			}
+			if strings.HasPrefix(rel, "references/") {
+				hasReferences = true
+			}
+			if fi, fiErr := d.Info(); fiErr == nil {
+				totalSize += fi.Size()
+			}
+			return nil
+		})
+		if len(files) == 0 {
+			files = []string{"SKILL.md"}
+			totalSize = info.Size()
+		}
 		meta := readStoredSkillMeta(skillDir)
+		lockMeta, hasLock := lockEntries[e.Name()]
+		desc := strings.TrimSpace(meta.Description)
+		if desc == "" {
+			if raw, readErr := os.ReadFile(skillFile); readErr == nil {
+				fm := parseSkillFrontmatter(string(raw))
+				desc = fm["description"]
+			}
+		}
+		source := strings.TrimSpace(meta.Source)
+		if source == "" && hasLock {
+			source = strings.TrimSpace(lockMeta.Source)
+		}
+		sourceURL := strings.TrimSpace(meta.SourceURL)
+		if sourceURL == "" && hasLock {
+			sourceURL = strings.TrimSpace(lockMeta.SourceURL)
+		}
+		installedAt := strings.TrimSpace(meta.InstalledAt)
+		if installedAt == "" && hasLock {
+			installedAt = strings.TrimSpace(lockMeta.InstalledAt)
+		}
 		method := meta.InstallMethod
 		if method == "" {
-			method = "unknown"
+			if hasLock {
+				method = "npx-skills"
+			} else {
+				method = "unknown"
+			}
 		}
 		item := map[string]any{
 			"name":          e.Name(),
-			"description":   meta.Description,
+			"description":   desc,
 			"path":          skillDir,
-			"hasScripts":    false,
-			"hasReferences": false,
-			"files":         []string{"SKILL.md"},
+			"hasScripts":    hasScripts,
+			"hasReferences": hasReferences,
+			"files":         files,
 			"installMethod": method,
-			"sizeBytes":     info.Size(),
+			"sizeBytes":     totalSize,
 		}
-		if meta.Source != "" {
-			item["source"] = meta.Source
+		if source != "" {
+			item["source"] = source
 		}
-		if meta.SourceURL != "" {
-			item["sourceUrl"] = meta.SourceURL
+		if sourceURL != "" {
+			item["sourceUrl"] = sourceURL
 		}
-		if meta.InstalledAt != "" {
-			item["installedAt"] = meta.InstalledAt
+		if hasLock && strings.TrimSpace(lockMeta.ComputedHash) != "" {
+			item["computedHash"] = strings.TrimSpace(lockMeta.ComputedHash)
+		}
+		if installedAt != "" {
+			item["installedAt"] = installedAt
 		}
 		skills = append(skills, item)
 	}
@@ -891,10 +1149,43 @@ func skillsCheck() ExecutionOutput {
 	}
 	var parsed map[string]any
 	_ = json.Unmarshal([]byte(listOut.Output), &parsed)
-	cliOutput, err := runNpxSkills([]string{"check", "-g"}, 20*time.Second)
-	parsed["cliChecked"] = err == nil || strings.TrimSpace(cliOutput) != ""
-	parsed["updatesCount"] = 0
-	parsed["updatesAvailable"] = []string{}
+	cliOutput := ""
+	var cliErr error
+	if strings.TrimSpace(os.Getenv("MYSHELL_SKILLS_DIR")) == "" {
+		cliOutput, cliErr = runNpxSkills([]string{"check", "-g"}, 20*time.Second)
+	} else {
+		cliErr = errors.New("skipped-custom-skills-dir")
+	}
+	updatesAvailable := []string{}
+	lowerOut := strings.ToLower(cliOutput)
+	hasUpdateKeyword := strings.Contains(lowerOut, "update") || strings.Contains(lowerOut, "outdated")
+	if rawSkills, ok := parsed["skills"].([]any); ok {
+		for _, entry := range rawSkills {
+			skillMap, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			skillName, _ := skillMap["name"].(string)
+			skillNameLower := strings.ToLower(skillName)
+			isOutdated := false
+			if hasUpdateKeyword && skillNameLower != "" {
+				for _, line := range strings.Split(lowerOut, "\n") {
+					if strings.Contains(line, skillNameLower) &&
+						(strings.Contains(line, "update available") || strings.Contains(line, "outdated") || strings.Contains(line, "->")) {
+						isOutdated = true
+						break
+					}
+				}
+			}
+			if isOutdated {
+				skillMap["updateAvailable"] = true
+				updatesAvailable = append(updatesAvailable, skillName)
+			}
+		}
+	}
+	parsed["cliChecked"] = cliErr == nil || strings.TrimSpace(cliOutput) != ""
+	parsed["updatesCount"] = len(updatesAvailable)
+	parsed["updatesAvailable"] = updatesAvailable
 	if cliOutput != "" {
 		parsed["cliOutput"] = cliOutput
 	}
@@ -939,7 +1230,7 @@ func skillsInstall(name string, rawJSON string, fallbackURL string) ExecutionOut
 		Files       map[string]string `json:"files"`
 		Source      string            `json:"source"`
 		SourceURL   string            `json:"sourceUrl"`
-		Overwrite   bool              `json:"overwrite"`
+		Overwrite   *bool             `json:"overwrite"`
 		UseCLI      *bool             `json:"useCli"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
@@ -956,6 +1247,11 @@ func skillsInstall(name string, rawJSON string, fallbackURL string) ExecutionOut
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
 	dir := filepath.Join(base, slug)
+	if payload.Overwrite != nil && !*payload.Overwrite {
+		if _, statErr := os.Stat(filepath.Join(dir, "SKILL.md")); statErr == nil {
+			return ExecutionOutput{Allowed: false, Reason: "skill-already-exists"}
+		}
+	}
 	sourceSlug := strings.TrimSpace(payload.Source)
 	sourceSlug = strings.TrimPrefix(sourceSlug, "https://github.com/")
 	sourceSlug = strings.TrimSuffix(strings.TrimSuffix(sourceSlug, "/"), ".git")
@@ -989,10 +1285,13 @@ func skillsInstall(name string, rawJSON string, fallbackURL string) ExecutionOut
 		}
 	}
 
+	var fetchErr error
 	if strings.TrimSpace(payload.Content) == "" && len(payload.Files) == 0 {
 		if payload.SourceURL != "" {
 			if body, err := fetchSkillMarkdownHTTP(payload.SourceURL); err == nil {
 				payload.Content = body
+			} else {
+				fetchErr = err
 			}
 		}
 		if strings.TrimSpace(payload.Content) == "" && skillSourceSlugPattern.MatchString(sourceSlug) {
@@ -1006,6 +1305,9 @@ func skillsInstall(name string, rawJSON string, fallbackURL string) ExecutionOut
 	}
 
 	if strings.TrimSpace(payload.Content) == "" && len(payload.Files) == 0 {
+		if fetchErr != nil {
+			return ExecutionOutput{Allowed: false, Reason: fetchErr.Error()}
+		}
 		return ExecutionOutput{Allowed: false, Reason: "skill-content-or-source-required"}
 	}
 
@@ -1073,9 +1375,9 @@ func skillsUpdate(name string, rawJSON string, fallbackURL string) ExecutionOutp
 			return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 		}
 	}
-	if slug != "" {
-		base, err := skillsBaseDir()
-		if err == nil {
+	base, err := skillsBaseDir()
+	if err == nil {
+		if slug != "" {
 			meta := readStoredSkillMeta(filepath.Join(base, slug))
 			src := strings.TrimSpace(payload.Source)
 			if src == "" {
@@ -1106,6 +1408,47 @@ func skillsUpdate(name string, rawJSON string, fallbackURL string) ExecutionOutp
 				}
 				return res
 			}
+		} else {
+			entries, readErr := os.ReadDir(base)
+			if readErr == nil {
+				updatedNames := []string{}
+				failedNames := []string{}
+				for _, e := range entries {
+					if !e.IsDir() || !skillSlugPattern.MatchString(e.Name()) {
+						continue
+					}
+					meta := readStoredSkillMeta(filepath.Join(base, e.Name()))
+					if strings.TrimSpace(meta.Source) == "" && strings.TrimSpace(meta.SourceURL) == "" {
+						continue
+					}
+					reinstallPayload, _ := json.Marshal(map[string]any{
+						"source":    meta.Source,
+						"sourceUrl": meta.SourceURL,
+						"overwrite": true,
+						"useCli":    false,
+					})
+					res := skillsInstall(e.Name(), string(reinstallPayload), meta.SourceURL)
+					if res.Allowed {
+						updatedNames = append(updatedNames, e.Name())
+					} else {
+						failedNames = append(failedNames, e.Name())
+					}
+				}
+				if len(updatedNames) > 0 || len(failedNames) > 0 {
+					out, _ := json.Marshal(map[string]any{
+						"updated":      len(updatedNames) > 0,
+						"all":          true,
+						"updatedNames": updatedNames,
+						"failedNames":  failedNames,
+						"methodUsed":   "native",
+					})
+					reason := "permitted"
+					if len(updatedNames) == 0 {
+						reason = "skill-update-failed"
+					}
+					return ExecutionOutput{Allowed: len(updatedNames) > 0, Reason: reason, Output: string(out)}
+				}
+			}
 		}
 	}
 	return ExecutionOutput{Allowed: false, Reason: "skill-update-source-unavailable"}
@@ -1135,28 +1478,6 @@ func skillsUninstall(name string) ExecutionOutput {
 }
 
 func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
-	host, _ := payload["httpHost"].(string)
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "" {
-		host = "127.0.0.1"
-	}
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-http-host-must-be-loopback"}
-	}
-	port := 0
-	switch v := payload["httpPort"].(type) {
-	case float64:
-		port = int(v)
-	case int:
-		port = v
-	case int64:
-		port = int(v)
-	case string:
-		port, _ = strconv.Atoi(v)
-	}
-	if port < 1 || port > 65535 {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-port-required"}
-	}
 	rawPath := "/"
 	method := "GET"
 	var body io.Reader
@@ -1201,62 +1522,7 @@ func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
 			body = bytes.NewReader(data)
 		}
 	}
-	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\x00") {
-		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
-	}
-	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: rawPath}
-	if strings.HasPrefix(rawPath, "/") {
-		u.Path = rawPath
-	} else {
-		u.Path = "/" + rawPath
-	}
-	if rawQuery, ok := payload["resolvedQueryParams"].(map[string]any); ok {
-		q := u.Query()
-		for key, value := range rawQuery {
-			if text, ok := value.(string); ok {
-				q.Set(key, text)
-			}
-		}
-		u.RawQuery = q.Encode()
-	}
-	req, err := http.NewRequest(method, u.String(), body)
-	if err != nil {
-		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-request"}
-	}
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if headers, ok := payload["resolvedHeaders"].(map[string]any); ok {
-		for key, value := range headers {
-			text, ok := value.(string)
-			if !ok || strings.ContainsAny(key+text, "\r\n") {
-				return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-header"}
-			}
-			req.Header.Set(key, text)
-		}
-	}
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-http-request-failed"}
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes+1))
-	if err != nil {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-read-failed"}
-	}
-	if len(data) > MaxOutputBytes {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-too-large"}
-	}
-	if resp.StatusCode >= 400 {
-		return ExecutionOutput{Allowed: false, Reason: "plugin-http-status-" + strconv.Itoa(resp.StatusCode)}
-	}
-	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+	return doPluginHTTPRequest(payload, method, rawPath, body, 30*time.Second)
 }
 
 func executePluginTool(input ExecutionInput) ExecutionOutput {

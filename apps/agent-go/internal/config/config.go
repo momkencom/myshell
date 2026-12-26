@@ -4,13 +4,16 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -126,20 +129,152 @@ func FullAccessPolicy(extraPaths []string) DevicePolicy {
 	}
 }
 
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
 func NormalizeServerURL(raw string) string {
-	url := strings.TrimSpace(raw)
-	if url == "" {
+	u := strings.TrimSpace(raw)
+	if u == "" {
 		return "https://shell.momken.com"
 	}
-	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") &&
-		!strings.HasPrefix(url, "ws://") && !strings.HasPrefix(url, "wss://") {
-		if strings.HasPrefix(url, "localhost") || strings.HasPrefix(url, "127.0.0.1") {
-			url = "http://" + url
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") &&
+		!strings.HasPrefix(u, "ws://") && !strings.HasPrefix(u, "wss://") {
+		probe, err := url.Parse("http://" + u)
+		if err == nil && isLoopbackHostname(probe.Hostname()) {
+			u = "http://" + u
 		} else {
-			url = "https://" + url
+			u = "https://" + u
 		}
 	}
-	return strings.TrimRight(url, "/")
+	return strings.TrimRight(u, "/")
+}
+
+var (
+	deviceIDPattern    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$`)
+	challengeIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,127}$`)
+	pairingCodePattern = regexp.MustCompile(`^[A-Z0-9-]{4,32}$`)
+	allowedPolicyModes = map[string]bool{
+		"read-only": true,
+		"workspace": true,
+		"full":      true,
+	}
+)
+
+// HasControlChars reports whether s contains ASCII control characters (0x00-0x1f or 0x7f).
+func HasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateNoControlChars enforces non-empty text without control characters and within maxLen bytes.
+func ValidateNoControlChars(field, value string, maxLen int) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s is required", field)
+	}
+	if len(value) > maxLen {
+		return fmt.Errorf("%s exceeds maximum length (%d)", field, maxLen)
+	}
+	if HasControlChars(value) {
+		return fmt.Errorf("%s contains invalid control characters", field)
+	}
+	return nil
+}
+
+func ValidateDeviceID(id string) error {
+	if !deviceIDPattern.MatchString(id) {
+		return errors.New("invalid device ID format")
+	}
+	return nil
+}
+
+func ValidateChallengeID(id string) error {
+	if !challengeIDPattern.MatchString(id) {
+		return errors.New("invalid challenge ID format")
+	}
+	return nil
+}
+
+func ValidatePairingCode(code string) error {
+	normalized := NormalizePairingCode(code)
+	if !pairingCodePattern.MatchString(normalized) {
+		return errors.New("invalid pairing code format")
+	}
+	return nil
+}
+
+func ValidateSetupKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if len(trimmed) < 8 || len(trimmed) > 256 || HasControlChars(trimmed) || strings.ContainsAny(trimmed, " \t") {
+		return errors.New("invalid setup key format")
+	}
+	return nil
+}
+
+func ValidateAgentToken(token string) error {
+	trimmed := strings.TrimSpace(token)
+	if len(trimmed) < 8 || len(trimmed) > 512 || HasControlChars(trimmed) || strings.ContainsAny(trimmed, " \t") {
+		return errors.New("invalid agent token format")
+	}
+	return nil
+}
+
+// DecodeChallengeNonce strictly validates and decodes a base64 Ed25519 challenge nonce
+// enforcing at least 16 bytes (128 bits) of entropy and an upper bound of 4096 bytes.
+func DecodeChallengeNonce(nonceBase64 string) ([]byte, error) {
+	if HasControlChars(nonceBase64) || strings.ContainsAny(nonceBase64, " \t") {
+		return nil, errors.New("invalid challenge nonce encoding")
+	}
+	if nonceBase64 == "" || len(nonceBase64) > 5600 {
+		return nil, errors.New("invalid challenge nonce length")
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(nonceBase64)
+	if err != nil {
+		return nil, errors.New("invalid challenge nonce base64")
+	}
+	if len(raw) < 16 || len(raw) > 4096 {
+		return nil, errors.New("challenge nonce entropy out of bounds")
+	}
+	return raw, nil
+}
+
+// ValidateServerURL enforces HTTPS for non-loopback hosts, forbids embedded credentials,
+// control characters, queries, and fragments so tokens and updates stay on safe origins.
+func ValidateServerURL(raw string) (string, error) {
+	if HasControlChars(raw) {
+		return "", errors.New("invalid server URL")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if idx := strings.Index(trimmed, "://"); idx > 0 {
+		explicitScheme := strings.ToLower(trimmed[:idx])
+		if explicitScheme != "https" && explicitScheme != "http" {
+			return "", errors.New("server URL must use https:// (or http://localhost for local dev)")
+		}
+	}
+	normalized := NormalizeServerURL(trimmed)
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.Host == "" || parsed.Opaque != "" {
+		return "", errors.New("invalid server URL")
+	}
+	if parsed.User != nil {
+		return "", errors.New("server URL must not contain userinfo credentials")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("server URL must not contain query or fragment components")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme == "https" {
+		return normalized, nil
+	}
+	if scheme == "http" && isLoopbackHostname(parsed.Hostname()) {
+		return normalized, nil
+	}
+	return "", errors.New("server URL must use https:// (or http://localhost for local dev)")
 }
 
 func RelayWebSocketURL(serverURL string) string {
@@ -206,21 +341,43 @@ func Fingerprint(pub ed25519.PublicKey) string {
 	return fmt.Sprintf("SHA256:%s:%s:%s:%s", h[0:4], h[4:8], h[8:12], h[12:16])
 }
 
+// LoadIdentity reads an existing Ed25519 identity without creating or modifying files.
+func LoadIdentity() (Identity, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return Identity{}, err
+	}
+	keyPath := filepath.Join(dir, "identity.json")
+	raw, err := os.ReadFile(keyPath)
+	if err != nil {
+		return Identity{}, err
+	}
+	var saved storedIdentity
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return Identity{}, fmt.Errorf("corrupt identity.json: %w", err)
+	}
+	pub, err1 := base64.StdEncoding.Strict().DecodeString(saved.PublicKey)
+	priv, err2 := base64.StdEncoding.Strict().DecodeString(saved.PrivateKey)
+	if err1 != nil || err2 != nil || len(pub) != ed25519.PublicKeySize || len(priv) != ed25519.PrivateKeySize {
+		return Identity{}, errors.New("corrupt identity.json: invalid key encoding or length")
+	}
+	derivedPub, ok := ed25519.PrivateKey(priv).Public().(ed25519.PublicKey)
+	if !ok || subtle.ConstantTimeCompare(derivedPub, pub) != 1 {
+		return Identity{}, errors.New("corrupt identity.json: public/private key mismatch")
+	}
+	return Identity{PublicKey: pub, PrivateKey: priv}, nil
+}
+
 func LoadOrCreateIdentity() (Identity, error) {
 	dir, err := EnsureConfigDir()
 	if err != nil {
 		return Identity{}, err
 	}
 	keyPath := filepath.Join(dir, "identity.json")
-	if raw, err := os.ReadFile(keyPath); err == nil {
-		var saved storedIdentity
-		if err := json.Unmarshal(raw, &saved); err == nil {
-			pub, err1 := base64.StdEncoding.DecodeString(saved.PublicKey)
-			priv, err2 := base64.StdEncoding.DecodeString(saved.PrivateKey)
-			if err1 == nil && err2 == nil && len(pub) == ed25519.PublicKeySize && len(priv) == ed25519.PrivateKeySize {
-				return Identity{PublicKey: pub, PrivateKey: priv}, nil
-			}
-		}
+	if _, err := os.Stat(keyPath); err == nil {
+		return LoadIdentity()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Identity{}, err
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -244,12 +401,35 @@ func (id Identity) PublicKeyBase64() string {
 }
 
 func (id Identity) SignBase64(messageBase64 string) (string, error) {
-	msg, err := base64.StdEncoding.DecodeString(strings.TrimSpace(messageBase64))
-	if err != nil {
-		return "", err
+	if len(id.PrivateKey) != ed25519.PrivateKeySize || len(id.PublicKey) != ed25519.PublicKeySize {
+		return "", errors.New("invalid ed25519 identity key length")
+	}
+	derivedPub, ok := id.PrivateKey.Public().(ed25519.PublicKey)
+	if !ok || subtle.ConstantTimeCompare(derivedPub, id.PublicKey) != 1 {
+		return "", errors.New("ed25519 identity key mismatch")
+	}
+	trimmed := strings.TrimSpace(messageBase64)
+	if trimmed == "" || len(trimmed) > 5600 || HasControlChars(trimmed) {
+		return "", errors.New("invalid base64 message for signing")
+	}
+	msg, err := base64.StdEncoding.Strict().DecodeString(trimmed)
+	if err != nil || len(msg) == 0 || len(msg) > 4096 {
+		return "", errors.New("invalid base64 message for signing")
 	}
 	sig := ed25519.Sign(id.PrivateKey, msg)
 	return base64.StdEncoding.EncodeToString(sig), nil
+}
+
+func (id Identity) VerifyBase64(messageBase64, sigBase64 string) bool {
+	if len(id.PublicKey) != ed25519.PublicKeySize {
+		return false
+	}
+	msg, err1 := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(messageBase64))
+	sig, err2 := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(sigBase64))
+	if err1 != nil || err2 != nil || len(msg) == 0 || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(id.PublicKey, msg, sig)
 }
 
 func SaveCredentials(creds Credentials) error {
@@ -308,11 +488,20 @@ func LoadPolicy() DevicePolicy {
 	if err := json.Unmarshal(raw, &policy); err != nil {
 		return DefaultPolicy()
 	}
-	if policy.Mode == "" {
+	if !allowedPolicyModes[policy.Mode] {
 		policy.Mode = "read-only"
 	}
 	if policy.AllowedPaths == nil {
 		policy.AllowedPaths = DefaultPolicy().AllowedPaths
+	} else {
+		cleanPaths := make([]string, 0, len(policy.AllowedPaths))
+		for _, p := range policy.AllowedPaths {
+			trimmed := strings.TrimSpace(p)
+			if trimmed != "" && len(trimmed) <= 4096 && !HasControlChars(trimmed) {
+				cleanPaths = append(cleanPaths, trimmed)
+			}
+		}
+		policy.AllowedPaths = cleanPaths
 	}
 	if policy.BlockedCommands == nil {
 		policy.BlockedCommands = DefaultPolicy().BlockedCommands
@@ -324,9 +513,35 @@ func LoadPolicy() DevicePolicy {
 }
 
 func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	dir := filepath.Dir(target)
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, target)
+	tmpPath := tmpFile.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if err := tmpFile.Chmod(perm); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }

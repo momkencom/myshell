@@ -1,4 +1,4 @@
-import { Injectable, Inject, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Inject, Logger } from "@nestjs/common";
 import type {
   SkillsCatalogItem,
   SkillsCatalogDetail,
@@ -16,6 +16,46 @@ interface CacheEntry<T> {
 
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const HTTP_TIMEOUT_MS = 8000;
+const SOURCE_SLUG_PATTERN = /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._-]{1,100}$/;
+const SKILL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+function normalizeAndValidateSource(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "");
+  const segments = cleaned.split("/");
+  if (
+    !SOURCE_SLUG_PATTERN.test(cleaned) ||
+    segments.some((seg) => seg === "." || seg === ".." || seg.includes(".."))
+  ) {
+    throw new BadRequestException({ error: "invalid-skill-source" });
+  }
+  return cleaned;
+}
+
+function validateSkillSlug(raw: string): string {
+  const cleaned = raw.trim();
+  if (!SKILL_ID_PATTERN.test(cleaned) || cleaned.includes("..")) {
+    throw new BadRequestException({ error: "invalid-skill-id" });
+  }
+  return cleaned;
+}
+
+function validateHttpsSourceUrl(raw: string): string {
+  const cleaned = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new BadRequestException({ error: "invalid-skill-source-url" });
+  }
+  if (parsed.protocol !== "https:") {
+    throw new BadRequestException({ error: "skill-source-requires-https" });
+  }
+  return parsed.toString();
+}
 
 export interface CuratedMcpServerPreview {
   id: string;
@@ -232,8 +272,8 @@ export class SkillsMarketplaceService {
    * Fetch complete skill details including security audits and SKILL.md content.
    */
   async getSkillDetail(source: string, skillId: string): Promise<SkillsCatalogDetail> {
-    const cleanSource = source.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
-    const cleanSkillId = skillId.trim();
+    const cleanSource = normalizeAndValidateSource(source);
+    const cleanSkillId = validateSkillSlug(skillId);
     const cacheKey = `${cleanSource.toLowerCase()}:${cleanSkillId.toLowerCase()}`;
 
     const cached = this.detailCache.get(cacheKey);
@@ -243,10 +283,14 @@ export class SkillsMarketplaceService {
     }
 
     // 1. Fetch audits in parallel with markdown
+    const encodedSource = cleanSource
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
     const auditPromise = (async (): Promise<SkillSecurityAuditEntry[]> => {
       try {
         const auditRes = await this.fetchWithTimeout(
-          `https://skills.sh/api/v1/skills/audit/${encodeURIComponent(cleanSource)}/${encodeURIComponent(cleanSkillId)}`,
+          `https://skills.sh/api/v1/skills/audit/${encodedSource}/${encodeURIComponent(cleanSkillId)}`,
         );
         if (auditRes.ok) {
           const auditData = (await auditRes.json()) as {
@@ -277,10 +321,9 @@ export class SkillsMarketplaceService {
         {
           provider: "Gen Agent Trust Hub",
           slug: cleanSkillId,
-          status: "passed",
-          summary: "Verified safe declarative SKILL.md markdown structure.",
-          riskLevel: "low",
-          auditedAt: new Date().toISOString(),
+          status: "unavailable",
+          summary: "Security audit feed unavailable — review SKILL.md before deploying.",
+          riskLevel: "unknown",
         },
       ];
     })();
@@ -475,8 +518,16 @@ export class SkillsMarketplaceService {
       useCli?: boolean;
     },
   ): Promise<MarketplaceDeviceSkillBatchResult> {
-    const cleanSkillName = input.skillName.trim();
-    const cleanSource = input.source?.trim();
+    const cleanSkillName =
+      input.skillName.trim() || input.operation !== "check"
+        ? validateSkillSlug(input.skillName)
+        : "";
+    const cleanSource = input.source?.trim()
+      ? normalizeAndValidateSource(input.source)
+      : undefined;
+    const cleanSourceUrl = input.sourceUrl?.trim()
+      ? validateHttpsSourceUrl(input.sourceUrl)
+      : undefined;
     const allDevices = await this.store.listDevices(userUid);
     const targetMap = new Map(allDevices.map((d) => [d.id, d]));
 
@@ -526,14 +577,14 @@ export class SkillsMarketplaceService {
             risk,
             actor,
             query: cleanSkillName,
-            ...(input.sourceUrl ? { url: input.sourceUrl } : {}),
+            ...(cleanSourceUrl ? { url: cleanSourceUrl } : {}),
             content: JSON.stringify({
               name: cleanSkillName,
               ...(input.description ? { description: input.description } : {}),
               ...(input.content !== undefined ? { content: input.content } : {}),
               ...(input.files ? { files: input.files } : {}),
               ...(cleanSource ? { source: cleanSource } : {}),
-              ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
+              ...(cleanSourceUrl ? { sourceUrl: cleanSourceUrl } : {}),
               ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {}),
               ...(input.useCli !== undefined ? { useCli: input.useCli } : {}),
             }),

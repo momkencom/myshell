@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,21 +25,31 @@ const (
 )
 
 type Conn struct {
-	raw    net.Conn
-	br     *bufio.Reader
-	mu     sync.Mutex
-	closed bool
-	readTimeout time.Duration
+	raw         net.Conn
+	br          *bufio.Reader
+	mu          sync.Mutex
+	closed      bool
+	readTimeout atomic.Int64
 }
 
 // Dial opens an RFC 6455 WebSocket connection over wss:// (or ws:// on loopback)
 // with zero external dependencies.
 func Dial(rawURL string, headers http.Header, timeout time.Duration) (*Conn, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, err
+	if strings.ContainsAny(rawURL, "\r\n\x00") {
+		return nil, errors.New("websocket-invalid-url")
 	}
-	isLocal := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("websocket-invalid-url")
+	}
+	if u.User != nil {
+		return nil, errors.New("websocket-url-userinfo-not-allowed")
+	}
+	if strings.ContainsAny(u.Host, "\r\n\x00") || strings.ContainsAny(u.RequestURI(), "\r\n\x00") {
+		return nil, errors.New("websocket-invalid-url")
+	}
+	hostLower := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	isLocal := hostLower == "localhost" || hostLower == "127.0.0.1" || hostLower == "::1"
 	if u.Scheme != "wss" && !(isLocal && u.Scheme == "ws") {
 		return nil, errors.New("agent-transport-requires-wss")
 	}
@@ -95,7 +106,15 @@ func Dial(rawURL string, headers http.Header, timeout time.Duration) (*Conn, err
 	fmt.Fprintf(&req, "Sec-WebSocket-Key: %s\r\n", wsKey)
 	req.WriteString("Sec-WebSocket-Version: 13\r\n")
 	for k, vals := range headers {
+		if strings.ContainsAny(k, "\r\n\x00:") {
+			_ = nc.Close()
+			return nil, errors.New("websocket-invalid-header")
+		}
 		for _, v := range vals {
+			if strings.ContainsAny(v, "\r\n\x00") {
+				_ = nc.Close()
+				return nil, errors.New("websocket-invalid-header")
+			}
 			fmt.Fprintf(&req, "%s: %s\r\n", k, v)
 		}
 	}
@@ -113,6 +132,9 @@ func Dial(rawURL string, headers http.Header, timeout time.Duration) (*Conn, err
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		_ = nc.Close()
 		return nil, fmt.Errorf("websocket-handshake-failed: status=%d", resp.StatusCode)
 	}
@@ -147,24 +169,32 @@ func (c *Conn) SetReadDeadline(deadline time.Time) error {
 }
 
 func (c *Conn) SetReadTimeout(timeout time.Duration) error {
-	if timeout <= 0 { return errors.New("websocket-invalid-read-timeout") }
-	c.readTimeout = timeout
+	if timeout <= 0 {
+		return errors.New("websocket-invalid-read-timeout")
+	}
+	c.readTimeout.Store(int64(timeout))
 	return c.raw.SetReadDeadline(time.Now().Add(timeout))
 }
 
 func (c *Conn) Close(code uint16, reason string) error {
+	if len(reason) > 123 {
+		reason = reason[:123]
+	}
 	payload := make([]byte, 2+len(reason))
 	binary.BigEndian.PutUint16(payload[:2], code)
 	copy(payload[2:], reason)
-	_ = c.writeFrame(0x8, payload)
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return nil
 	}
 	c.closed = true
-	return c.raw.Close()
+	_ = c.raw.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_ = c.writeFrameLocked(0x8, payload)
+	err := c.raw.Close()
+	c.mu.Unlock()
+	return err
 }
 
 func (c *Conn) writeFrame(opcode byte, payload []byte) error {
@@ -173,6 +203,11 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	if c.closed {
 		return net.ErrClosed
 	}
+	_ = c.raw.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return c.writeFrameLocked(opcode, payload)
+}
+
+func (c *Conn) writeFrameLocked(opcode byte, payload []byte) error {
 	var hdr [14]byte
 	hdr[0] = 0x80 | (opcode & 0x0F)
 	n := 2
@@ -220,8 +255,10 @@ func (c *Conn) ReadText() ([]byte, error) {
 		// Refresh on every frame, including interleaved control frames. Without
 		// this, a healthy stream of ping/pong frames would still hit one stale
 		// absolute deadline while ReadText is waiting for the next data message.
-		if c.readTimeout > 0 {
-			if err := c.raw.SetReadDeadline(time.Now().Add(c.readTimeout)); err != nil { return nil, err }
+		if rt := time.Duration(c.readTimeout.Load()); rt > 0 {
+			if err := c.raw.SetReadDeadline(time.Now().Add(rt)); err != nil {
+				return nil, err
+			}
 		}
 		var hdr [2]byte
 		if _, err := io.ReadFull(c.br, hdr[:]); err != nil {
@@ -231,6 +268,9 @@ func (c *Conn) ReadText() ([]byte, error) {
 		opcode := hdr[0] & 0x0F
 		masked := (hdr[1] & 0x80) != 0
 		length := int64(hdr[1] & 0x7F)
+		if opcode&0x08 != 0 && (!fin || length > 125) {
+			return nil, errors.New("websocket-invalid-control-frame")
+		}
 
 		switch length {
 		case 126:
