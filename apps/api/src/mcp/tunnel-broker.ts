@@ -39,6 +39,8 @@ interface LiveTunnelBroker {
   flushTimer: NodeJS.Timeout;
   unregisterStream: () => void;
   unregisterDisconnect: () => void;
+  unregisterConnect: () => void;
+  agentConnected: boolean;
   closing: boolean;
 }
 
@@ -106,6 +108,7 @@ async function teardownBroker(
   clearInterval(broker.flushTimer);
   broker.unregisterStream();
   broker.unregisterDisconnect();
+  broker.unregisterConnect();
   liveBrokers.delete(broker.tunnelId);
 
   for (const stream of [...broker.streams.values()]) {
@@ -332,6 +335,8 @@ export async function openLocalTunnelBroker(params: {
     }, 5_000),
     unregisterStream: () => undefined,
     unregisterDisconnect: () => undefined,
+    unregisterConnect: () => undefined,
+    agentConnected: true,
     closing: false,
   };
   broker.expiryTimer.unref();
@@ -388,13 +393,60 @@ export async function openLocalTunnelBroker(params: {
   );
 
   broker.unregisterDisconnect = params.relay.onDeviceDisconnect((disconnectedId) => {
-    if (disconnectedId === broker.deviceId) {
-      void teardownBroker(broker, undefined, "error", "device-agent-disconnected");
+    if (disconnectedId !== broker.deviceId || broker.closing) return;
+    broker.agentConnected = false;
+    // Keep the local listener and tunnel registration alive until TTL expiry.
+    // Existing TCP streams cannot survive a WebSocket loss and are closed
+    // explicitly; new connections are rejected while the agent is offline.
+    for (const stream of [...broker.streams.values()]) {
+      closeStreamState(broker, params.relay, stream, "agent-disconnected", false);
     }
+    void persistTunnelMetrics(broker);
+  });
+
+  broker.unregisterConnect = params.relay.onDeviceConnect((connectedId) => {
+    if (connectedId !== broker.deviceId || broker.closing || Date.now() >= broker.expiresAtMs) return;
+    const env = params.relay.createEnvelope(broker.deviceId, {
+      toolName: "tunnel.open",
+      toolGroup: "tunnels",
+      risk: "write" as const,
+      content: JSON.stringify({
+        tunnelId: broker.tunnelId,
+        targetHost: broker.remoteHost,
+        targetPort: broker.remotePort,
+        ttlMinutes: Math.max(1, Math.min(120, Math.ceil((broker.expiresAtMs - Date.now()) / 60_000))),
+      }),
+      approvalGranted: true,
+      source: "internal" as const,
+      policy: {
+        mode: "restricted" as const,
+        shellEnabled: false,
+        allowedPaths: [],
+        blockedCommands: [],
+        requireApprovalFor: [],
+      },
+    });
+    void params.relay.dispatchToLiveAgent(env, 10_000).then(async (result) => {
+      if (broker.closing) return;
+      broker.agentConnected = Boolean(result.result?.allowed);
+      if (broker.agentConnected) {
+        await db.update(activeTunnels).set({
+          status: "active",
+          closedAt: null,
+          errorMessage: null,
+        }).where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+      } else {
+        await db.update(activeTunnels).set({
+          errorMessage: (result.result?.reason ?? result.error ?? "agent-tunnel-recovery-failed").slice(0, 240),
+        }).where(and(eq(activeTunnels.userUid, broker.userUid), eq(activeTunnels.id, broker.tunnelId)));
+      }
+    }).catch(() => {
+      broker.agentConnected = false;
+    });
   });
 
   server.on("connection", (clientSocket) => {
-    if (broker.closing || Date.now() >= broker.expiresAtMs) {
+    if (broker.closing || !broker.agentConnected || Date.now() >= broker.expiresAtMs) {
       clientSocket.destroy();
       if (!broker.closing) {
         void teardownBroker(broker, params.relay, "expired");
@@ -660,7 +712,7 @@ export async function getTunnelStatusDetails(
         }
       : tunnel,
     runtime: {
-      listening: Boolean(live && !live.closing),
+      listening: Boolean(live && !live.closing && live.agentConnected),
       assignedLocalPort: live?.localPort ?? tunnel.localPort,
       activeConnections: live?.streams.size ?? tunnel.activeConnections,
       bytesForwarded: live?.bytesForwarded ?? tunnel.bytesForwarded,
