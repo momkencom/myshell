@@ -284,3 +284,26 @@ func TestExecuteEnforcesReadOnlyModeForAllWriteTools(t *testing.T) {
 		t.Fatal("read-only policy must not create files")
 	}
 }
+
+func TestExecuteTunnelOpenAcceptsGatewayTargetPortPayload(t *testing.T) {
+	port, closeServer := startTunnelEcho(t)
+	defer closeServer()
+	manager := NewTunnelManager()
+	payload, _ := json.Marshal(map[string]any{
+		"tunnelId": "tun-runtime1",
+		"targetHost": "127.0.0.1",
+		"targetPort": port,
+		"ttlMinutes": 5,
+	})
+	result := Execute(ExecutionInput{
+		ToolName: "tunnel.open",
+		ToolGroup: "tunnels",
+		Risk: "write",
+		Policy: config.DevicePolicy{Mode: "full", ShellEnabled: true},
+		Content: string(payload),
+		TunnelManager: manager,
+	})
+	if !result.Allowed { t.Fatalf("gateway-shaped tunnel.open was rejected: %+v", result) }
+	if !strings.Contains(result.Output, `"targetPort":`) { t.Fatalf("tunnel.open response missing targetPort: %s", result.Output) }
+	manager.CloseAll()
+}
