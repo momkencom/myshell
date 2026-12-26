@@ -1632,7 +1632,7 @@ export class MyShellStore implements OnModuleInit {
         actor: job.actor,
         approvalGranted: approval?.status === "approved",
         existingJobId: job.id,
-        source: approval?.payload?.source === "remote_mcp" ? "internal" : approval?.payload?.source ?? "internal",
+        source: approval?.payload?.source ?? "internal",
       };
       const cmd = payload?.command ?? approval?.command;
       const pathVal = payload?.path ?? approval?.path;
