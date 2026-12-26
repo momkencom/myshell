@@ -114,3 +114,14 @@ func TestPluginWorkingDirectoryRejectsSubdirectoryEscape(t *testing.T) {
 		t.Fatalf("expected plugin subdirectory escape to be rejected, got %q, %v", got, err)
 	}
 }
+
+func TestCappedPluginBufferBoundsSubprocessOutput(t *testing.T) {
+	buffer := cappedPluginBuffer{limit: 5}
+	written, err := buffer.Write([]byte("0123456789"))
+	if err != nil || written != 10 {
+		t.Fatalf("Write returned n=%d err=%v", written, err)
+	}
+	if got, want := buffer.String(), "01234\\n...[output truncated]"; got != want {
+		t.Fatalf("capped output = %q, want %q", got, want)
+	}
+}
