@@ -85,11 +85,11 @@ export function isHostDeviceAllowed(
   return Boolean(user.isAdmin || env["MYSHELL_ALLOW_HOST_DEVICE"] === "true");
 }
 
+/** Platform-scoped read-only defaults; broad filesystem access must be an explicit workspace grant. */
 export function getDefaultHostPaths(platform: Platform): string[] {
-  const cwd = process.cwd();
-  if (platform === "windows") return ["C:/Users/Public/myshell-ro", cwd, "C:/"];
-  if (platform === "darwin") return ["/Users/shared/myshell-ro", cwd, "/"];
-  return ["/srv/myshell-ro", "/var/log", cwd, "/app/applet", "/"];
+  if (platform === "windows") return ["C:/Users/Public/myshell-ro"];
+  if (platform === "darwin") return ["/Users/shared/myshell-ro"];
+  return ["/srv/myshell-ro", "/var/log"];
 }
 
 export function buildDefaultHostPolicy(platform: Platform): DevicePolicyConfig {

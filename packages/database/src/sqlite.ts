@@ -3332,7 +3332,13 @@ export class MyShellSqliteRepository {
       const now = new Date().toISOString();
       await db
         .insert(workspaceSettings)
-        .values({ userUid, trustLevel: level, updatedAt: now })
+        .values({
+          userUid,
+          trustLevel: level,
+          allowedRoots: [],
+          allowedRootsMode: "paths",
+          updatedAt: now,
+        })
         .onConflictDoUpdate({
           target: workspaceSettings.userUid,
           set: { trustLevel: level, updatedAt: now },
@@ -3352,7 +3358,9 @@ export class MyShellSqliteRepository {
         .limit(1);
       const row = rows[0];
       if (!row) {
-        return { allowedRoots: ["/app/applet", "/"], mode: "all" };
+        // No persisted workspace policy means no implicit filesystem-wide grant.
+        // Enrollment applies the platform's scoped read-only defaults instead.
+        return { allowedRoots: [], mode: "paths" };
       }
       const mode: "all" | "paths" = row.mode === "all" ? "all" : "paths";
       const roots = Array.isArray(row.allowedRoots)

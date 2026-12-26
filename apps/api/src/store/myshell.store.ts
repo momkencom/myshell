@@ -1001,7 +1001,11 @@ export class MyShellStore implements OnModuleInit {
         ? ["/"]
         : workspaceAllowedRoots.allowedRoots.length > 0
           ? workspaceAllowedRoots.allowedRoots
-          : [process.cwd()];
+          : platform === "windows"
+            ? ["C:/Users/Public/myshell-ro"]
+            : platform === "darwin"
+              ? ["/Users/shared/myshell-ro"]
+              : ["/srv/myshell-ro", "/var/log"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
@@ -1061,7 +1065,11 @@ export class MyShellStore implements OnModuleInit {
         ? ["/"]
         : workspaceAllowedRoots.allowedRoots.length > 0
           ? workspaceAllowedRoots.allowedRoots
-          : [process.cwd()];
+          : input.platform === "windows"
+            ? ["C:/Users/Public/myshell-ro"]
+            : input.platform === "darwin"
+              ? ["/Users/shared/myshell-ro"]
+              : ["/srv/myshell-ro", "/var/log"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {

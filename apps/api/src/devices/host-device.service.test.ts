@@ -10,6 +10,7 @@ import {
   buildHostDeviceId,
   detectHostPlatform,
   getHostMachineInfo,
+  getDefaultHostPaths,
   HostDeviceService,
   isHostDeviceAllowed,
 } from "./host-device.service.js";
@@ -25,6 +26,19 @@ describe("HostDeviceService", () => {
     }
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps default host filesystem roots scoped on every platform", () => {
+    expect(getDefaultHostPaths("linux")).toEqual(["/srv/myshell-ro", "/var/log"]);
+    expect(getDefaultHostPaths("darwin")).toEqual(["/Users/shared/myshell-ro"]);
+    expect(getDefaultHostPaths("windows")).toEqual(["C:/Users/Public/myshell-ro"]);
+    for (const platform of ["linux", "darwin", "windows"] as const) {
+      const roots = getDefaultHostPaths(platform);
+      expect(roots).not.toContain("/");
+      expect(roots).not.toContain("C:/");
+      expect(roots).not.toContain("*");
+      expect(roots).not.toContain(process.cwd());
     }
   });
 
@@ -213,7 +227,9 @@ describe("HostDeviceService", () => {
     const policyFile = path.join(tmp, ".host-agent-policy.json");
 
     const store = new MyShellStore();
+    expect(await store.getWorkspaceAllowedRoots(uid)).toEqual({ allowedRoots: [], mode: "paths" });
     await store.setWorkspaceTrustLevel(uid, 4);
+    expect(await store.getWorkspaceAllowedRoots(uid)).toEqual({ allowedRoots: [], mode: "paths" });
 
     const service = new HostDeviceService(store);
     const hostResult = await service.enrollHostDevice(
@@ -221,6 +237,7 @@ describe("HostDeviceService", () => {
       { name: "Workspace Trust Host", connectTunnel: false, credFile, policyFile },
     );
     expect(hostResult.device.trustLevel).toBe(4);
+    expect(hostResult.device.policy.allowedPaths).toEqual(["/srv/myshell-ro", "/var/log"]);
     const persistedHost = await store.getDevice(uid, hostResult.device.id);
     expect(persistedHost?.trustLevel).toBe(4);
 
@@ -234,6 +251,7 @@ describe("HostDeviceService", () => {
     );
     expect(enrolledAgent.error).toBeUndefined();
     expect(enrolledAgent.device?.trustLevel).toBe(4);
+    expect(enrolledAgent.device?.policy.allowedPaths).toEqual(["/srv/myshell-ro", "/var/log"]);
     service.stopLocalClient();
   });
 });
