@@ -377,11 +377,11 @@ describe("TunnelBrokerService startup recovery", () => {
 
     const { uid, device, record } = await createRestoreFixture("offline", localPort);
     const relay = new RelayCoordinator();
-    const first = await restoreLocalTunnelBroker({ record, device, relay });
+    const [first, second] = await Promise.all([
+      restoreLocalTunnelBroker({ record, device, relay }),
+      restoreLocalTunnelBroker({ record, device, relay }),
+    ]);
     expect(first).toEqual({ ok: true });
-    expect(getLiveTunnelBrokerCount()).toBe(1);
-
-    const second = await restoreLocalTunnelBroker({ record, device, relay });
     expect(second).toEqual({ ok: true });
     expect(getLiveTunnelBrokerCount()).toBe(1);
 
