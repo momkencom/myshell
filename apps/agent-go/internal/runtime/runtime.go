@@ -1009,57 +1009,5 @@ func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
 }
 
 func executePluginTool(input ExecutionInput) ExecutionOutput {
-	pluginID := ""
-	if v, ok := input.PluginPayload["pluginId"].(string); ok {
-		pluginID = v
-	}
-	switch input.ToolName {
-	case "plugin.invoke":
-		transport, _ := input.PluginPayload["transport"].(string)
-		switch transport {
-		case "local-http":
-			return executePluginHTTP(input.PluginPayload, false)
-		case "http-mcp", "dual-http-mcp":
-			return executePluginHTTP(input.PluginPayload, true)
-		default:
-			return ExecutionOutput{Allowed: false, Reason: "plugin-transport-not-implemented"}
-		}
-	case "plugin.discover-local", "plugin.discover":
-		snap := discovery.Scan("")
-		out, _ := json.Marshal(map[string]any{
-			"scannedAt": snap.ScannedAt,
-			"assets":    snap.Assets,
-			"plugins":   snap.Assets,
-			"warnings":  snap.Warnings,
-			"host":      "go-agent",
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.check-prereqs":
-		checks := map[string]bool{}
-		for _, bin := range []string{"docker", "git", "python3", "node", "chromium", "go"} {
-			_, err := exec.LookPath(bin)
-			checks[bin] = err == nil
-		}
-		out, _ := json.Marshal(map[string]any{"prereqs": checks})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.health":
-		pluginMu.Lock()
-		_, running := pluginProcs[pluginID]
-		pluginMu.Unlock()
-		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "running": running})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	case "plugin.stop", "plugin.uninstall":
-		pluginMu.Lock()
-		if cmd, ok := pluginProcs[pluginID]; ok && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			delete(pluginProcs, pluginID)
-		}
-		pluginMu.Unlock()
-		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
-	default:
-		// Never report a plugin lifecycle or invocation as successful until the
-		// Go agent has actually implemented and verified that operation.
-		return ExecutionOutput{Allowed: false, Reason: "plugin-operation-not-implemented"}
-	}
+	return executePluginToolWithMCP(input)
 }
