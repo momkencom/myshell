@@ -106,6 +106,17 @@ func (m *TunnelManager) Open(tunnelID, targetHost string, remotePort, ttlMinutes
 	return string(out), nil
 }
 
+func (m *TunnelManager) countStreamsLocked(tunnelID string) int {
+	prefix := tunnelID + ":"
+	count := 0
+	for key := range m.streams {
+		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
+			count++
+		}
+	}
+	return count
+}
+
 func (m *TunnelManager) closeLocked(tunnelID string) {
 	if binding, ok := m.bindings[tunnelID]; ok && binding.timer != nil {
 		binding.timer.Stop()
@@ -178,12 +189,7 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 			m.mu.Unlock()
 			return
 		}
-		streamCount := 0
-		prefix := frame.TunnelID + ":"
-		for streamKey := range m.streams {
-			if len(streamKey) >= len(prefix) && streamKey[:len(prefix)] == prefix { streamCount++ }
-		}
-		if streamCount >= MaxStreamsPerTunnel {
+		if m.countStreamsLocked(frame.TunnelID) >= MaxStreamsPerTunnel {
 			m.mu.Unlock()
 			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "max-tunnel-streams-reached"})
 			return
@@ -198,7 +204,10 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 		}
 		m.mu.Lock()
 		current, stillActive := m.bindings[frame.TunnelID]
-		if !stillActive || !current.expiresAt.After(time.Now()) || m.streams[key] != nil {
+		// The dial happens without the manager lock. Re-check the per-tunnel
+		// stream limit after dialing so concurrent opens cannot exceed the cap.
+		if !stillActive || !current.expiresAt.After(time.Now()) ||
+			m.streams[key] != nil || m.countStreamsLocked(frame.TunnelID) >= MaxStreamsPerTunnel {
 			m.mu.Unlock()
 			_ = conn.Close()
 			send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "tunnel-not-active"})
