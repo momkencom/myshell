@@ -263,6 +263,9 @@ export async function openLocalTunnelBroker(params: {
   let probeLatencyMs: number | null = null;
   let probeError: string | undefined;
   try {
+    if (!agentInitiallyConnected) {
+      probeError = "agent-offline";
+    } else {
     const probeEnvelope = params.relay.createEnvelope(params.device.id, {
       toolName: "tunnel.probe",
       toolGroup: "tunnels",
@@ -285,6 +288,7 @@ export async function openLocalTunnelBroker(params: {
       targetReachable = Boolean(parsed.reachable);
       probeLatencyMs = typeof parsed.latencyMs === "number" ? parsed.latencyMs : null;
       if (!targetReachable && parsed.error) probeError = parsed.error;
+    }
     }
   } catch {
     probeError = "probe-unavailable";
@@ -341,7 +345,7 @@ export async function openLocalTunnelBroker(params: {
     lastActivityAt: params.restoreRecord?.lastActivityAt ?? createdAt,
     expiryTimer: setTimeout(() => {
       void teardownBroker(broker, params.relay, "expired");
-    }, ttlCheck.ttlMinutes * 60_000),
+    }, Math.max(1, expiresAtMs - Date.now())),
     flushTimer: setInterval(() => {
       if (!broker.closing) {
         void persistTunnelMetrics(broker);
