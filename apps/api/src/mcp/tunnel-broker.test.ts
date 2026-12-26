@@ -176,7 +176,7 @@ describe("TunnelBrokerService", () => {
       },
     };
 
-    const { relay } = createBridgedAgentPair(device);
+    const { relay, socket } = createBridgedAgentPair(device);
 
     const openRes = await openLocalTunnelBroker({
       uid,
@@ -197,10 +197,8 @@ describe("TunnelBrokerService", () => {
 
     // A relay outage must not expire the broker; a replacement socket must
     // re-register the same tunnel with the agent before traffic is accepted.
-    const { socket } = createBridgedAgentPair(device);
-    // Use the original relay's connection lifecycle with a socket implementing
-    // the same tunnel command bridge.
-    relay.unregisterAgentSocket(device.id);
+    // Remove and re-register the same test socket to exercise relay lifecycle.
+    relay.unregisterAgentSocket(device.id, socket);
     const offlineStatus = await getTunnelStatusDetails(uid, openRes.tunnel.id);
     expect(offlineStatus?.runtime.listening).toBe(false);
     expect(getLiveTunnelBrokerCount()).toBe(1);
