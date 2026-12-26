@@ -12,6 +12,7 @@ import (
 )
 
 const serviceName = "myshell-agent"
+const windowsTaskName = "MyShellConnectorAgent"
 
 func unitPath() (string, bool, error) {
 	home, err := os.UserHomeDir()
@@ -26,6 +27,12 @@ func unitPath() (string, bool, error) {
 		return filepath.Join(home, ".config", "systemd", "user", serviceName+".service"), false, nil
 	case "darwin":
 		return filepath.Join(home, "Library", "LaunchAgents", "com.myshell.agent.plist"), false, nil
+	case "windows":
+		appData := os.Getenv("APPDATA")
+		if appData == "" {
+			appData = filepath.Join(home, "AppData", "Roaming")
+		}
+		return filepath.Join(appData, "myshell-agent", "service.ps1"), false, nil
 	default:
 		return "", false, fmt.Errorf("unsupported-service-os:%s", runtime.GOOS)
 	}
@@ -85,6 +92,21 @@ WantedBy=%s
 		}
 		return target, nil
 
+	case "windows":
+		configDir := filepath.Dir(target)
+		script := buildWindowsAgentScript(configDir, exe)
+		if err := os.WriteFile(target, []byte(script), 0o600); err != nil {
+			return "", err
+		}
+		args := buildWindowsTaskCreateArgs(target)
+		if out, err := exec.Command("schtasks", args...).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("windows-task-create-failed: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		if out, err := exec.Command("schtasks", "/Run", "/TN", windowsTaskName).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("windows-task-start-failed: %s: %w", strings.TrimSpace(string(out)), err)
+		}
+		return target, nil
+
 	case "darwin":
 		uid := strconv.Itoa(os.Getuid())
 		domain := "gui/" + uid
@@ -116,6 +138,21 @@ WantedBy=%s
 	}
 }
 
+func powershellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func buildWindowsAgentScript(configDir, executable string) string {
+	return "$ErrorActionPreference = 'Stop'\\n" +
+		"$env:MYSHELL_AGENT_HOME = " + powershellQuote(configDir) + "\\n" +
+		"& " + powershellQuote(executable) + " run\\n" +
+		"exit $LASTEXITCODE\\n"
+}
+
+func buildWindowsTaskCreateArgs(scriptPath string) []string {
+	action := fmt.Sprintf("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"%s\\"", scriptPath)
+	return []string{"/Create", "/F", "/SC", "ONLOGON", "/TN", windowsTaskName, "/TR", action}
+}
 func xmlEscape(value string) string {
 	var b strings.Builder
 	_ = xml.EscapeText(&b, []byte(value))
@@ -154,6 +191,38 @@ func Control(action string) (string, error) {
 			return text, fmt.Errorf("%s: %w", text, err)
 		}
 		return text, nil
+	case "windows":
+		switch action {
+		case "start":
+			out, err := exec.Command("schtasks", "/Run", "/TN", windowsTaskName).CombinedOutput()
+			return strings.TrimSpace(string(out)), err
+		case "stop":
+			out, err := exec.Command("schtasks", "/End", "/TN", windowsTaskName).CombinedOutput()
+			text := strings.TrimSpace(string(out))
+			if err != nil && (strings.Contains(strings.ToLower(text), "not running") || strings.Contains(strings.ToLower(text), "cannot find")) {
+				return "stopped", nil
+			}
+			return text, err
+		case "restart":
+			_, _ = Control("stop")
+			return Control("start")
+		case "status":
+			out, err := exec.Command("schtasks", "/Query", "/TN", windowsTaskName, "/FO", "LIST", "/V").CombinedOutput()
+			if err != nil {
+				return "stopped", nil
+			}
+			return strings.TrimSpace(string(out)), nil
+		case "uninstall":
+			_, _ = Control("stop")
+			out, err := exec.Command("schtasks", "/Delete", "/F", "/TN", windowsTaskName).CombinedOutput()
+			if err != nil && !strings.Contains(strings.ToLower(string(out)), "cannot find") {
+				return strings.TrimSpace(string(out)), err
+			}
+			_ = os.Remove(target)
+			return "uninstalled", nil
+		default:
+			return "", fmt.Errorf("unknown-service-action:%s", action)
+		}
 	case "darwin":
 		domain := "gui/" + strconv.Itoa(os.Getuid())
 		label := domain + "/com.myshell.agent"
