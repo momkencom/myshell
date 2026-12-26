@@ -137,6 +137,7 @@ describe("HostDeviceService", () => {
     const fakeAgent = path.join(tmp, "fake-agent.sh");
     fs.writeFileSync(fakeAgent, `#!/bin/sh\nprintf '%s' "$MYSHELL_AGENT_HOME" > '${marker}'\nsleep 30\n`, { mode: 0o700 });
     fs.chmodSync(fakeAgent, 0o700);
+    const previousAgentBinary = process.env["MYSHELL_AGENT_BINARY"];
     process.env["MYSHELL_AGENT_BINARY"] = fakeAgent;
 
     const store = new MyShellStore();
@@ -172,7 +173,8 @@ describe("HostDeviceService", () => {
       expect(goPolicy).toMatchObject({ mode: "read-only", shellEnabled: false });
     } finally {
       service.stopLocalClient();
-      delete process.env["MYSHELL_AGENT_BINARY"];
+      if (previousAgentBinary === undefined) delete process.env["MYSHELL_AGENT_BINARY"];
+      else process.env["MYSHELL_AGENT_BINARY"] = previousAgentBinary;
     }
   });
 
