@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
