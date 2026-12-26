@@ -145,25 +145,33 @@ func Control(action string) (string, error) {
 		}
 		return text, nil
 	case "darwin":
+		domain := "gui/" + strconv.Itoa(os.Getuid())
+		label := domain + "/com.myshell.agent"
 		switch action {
 		case "start":
-			out, err := exec.Command("launchctl", "load", "-w", target).CombinedOutput()
+			if out, err := exec.Command("launchctl", "bootstrap", domain, target).CombinedOutput(); err != nil {
+				text := strings.TrimSpace(string(out))
+				if !strings.Contains(strings.ToLower(text), "already bootstrapped") {
+					return text, fmt.Errorf("launchctl-bootstrap-failed: %w", err)
+				}
+			}
+			out, err := exec.Command("launchctl", "kickstart", "-k", label).CombinedOutput()
 			return strings.TrimSpace(string(out)), err
 		case "stop":
-			out, err := exec.Command("launchctl", "unload", target).CombinedOutput()
+			out, err := exec.Command("launchctl", "bootout", domain, target).CombinedOutput()
+			if err != nil && strings.Contains(strings.ToLower(string(out)), "could not find") { return "stopped", nil }
 			return strings.TrimSpace(string(out)), err
 		case "restart":
 			_, _ = Control("stop")
 			return Control("start")
 		case "status":
-			out, err := exec.Command("launchctl", "list", "com.myshell.agent").CombinedOutput()
-			if err != nil {
-				return "stopped", nil
-			}
+			out, err := exec.Command("launchctl", "list", label).CombinedOutput()
+			if err != nil { return "stopped", nil }
 			return strings.TrimSpace(string(out)), nil
 		case "uninstall":
 			_, _ = Control("stop")
 			_ = os.Remove(target)
+			_, _ = exec.Command("launchctl", "disable", label).CombinedOutput()
 			return "uninstalled", nil
 		default:
 			return "", fmt.Errorf("unknown-service-action:%s", action)
