@@ -125,3 +125,35 @@ func TestCappedPluginBufferBoundsSubprocessOutput(t *testing.T) {
 		t.Fatalf("capped output = %q, want %q", got, want)
 	}
 }
+
+func TestPluginResolvedEnvDoesNotInheritAgentSecrets(t *testing.T) {
+	t.Setenv("PATH", "/safe/path")
+	t.Setenv("MYSHELL_AGENT_TOKEN", "agent-secret")
+	t.Setenv("MYSHELL_AGENT_HOME", "/private/agent-home")
+	env := pluginResolvedEnv(map[string]any{
+		"resolvedEnv": map[string]any{
+			"PLUGIN_API_KEY": "plugin-secret",
+			"MYSHELL_AGENT_TOKEN": "override-secret",
+			"PATH": "/plugin/bin",
+		},
+	})
+	values := make(map[string]string)
+	for _, item := range env {
+		key, value, found := strings.Cut(item, "=")
+		if found {
+			values[key] = value
+		}
+	}
+	if _, exists := values["MYSHELL_AGENT_TOKEN"]; exists {
+		t.Fatal("agent token leaked into plugin environment")
+	}
+	if _, exists := values["MYSHELL_AGENT_HOME"]; exists {
+		t.Fatal("agent config path leaked into plugin environment")
+	}
+	if values["PLUGIN_API_KEY"] != "plugin-secret" {
+		t.Fatalf("plugin-specific environment was not passed: %#v", values)
+	}
+	if values["PATH"] != "/plugin/bin" {
+		t.Fatalf("plugin PATH override was not applied: %#v", values)
+	}
+}
