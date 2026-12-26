@@ -2,7 +2,6 @@ package ws
 
 import (
 	"bufio"
-	"encoding/binary"
 	"io"
 	"net"
 	"testing"
@@ -43,5 +42,4 @@ func TestPingWritesMaskedControlFrame(t *testing.T) {
 	if string(payload) != "probe" { t.Fatalf("ping payload = %q", payload) }
 	if err := <-done; err != nil { t.Fatal(err) }
 	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil { t.Fatal(err) }
-	_ = binary.BigEndian // assert frame code uses standard wire integer package
 }
