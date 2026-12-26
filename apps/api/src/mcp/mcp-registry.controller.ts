@@ -23,7 +23,8 @@ import { validateStdioServerConfig } from "@myshell/security";
 import { AdminSessionGuard, CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
-import { executeRemoteReadOnlyMcpTool, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { executeRemoteReadOnlyMcpTool, pingRemoteMcpServer, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+
 
 @UseGuards(LocalSessionGuard)
 @Controller("v1/mcp/servers")
@@ -119,6 +120,18 @@ export class McpRegistryController {
       throw new BadRequestException({ error: message });
     }
   }
+
+  @Post(":id/ping")
+  async ping(@CurrentUid() uid: string, @Param("id") id: string) {
+    try {
+      return await pingRemoteMcpServer(uid, id, this.resolveCredential);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "mcp-ping-failed";
+      if (message === "mcp-server-not-found") throw new NotFoundException({ error: message });
+      throw new BadRequestException({ error: message });
+    }
+  }
+
 
   @Get(":id/tools")
   tools(@CurrentUid() uid: string, @Param("id") id: string) {

@@ -385,6 +385,38 @@ export class MyShellStore {
     };
   }
 
+  async connectSimulatedTunnel(
+    userUid: string,
+    deviceId: string,
+  ): Promise<{ ok: boolean; device?: DeviceRecord; error?: string }> {
+    const device = await this.repo.getDevice(userUid, deviceId);
+    if (!device) {
+      return { ok: false, error: "device-not-found" };
+    }
+    if (device.status === "revoked") {
+      return { ok: false, error: "device-revoked" };
+    }
+    const mockSocket = {
+      readyState: 1,
+      send: (_data: string, cb?: (err?: Error) => void) => { cb?.(); },
+      ping: (_data: Buffer, _options?: unknown, cb?: (err?: Error) => void) => { cb?.(); },
+      close: () => {},
+      terminate: () => {},
+      on: () => {},
+      off: () => {},
+      once: () => {},
+    };
+    this.relay.registerAgentSocket(deviceId, userUid, mockSocket as any);
+    const checkedAt = new Date().toISOString();
+    const updated = await this.repo.recordHeartbeat(userUid, deviceId, checkedAt);
+    const baseDevice = updated ?? device;
+    return {
+      ok: true,
+      device: this.withLiveFlag(baseDevice),
+    };
+  }
+
+
   async collectDeviceMetrics(
     userUid: string,
     deviceId: string,

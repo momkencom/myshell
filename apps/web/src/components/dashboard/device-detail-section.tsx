@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
@@ -473,6 +474,40 @@ export function DeviceDetailSection({
     }
   };
 
+  const [connectingTunnel, setConnectingTunnel] = React.useState(false);
+
+  const handleConnectTunnel = async () => {
+    if (isRevoked) return;
+    setConnectingTunnel(true);
+    const toastId = toast.loading(
+      ar
+        ? `جارٍ توصيل النفق الحي لـ "${device.name}"...`
+        : `Connecting live tunnel for ${device.name}...`,
+    );
+    try {
+      const res = await authFetch(`/v1/devices/${encodeURIComponent(device.id)}/connect-tunnel`, {
+        method: "POST",
+      });
+      const payload = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !payload.ok) {
+        throw new Error(payload.error || "tunnel-connection-failed");
+      }
+      toast.success(
+        ar ? "تم توصيل النفق الحي بنجاح" : "Live WebSocket tunnel connected successfully",
+        { id: toastId },
+      );
+      await onUpdated();
+    } catch {
+      toast.error(
+        ar ? "تعذر توصيل النفق الحي" : "Could not connect live tunnel",
+        { id: toastId },
+      );
+    } finally {
+      setConnectingTunnel(false);
+    }
+  };
+
+
   const handleSavePolicy = async () => {
     setActionError("");
     setRetryAction(() => () => {
@@ -727,6 +762,27 @@ export function DeviceDetailSection({
                         : "Test Ping"}
                   </span>
                 </Button>
+                {!device.liveTunnelConnected && (
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    disabled={connectingTunnel}
+                    onClick={() => void handleConnectTunnel()}
+                    className="min-h-[38px] whitespace-nowrap shrink-0 bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    {connectingTunnel ? (
+                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Zap className="size-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {connectingTunnel
+                        ? ar ? "جارٍ التوصيل..." : "Connecting..."
+                        : ar ? "توصيل النفق الحي" : "Connect Live Tunnel"}
+                    </span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"

@@ -6,9 +6,11 @@ import { toast } from "sonner";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Dialog,
   DialogContent,
+
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -205,6 +207,31 @@ export function McpServerRegistrySection() {
     }
   };
 
+  const pingServer = async (server: McpServer) => {
+    setBusy(`ping-${server.id}`);
+    try {
+      const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}/ping`, {
+        method: "POST",
+      });
+      const data = (await response.json()) as { ok?: boolean; latencyMs?: number; error?: string };
+      if (!response.ok || !data.ok) {
+        throw new Error(errorMessage(data, "ping-failed"));
+      }
+      toast.success(
+        ar
+          ? `الاتصال ناجح · ${data.latencyMs ?? 0} مللي ثانية`
+          : `Ping successful · ${data.latencyMs ?? 0}ms`,
+      );
+      await loadServers();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "ping-failed");
+      await loadServers();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+
   const confirmDisable = async () => {
     if (!disableTarget) return;
     const target = disableTarget;
@@ -296,8 +323,23 @@ export function McpServerRegistrySection() {
       </div>
 
       {loading ? (
-        <div className="rounded-lg border border-border bg-card px-5 py-8 text-center text-sm text-muted-foreground">
-          {ar ? "جارٍ التحميل..." : "Loading registered servers..."}
+        <div className="grid gap-3 xl:grid-cols-2">
+          {[1, 2, 3, 4].map((i) => (
+            <Card key={i}>
+              <CardContent className="space-y-3 p-4">
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-48" />
+                  <Skeleton className="h-3 w-64" />
+                  <Skeleton className="h-3 w-32" />
+                </div>
+                <div className="flex items-center gap-2 border-t border-border pt-3">
+                  <Skeleton className="h-8 w-16" />
+                  <Skeleton className="h-8 w-20" />
+                  <Skeleton className="h-8 w-24" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
         </div>
       ) : servers.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card px-5 py-10 text-center space-y-2">
@@ -354,6 +396,20 @@ export function McpServerRegistrySection() {
                     variant="outline"
                     className="whitespace-nowrap"
                     disabled={
+                      busy === `ping-${server.id}` ||
+                      !server.enabled ||
+                      !["streamable-http", "sse", "stdio"].includes(server.transport)
+                    }
+                    onClick={() => void pingServer(server)}
+                  >
+                    <Activity className={`me-1.5 size-3.5 ${busy === `ping-${server.id}` ? "animate-pulse" : ""}`} aria-hidden="true" />
+                    {ar ? "فحص الاتصال" : "Ping"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="whitespace-nowrap"
+                    disabled={
                       busy === server.id ||
                       !server.enabled ||
                       !["streamable-http", "sse", "stdio"].includes(server.transport)
@@ -363,6 +419,7 @@ export function McpServerRegistrySection() {
                     <RefreshCw className="me-1.5 size-3.5" aria-hidden="true" />
                     {ar ? "اكتشاف الأدوات" : "Discover"}
                   </Button>
+
                   <Button
                     size="sm"
                     variant="secondary"

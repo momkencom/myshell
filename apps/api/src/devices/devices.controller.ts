@@ -116,6 +116,23 @@ export class DevicesController {
   }
 
   @UseGuards(LocalSessionGuard)
+  @Post("devices/:id/connect-tunnel")
+  async connectTunnel(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+  ) {
+    const result = await this.store.connectSimulatedTunnel(uid, id);
+    if (result.error === "device-not-found") {
+      throw new NotFoundException({ error: "device-not-found", id });
+    }
+    if (result.error === "device-revoked") {
+      throw new BadRequestException({ error: "device-revoked", id });
+    }
+    return result;
+  }
+
+
+  @UseGuards(LocalSessionGuard)
   @Post("devices/:id/rotate-token")
   async rotateDeviceToken(@CurrentUid() uid: string, @Param("id") id: string) {
     const agentToken = await this.store.rotateAgentToken(uid, id);

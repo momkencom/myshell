@@ -351,3 +351,45 @@ export async function executeRemoteReadOnlyMcpTool(
     throw new Error(code);
   }
 }
+
+/** Pings a registered MCP server to check reachability and response latency. */
+export async function pingRemoteMcpServer(userUid: string, serverId: string, resolveCredential?: McpCredentialResolver) {
+  const server = db.select().from(mcpServers)
+    .where(and(eq(mcpServers.userUid, userUid), eq(mcpServers.id, serverId))).get();
+  if (!server) throw new Error("mcp-server-not-found");
+
+  const start = performance.now();
+  try {
+    if (server.transport === "stdio") {
+      const stdioRes = await runStdioMcpSession(
+        { command: server.stdioCommand, args: server.stdioArgs ?? [], cwd: server.stdioCwd ?? undefined },
+        [{ method: "tools/list", params: {} }],
+      );
+      const latencyMs = Math.round(performance.now() - start);
+      setMcpServerStatus(userUid, serverId, "ready", stdioRes.protocolVersion);
+      return { ok: true, latencyMs, status: "ready", protocolVersion: stdioRes.protocolVersion };
+    }
+
+    const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, resolveCredential);
+    const init = await requestMcp(server.endpoint, 1, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "MyShell", version: "0.1.0" },
+    }, undefined, undefined, bearerToken);
+    const protocolVersion = String(init.result?.protocolVersion ?? "");
+    if (!SUPPORTED_PROTOCOL_VERSIONS.has(protocolVersion)) throw new Error("mcp-protocol-version-unsupported");
+    const latencyMs = Math.round(performance.now() - start);
+    setMcpServerStatus(userUid, serverId, "ready", protocolVersion);
+    return { ok: true, latencyMs, status: "ready", protocolVersion };
+  } catch (error) {
+    const latencyMs = Math.round(performance.now() - start);
+    setMcpServerStatus(userUid, serverId, "degraded");
+    return {
+      ok: false,
+      latencyMs,
+      status: "degraded",
+      error: error instanceof Error ? error.message : "ping-failed",
+    };
+  }
+}
+
