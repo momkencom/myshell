@@ -274,6 +274,11 @@ func validatePluginRepositoryURL(raw string) (*url.URL, error) {
 
 func executePluginInstall(payload map[string]any) ExecutionOutput {
 	sourceType := pluginPayloadString(payload, "sourceType", "")
+	switch sourceType {
+	case "local", "github", "catalog", "package":
+	default:
+		return ExecutionOutput{Allowed: false, Reason: "unsupported-plugin-source-type"}
+	}
 	if sourceType == "local" {
 		cwd, err := pluginWorkingDirectory(payload)
 		if err != nil {
