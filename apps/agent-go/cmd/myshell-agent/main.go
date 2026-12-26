@@ -447,7 +447,7 @@ func cmdRun() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	client := relay.NewClient(creds, config.LoadPolicy)
+	client := relay.NewClient(creds, func() config.DevicePolicy { return config.LoadEffectivePolicy(creds.DeviceID) })
 	client.AgentVersion = agentVersion
 	var store *localdb.Store
 	if s, err := localdb.OpenDefault(); err == nil {
@@ -476,6 +476,9 @@ func cmdRun() error {
 		}
 		restartSelf()
 		cancel()
+	}
+	client.OnPolicySyncError = func(err error) {
+		fmt.Fprintf(os.Stderr, "[%s] policy-sync-error device=%s: %v\\n", time.Now().UTC().Format(time.RFC3339), creds.DeviceID, err)
 	}
 	client.OnState = func(state string) {
 		fmt.Printf("[%s] relay=%s device=%s\n", time.Now().UTC().Format(time.RFC3339), state, creds.DeviceID)
