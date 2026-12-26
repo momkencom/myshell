@@ -23,7 +23,7 @@ import { validateStdioServerConfig } from "@myshell/security";
 import { AdminSessionGuard, CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
-import { executeRemoteReadOnlyMcpTool, pingRemoteMcpServer, refreshRemoteMcpServer } from "./mcp-registry.service.js";
+import { executeRemoteMcpTool, pingRemoteMcpServer, refreshRemoteMcpServer } from "./mcp-registry.service.js";
 
 
 @UseGuards(LocalSessionGuard)
@@ -176,7 +176,11 @@ export class McpRegistryController {
       throw new BadRequestException({ error: "mcp-tool-arguments-must-be-object" });
     }
     try {
-      return await executeRemoteReadOnlyMcpTool(uid, id, toolId, args, this.resolveCredential);
+      return await executeRemoteMcpTool(uid, id, toolId, args, this.resolveCredential, {
+        approvalStore: this.store,
+        ...(process.env["APP_URL"]?.trim() ? { approvalBaseUrl: process.env["APP_URL"].trim() } : {}),
+        requestedBy: "dashboard",
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
       if (message === "mcp-tool-not-found") throw new NotFoundException({ error: message });
