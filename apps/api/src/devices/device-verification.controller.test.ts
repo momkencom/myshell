@@ -188,6 +188,11 @@ describe("DeviceVerificationController", () => {
     expect(tokenRes.verified).toBe(true);
     expect(tokenRes.device.id).toBe(device.id);
 
+    const replacementKey = makeEd25519RawPair();
+    await expect(controller.verifyHeadlessToken(req, `Bearer ${agentToken}`, {
+      publicKey: replacementKey.publicKeyBase64,
+    })).rejects.toThrow();
+
     const ch = await controller.createKeyChallenge(req, { deviceId: device.id });
     expect(ch.challengeNonce).toBeTruthy();
 
