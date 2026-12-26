@@ -1065,9 +1065,9 @@ export class MyShellStore implements OnModuleInit {
         ? ["/"]
         : workspaceAllowedRoots.allowedRoots.length > 0
           ? workspaceAllowedRoots.allowedRoots
-          : platform === "windows"
+          : input.platform === "windows"
             ? ["C:/Users/Public/myshell-ro"]
-            : platform === "darwin"
+            : input.platform === "darwin"
               ? ["/Users/shared/myshell-ro"]
               : ["/srv/myshell-ro", "/var/log"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
