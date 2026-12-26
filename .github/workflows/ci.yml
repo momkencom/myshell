@@ -46,6 +46,10 @@ jobs:
       - name: Cross-compile Go agent for Windows
         working-directory: apps/agent-go
         run: GOOS=windows GOARCH=amd64 go build ./...
+      - name: Verify Windows scheduled-task service support
+        run: |
+          grep -q "buildWindowsAgentScript" apps/agent-go/internal/service/service.go
+          grep -q "schtasks" apps/agent-go/internal/service/service.go
       - name: Race-test Go agent
         working-directory: apps/agent-go
         run: go test -race ./...
