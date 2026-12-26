@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import { eq } from "drizzle-orm";
 import { Injectable, type OnModuleInit } from "@nestjs/common";
 import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
