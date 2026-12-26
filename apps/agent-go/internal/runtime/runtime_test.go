@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,5 +226,37 @@ func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
 	}
 	if !requiresApproval(policy, "unknown") {
 		t.Fatal("unknown risk must fail closed")
+	}
+}
+
+func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if r.Header.Get("X-MyShell-Test") != "present" {
+			t.Errorf("expected forwarded test header")
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		if string(body) != "payload" {
+			t.Errorf("body = %q, want payload", string(body))
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("created"))
+	}))
+	defer server.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"method": "POST",
+		"headers": map[string]string{"X-MyShell-Test": "present"},
+		"body": "payload",
+	})
+	if err != nil { t.Fatal(err) }
+	res := proxyRequest(server.URL, string(payload))
+	if !res.Allowed || !strings.Contains(res.Output, `"status":201`) || !strings.Contains(res.Output, "created") {
+		t.Fatalf("proxy request failed: %+v", res)
 	}
 }
