@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import { eq } from "drizzle-orm";
 import { Injectable, type OnModuleInit } from "@nestjs/common";
-import { executeAgentOperation, sanitizeDeviceMetrics } from "@myshell/agent";
 import type {
   ApprovalDuration,
   ApprovalExecutionPayload,
@@ -44,6 +43,7 @@ import {
   computeApprovalGrantExpiry,
   computeNextScheduleRun,
   evaluateDevicePolicy,
+  executeAgentOperation,
   evaluateScheduleTick,
   inferToolRisk,
   isApprovalGrantActive,
@@ -70,6 +70,7 @@ import {
   readResponseTextLimited,
 } from "../proxy-security.js";
 import { fetchDirectService } from "../proxy-transport.js";
+import { sanitizeDeviceMetrics } from "../devices/device-metrics.js";
 import { runStdioMcpSession } from "../mcp/mcp-stdio-client.js";
 import { expireStaleTunnels, restoreLocalTunnelBroker } from "../mcp/tunnel-broker.js";
 import {
