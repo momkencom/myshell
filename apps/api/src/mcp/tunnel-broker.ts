@@ -406,6 +406,13 @@ export async function openLocalTunnelBroker(params: {
 
   broker.unregisterConnect = params.relay.onDeviceConnect((connectedId) => {
     if (connectedId !== broker.deviceId || broker.closing || Date.now() >= broker.expiresAtMs) return;
+    // A replacement socket is not ready until the Go agent confirms tunnel.open.
+    broker.agentConnected = false;
+    const remainingMs = broker.expiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      void teardownBroker(broker, params.relay, "expired");
+      return;
+    }
     const env = params.relay.createEnvelope(broker.deviceId, {
       toolName: "tunnel.open",
       toolGroup: "tunnels",
@@ -414,7 +421,7 @@ export async function openLocalTunnelBroker(params: {
         tunnelId: broker.tunnelId,
         targetHost: broker.remoteHost,
         targetPort: broker.remotePort,
-        ttlMinutes: Math.max(1, Math.min(120, Math.ceil((broker.expiresAtMs - Date.now()) / 60_000))),
+        ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
       }),
       approvalGranted: true,
       source: "internal" as const,
@@ -428,6 +435,10 @@ export async function openLocalTunnelBroker(params: {
     });
     void params.relay.dispatchToLiveAgent(env, 10_000).then(async (result) => {
       if (broker.closing) return;
+      if (Date.now() >= broker.expiresAtMs) {
+        await teardownBroker(broker, params.relay, "expired");
+        return;
+      }
       broker.agentConnected = Boolean(result.result?.allowed);
       if (broker.agentConnected) {
         await db.update(activeTunnels).set({
@@ -448,7 +459,8 @@ export async function openLocalTunnelBroker(params: {
   server.on("connection", (clientSocket) => {
     if (broker.closing || !broker.agentConnected || Date.now() >= broker.expiresAtMs) {
       clientSocket.destroy();
-      if (!broker.closing) {
+      // Offline is not expiry: retain the listener and reconnect hook until TTL.
+      if (!broker.closing && Date.now() >= broker.expiresAtMs) {
         void teardownBroker(broker, params.relay, "expired");
       }
       return;
