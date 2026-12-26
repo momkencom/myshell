@@ -5,7 +5,7 @@ import type { DeviceRecord } from "@myshell/contracts";
 import { db, devices, activeTunnels, users } from "@myshell/database";
 import { RelayCoordinator } from "@myshell/relay";
 import { eq } from "drizzle-orm";
-import { AgentTunnelManager, probeLoopbackTcpPort, type TunnelStreamOutboundFrame } from "../../../agent/src/tunnel.js";
+import { AgentTunnelManager, probeLoopbackTcpPort, type TunnelStreamOutboundFrame } from "./test-agent-tunnel.js";
 import {
   closeAllTunnelBrokers,
   closeTunnelBroker,
