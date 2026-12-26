@@ -141,13 +141,17 @@ func (c *Client) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		c.emitState("connecting")
+		connectionStartedAt := time.Now()
 		err := c.runOnce(ctx)
 		c.tunnelManager.CloseAll()
 		if ctx.Err() != nil {
 			c.emitState("stopped")
 			return ctx.Err()
 		}
-		if err == nil {
+		// A connection that stayed healthy for a full minute resets the
+		// backoff, so a later transient drop retries promptly instead of
+		// inheriting the maximum delay from an earlier outage.
+		if err == nil || time.Since(connectionStartedAt) >= time.Minute {
 			attempt = 0
 		}
 		c.emitState("disconnected")
