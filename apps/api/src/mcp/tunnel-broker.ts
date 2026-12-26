@@ -299,7 +299,7 @@ export async function openLocalTunnelBroker(params: {
       content: JSON.stringify({ tunnelId }),
       approvalGranted: true,
       source: "internal" as const,
-      policy: params.device.policy,
+      policy: { ...params.device.policy, mode: "restricted" as const, shellEnabled: false },
     });
     await params.relay.dispatchToLiveAgent(cleanupEnv, 4_000).catch(() => undefined);
 
