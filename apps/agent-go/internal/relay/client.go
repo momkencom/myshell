@@ -195,32 +195,48 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 	}()
 
-	// Initial heartbeat + 30s ticker
-	sendHeartbeat := func() {
+	// Application heartbeats keep the server's device liveness current. RFC 6455
+	// pings additionally detect half-open TCP connections where writes appear to
+	// succeed but the peer is no longer reachable.
+	sendHeartbeat := func() error {
 		payload, err := json.Marshal(map[string]any{
 			"type":         "heartbeat",
 			"agentVersion": c.resolvedVersion(),
 			"metrics":      metrics.Collect(),
 		})
-		if err == nil {
-			_ = conn.WriteText(payload)
-		}
+		if err != nil { return err }
+		return conn.WriteText(payload)
 	}
-	sendHeartbeat()
+	if err := sendHeartbeat(); err != nil { return err }
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		t := time.NewTicker(25 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-done:
 				return
+			case <-ctx.Done():
+				return
 			case <-t.C:
-				sendHeartbeat()
+				if err := sendHeartbeat(); err != nil {
+					_ = conn.Close(1011, "heartbeat-write-failed")
+					return
+				}
+				if err := conn.Ping([]byte("myshell-agent")); err != nil {
+					_ = conn.Close(1011, "websocket-ping-failed")
+					return
+				}
 			}
 		}
 	}()
 
 	for {
+		// The server's WebSocket implementation automatically answers control
+		// pings. A missing pong/read for 75s is treated as a dead relay and the
+		// outer Run loop reconnects with bounded exponential backoff.
+		if err := conn.SetReadDeadline(time.Now().Add(75 * time.Second)); err != nil {
+			return err
+		}
 		raw, err := conn.ReadText()
 		if err != nil {
 			return err
