@@ -56,14 +56,14 @@ Extend the existing SQLite/Drizzle schema with reversible, additive migrations. 
 A capability is visible as ready only after provider discovery and health checks succeed. Code merge requires typecheck, unit/integration tests, build, security checks and human review. Production rollout remains a separate explicitly authorized action.
 
 
-## Implemented remote registry slice (feature branch)
+## Implemented remote registry slice
 
 The first remote-provider slice is implemented in `apps/api/src/mcp/mcp-registry.service.ts` and `mcp-registry.controller.ts`:
 
 - Workspace-scoped server registration/list/disable and manual refresh are available under `/v1/mcp/servers`.
-- Streamable HTTP initialization negotiates a supported protocol version and persists paginated `tools/list` snapshots plus schema versions. SSRF protection is applied at registration and again by the DNS-pinned direct transport on each request.
-- Discovered tools default to `enabled=false`, `risk=unknown`. Only an authenticated administrator can classify and enable a tool as `read`; enabling `write` or `destructive` is rejected until the approval workflow is connected.
-- Enabled read-only tools are exposed by the primary MCP HTTP endpoint only to tokens with `connections:read`, using namespaced identifiers `myshell.remote_mcp.<server-id>.<tool-id>`. Calls are dispatched to the registered server and execution history is persisted.
+- Streamable HTTP and legacy HTTP+SSE initialization negotiate supported protocol versions and persist paginated `tools/list` snapshots plus schema versions. Direct HTTP requests use DNS pinning, SSRF validation, redirect blocking and abort propagation.
+- Discovered tools default to `enabled=false`, `risk=unknown`. Only an authenticated administrator can change tool policy. Write/destructive calls are gated by exact owner grants scoped to the server, tool version and risk; a queued write revalidates its grant immediately before dispatch.
+- Enabled read-only tools are exposed by the primary MCP HTTP endpoint only to tokens with `connections:read`, using namespaced identifiers `myshell.remote_mcp.<server-id>.<tool-id>`. Dashboard execution supports synchronous calls and optional asynchronous queueing, status listing and cancellation.
 - Provider output and audit payloads are bounded and passed through field-based and pattern-based secret redaction.
 
-This is not yet a general remote tool execution engine: SSE, authenticated credential resolution, remote write approvals, cancellation/streaming and durable async execution are not implemented. The current call adapter is synchronous and restricted to explicitly classified read-only tools.
+Async execution currently uses an in-process dispatcher, not a distributed durable worker queue. On API restart, queued/running records are marked failed and raw arguments are never replayed. Terminal state transitions and queued-work claims are atomic so late callbacks cannot overwrite cancellation. Async `stdio` execution and a distributed job broker remain out of scope.

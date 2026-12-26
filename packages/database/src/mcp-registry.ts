@@ -260,8 +260,57 @@ export function recordMcpToolExecution(input: {
       durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
       completedAt: input.completedAt ?? null,
     },
+    // Execution state is monotonic: late worker callbacks cannot overwrite terminal states.
+    where: inArray(mcpToolExecutions.status, ["queued", "running"]),
   }).run();
   return id;
+}
+
+/** Claims queued work exactly once; cancelled or already-started work cannot reach the provider. */
+export function startMcpToolExecution(input: { id: string; userUid: string; serverId: string; startedAt?: string }) {
+  const result = db.update(mcpToolExecutions).set({
+    status: "running",
+    startedAt: input.startedAt ?? new Date().toISOString(),
+  }).where(and(
+    eq(mcpToolExecutions.id, input.id),
+    eq(mcpToolExecutions.userUid, input.userUid),
+    eq(mcpToolExecutions.serverId, input.serverId),
+    eq(mcpToolExecutions.status, "queued"),
+  )).run();
+  return result.changes === 1;
+}
+
+/** Atomically transitions only an in-flight execution to a terminal state. */
+export function transitionMcpToolExecution(input: {
+  id: string;
+  userUid: string;
+  serverId: string;
+  status: "completed" | "failed" | "cancelled" | "timed_out";
+  argumentsRedacted: Record<string, unknown>;
+  resultRedacted?: Record<string, unknown>;
+  errorCode?: string;
+  durationMs?: number;
+  completedAt?: string;
+}) {
+  const args = JSON.stringify(input.argumentsRedacted);
+  const resultJson = input.resultRedacted === undefined ? null : JSON.stringify(input.resultRedacted);
+  if (Buffer.byteLength(args, "utf8") > 128 * 1024 || (resultJson && Buffer.byteLength(resultJson, "utf8") > 512 * 1024)) {
+    throw new Error("mcp-execution-record-too-large");
+  }
+  const result = db.update(mcpToolExecutions).set({
+    status: input.status,
+    argumentsRedacted: input.argumentsRedacted,
+    resultRedacted: input.resultRedacted ?? null,
+    errorCode: input.errorCode?.slice(0, 128) ?? null,
+    durationMs: input.durationMs === undefined ? null : Math.max(0, Math.floor(input.durationMs)),
+    completedAt: input.completedAt ?? new Date().toISOString(),
+  }).where(and(
+    eq(mcpToolExecutions.id, input.id),
+    eq(mcpToolExecutions.userUid, input.userUid),
+    eq(mcpToolExecutions.serverId, input.serverId),
+    inArray(mcpToolExecutions.status, ["queued", "running"]),
+  )).run();
+  return result.changes === 1;
 }
 
 export function setDiscoveredMcpToolPolicy(input: {
