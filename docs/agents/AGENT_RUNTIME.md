@@ -68,7 +68,7 @@ The API-managed self-hosted host connector uses the same Go binary, an isolated 
 - Plugin child processes do not inherit the connector's complete environment.
 - Browser destinations resolving to private, loopback, link-local, metadata or reserved IP ranges are rejected unless the explicit local-browsing policy applies; metadata and link-local ranges remain blocked.
 - Secrets and sensitive command output are redacted before persistence or return.
-- The agent never exposes its device token or private identity key to model-facing tools.
+- The relay protocol never places the device bearer token or private identity key in model-facing payloads; local command access remains governed by device policy and approval.
 
 ## Validation
 
