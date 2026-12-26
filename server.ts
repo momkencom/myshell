@@ -1,5 +1,6 @@
 import "reflect-metadata";
 import { fork, type ChildProcess } from "node:child_process";
+import { createPublicKey, randomUUID, verify as cryptoVerify } from "node:crypto";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -7,6 +8,7 @@ import type { Duplex } from "node:stream";
 import express from "express";
 import next from "next";
 import { getResponseSecurityHeaders } from "./apps/api/src/security/http-headers.js";
+import { computeEd25519Fingerprint, consumeChallenge, createDeviceKeyChallenge, getDevicePublicKey, getPendingChallenge } from "@myshell/database";
 import { isMcpReadOnlyMode, setMcpReadOnlyMode } from "./packages/security/src/index.js";
 import { createMcpHttpHandler } from "./apps/api/src/mcp/mcp-http.handler.js";
 import { RateLimitExceededError } from "./apps/api/src/auth/rate-limit.js";
@@ -35,6 +37,26 @@ import {
 const HOST = "0.0.0.0";
 const PORT = 3000;
 const dev = process.env.NODE_ENV !== "production";
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+function verifyAgentSocketProof(publicKeyBase64: string, messageBase64: string, signatureBase64: string): boolean {
+  try {
+    const publicBytes = Buffer.from(publicKeyBase64, "base64");
+    const message = Buffer.from(messageBase64, "base64");
+    const signature = Buffer.from(signatureBase64, "base64");
+    if (publicBytes.length !== 32 || signature.length !== 64 || message.length === 0 || message.length > 4096) {
+      return false;
+    }
+    const key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, publicBytes]),
+      format: "der",
+      type: "spki",
+    });
+    return cryptoVerify(null, message, key, signature);
+  } catch {
+    return false;
+  }
+}
 
 if (process.argv.includes("--readonly") || process.argv.includes("--read-only")) {
   process.env["MYSHELL_READONLY"] = "true";
@@ -452,60 +474,160 @@ async function bootstrap() {
           : undefined;
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        store.relay.registerAgentSocket(verified.deviceId, verified.userUid, ws);
-        void store.recordAgentHeartbeat(verified.deviceId, undefined, headerAgentVersion);
-        setTimeout(() => {
-          void store.flushQueuedJobsForDevice(verified.deviceId).catch((err) => {
-            console.error("Failed to flush queued jobs for device:", err);
-          });
-        }, 250);
+        const activateAuthenticatedSocket = () => {
+          store.relay.registerAgentSocket(verified.deviceId, verified.userUid, ws);
+          void store.recordAgentHeartbeat(verified.deviceId, undefined, headerAgentVersion);
+          setTimeout(() => {
+            void store.flushQueuedJobsForDevice(verified.deviceId).catch((err) => {
+              console.error("Failed to flush queued jobs for device:", err);
+            });
+          }, 250);
 
-        ws.on("message", (raw) => {
-          try {
-            const msg = JSON.parse(raw.toString()) as {
-              type?: string;
-              metrics?: unknown;
-              agentVersion?: unknown;
-              payload?: LiveAgentResponsePayload;
-              tunnelId?: string;
-              streamId?: string;
-              chunkBase64?: string;
-              reason?: string;
-              error?: string;
-            };
-            if (msg.type === "heartbeat") {
-              store.relay.touchAgentHeartbeat(verified.deviceId);
-              const heartbeatVersion =
-                typeof msg.agentVersion === "string" ? msg.agentVersion.trim() : headerAgentVersion;
-              void store.recordAgentHeartbeat(verified.deviceId, msg.metrics, heartbeatVersion);
-              return;
+          ws.on("message", (raw) => {
+            try {
+              const msg = JSON.parse(raw.toString()) as {
+                type?: string;
+                metrics?: unknown;
+                agentVersion?: unknown;
+                payload?: LiveAgentResponsePayload;
+                tunnelId?: string;
+                streamId?: string;
+                chunkBase64?: string;
+                reason?: string;
+                error?: string;
+              };
+              if (msg.type === "heartbeat") {
+                store.relay.touchAgentHeartbeat(verified.deviceId);
+                const heartbeatVersion =
+                  typeof msg.agentVersion === "string" ? msg.agentVersion.trim() : headerAgentVersion;
+                void store.recordAgentHeartbeat(verified.deviceId, msg.metrics, heartbeatVersion);
+                return;
+              }
+              if (msg.type === "result" && msg.payload?.requestId) {
+                store.relay.handleAgentResponse(verified.deviceId, msg.payload);
+                return;
+              }
+              if (
+                (msg.type === "tunnel_stream_ready" ||
+                  msg.type === "tunnel_stream_data" ||
+                  msg.type === "tunnel_stream_close" ||
+                  msg.type === "tunnel_stream_error") &&
+                typeof msg.tunnelId === "string" &&
+                typeof msg.streamId === "string"
+              ) {
+                store.relay.handleTunnelStreamMessage(verified.deviceId, msg as TunnelStreamFrame);
+              }
+            } catch {
+              // Ignore malformed agent message
             }
-            if (msg.type === "result" && msg.payload?.requestId) {
-              store.relay.handleAgentResponse(verified.deviceId, msg.payload);
-              return;
-            }
-            if (
-              (msg.type === "tunnel_stream_ready" ||
-                msg.type === "tunnel_stream_data" ||
-                msg.type === "tunnel_stream_close" ||
-                msg.type === "tunnel_stream_error") &&
-              typeof msg.tunnelId === "string" &&
-              typeof msg.streamId === "string"
-            ) {
-              store.relay.handleTunnelStreamMessage(verified.deviceId, msg as TunnelStreamFrame);
-            }
-          } catch {
-            // Ignore malformed agent message
+          });
+
+          ws.on("close", () => {
+            store.relay.unregisterAgentSocket(verified.deviceId, ws);
+          });
+          ws.on("error", () => {
+            store.relay.unregisterAgentSocket(verified.deviceId, ws);
+          });
+        };
+
+        const deviceKey = getDevicePublicKey(verified.deviceId);
+        const capabilities = typeof req.headers["x-myshell-agent-capabilities"] === "string"
+          ? req.headers["x-myshell-agent-capabilities"].split(",").map((value) => value.trim())
+          : [];
+        const supportsSocketProof = capabilities.includes("ws-pop-v1");
+        if (!deviceKey?.publicKey) {
+          if (process.env["MYSHELL_AGENT_WS_POP_REQUIRED"] === "true") {
+            ws.close(4403, "device-proof-key-required");
+            return;
+          }
+          ws.send(JSON.stringify({ type: "device_proof_not_required", reason: "legacy-device-key-unbound" }));
+          activateAuthenticatedSocket();
+          return;
+        }
+        if (!supportsSocketProof) {
+          if (process.env["MYSHELL_AGENT_WS_POP_REQUIRED"] === "true") {
+            ws.close(4403, "agent-upgrade-required");
+            return;
+          }
+          ws.send(JSON.stringify({ type: "device_proof_not_required", reason: "legacy-agent-capability" }));
+          activateAuthenticatedSocket();
+          return;
+        }
+
+        const challenge = createDeviceKeyChallenge({
+          deviceId: verified.deviceId,
+          hostname: verified.deviceId,
+          platform: "linux",
+          publicKey: deviceKey.publicKey,
+          publicKeyFingerprint: deviceKey.publicKeyFingerprint ?? computeEd25519Fingerprint(deviceKey.publicKey),
+        });
+        const connectionId = randomUUID();
+        const proofMessage = Buffer.from(JSON.stringify({
+          protocol: "myshell-agent-ws-pop-v1",
+          audience: "myshell-agent-relay",
+          deviceId: verified.deviceId,
+          connectionId,
+          challengeId: challenge.id,
+          nonce: challenge.challengeNonce,
+          expiresAt: challenge.expiresAt,
+        })).toString("base64");
+
+        let proofSettled = false;
+        const proofTimeout = setTimeout(() => {
+          if (proofSettled) return;
+          proofSettled = true;
+          consumeChallenge(challenge.id);
+          ws.close(4408, "device-proof-timeout");
+        }, 10_000);
+        proofTimeout.unref();
+        ws.once("close", () => {
+          clearTimeout(proofTimeout);
+          if (!proofSettled) {
+            proofSettled = true;
+            consumeChallenge(challenge.id);
           }
         });
-
-        ws.on("close", () => {
-          store.relay.unregisterAgentSocket(verified.deviceId, ws);
+        ws.send(JSON.stringify({
+          type: "device_proof_challenge",
+          challengeId: challenge.id,
+          messageBase64: proofMessage,
+          expiresAt: challenge.expiresAt,
+        }));
+        ws.once("message", (raw) => {
+          try {
+            const response = JSON.parse(raw.toString()) as {
+              type?: string;
+              challengeId?: string;
+              signature?: string;
+            };
+            const pending = getPendingChallenge(challenge.id);
+            const valid = !proofSettled &&
+              response.type === "device_proof" &&
+              response.challengeId === challenge.id &&
+              typeof response.signature === "string" &&
+              pending?.status === "pending" &&
+              pending.deviceId === verified.deviceId &&
+              pending.challengeNonce === challenge.challengeNonce &&
+              Date.parse(challenge.expiresAt) > Date.now() &&
+              verifyAgentSocketProof(deviceKey.publicKey!, proofMessage, response.signature);
+            if (!valid || !consumeChallenge(challenge.id)) {
+              proofSettled = true;
+              clearTimeout(proofTimeout);
+              ws.close(4401, "device-proof-invalid");
+              return;
+            }
+            proofSettled = true;
+            clearTimeout(proofTimeout);
+            ws.send(JSON.stringify({ type: "device_proof_ok", connectionId }));
+            activateAuthenticatedSocket();
+          } catch {
+            proofSettled = true;
+            clearTimeout(proofTimeout);
+            consumeChallenge(challenge.id);
+            ws.close(4401, "device-proof-malformed");
+          }
         });
-        ws.on("error", () => {
-          store.relay.unregisterAgentSocket(verified.deviceId, ws);
-        });
-      });
+      });;
     } catch {
       socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
       socket.destroy();
