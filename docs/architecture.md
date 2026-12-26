@@ -27,6 +27,6 @@ Failures are fail-closed and distinguish rejected, timed out, unknown execution 
 
 ## Go Connector Agent parity
 - The production server image packages the Go agent binary at `/usr/local/bin/myshell-agent`; `MYSHELL_AGENT_BINARY` may override its location. Development can use `go run ./cmd/myshell-agent run`.
-- Plugin transports include loopback-only HTTP, HTTP MCP, stdio MCP and dual HTTP/stdio MCP. Plugin install/start/restart/stop/health/log/uninstall operations are supervised without shell interpolation.
+- Plugin transports include loopback-only HTTP, HTTP MCP, stdio MCP and dual HTTP/stdio MCP. Plugin install/start/restart/stop/health/log/uninstall operations are supervised without shell interpolation. Git repository sources are HTTPS-only and host-allowlisted, plugin updates revalidate the Git origin, subprocess output is capped, and child processes receive a restricted environment that excludes agent credentials.
 - Backup archives retain the TypeScript-compatible `MSHBK1` envelope: scrypt (N=16384, r=8, p=1), AES-256-GCM, gzip and SHA-256 verification. SQLite snapshots use `VACUUM INTO`; filesystem archives skip symlinks and enforce size/file-count bounds.
-- Browser navigation rejects private, loopback and metadata destinations (unless local browsing is explicitly enabled; metadata/link-local targets remain blocked), applies CDP blocked-URL rules to subrequests, and caps sessions at three with idle expiry.
+- Browser navigation rejects private, loopback, metadata and reserved destinations (unless local browsing is explicitly enabled; metadata/link-local and special-use ranges remain blocked), fails closed on unresolved public hostnames, applies CDP blocked-URL rules to subrequests, and caps sessions at three with idle expiry.
