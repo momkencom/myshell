@@ -337,8 +337,8 @@ export async function openLocalTunnelBroker(params: {
     expiresAtMs,
     server,
     streams: new Map(),
-    bytesForwarded: 0,
-    lastActivityAt: createdAt,
+    bytesForwarded: params.restoreRecord?.bytesForwarded ?? 0,
+    lastActivityAt: params.restoreRecord?.lastActivityAt ?? createdAt,
     expiryTimer: setTimeout(() => {
       void teardownBroker(broker, params.relay, "expired");
     }, ttlCheck.ttlMinutes * 60_000),
@@ -555,9 +555,9 @@ export async function openLocalTunnelBroker(params: {
     status: "active",
     ttlMinutes: ttlCheck.ttlMinutes,
     expiresAt,
-    bytesForwarded: 0,
+    bytesForwarded: params.restoreRecord?.bytesForwarded ?? 0,
     activeConnections: 0,
-    lastActivityAt: createdAt,
+    lastActivityAt: params.restoreRecord?.lastActivityAt ?? createdAt,
     errorMessage: null,
     createdByActor: params.actor,
     createdAt,
@@ -582,6 +582,33 @@ export async function openLocalTunnelBroker(params: {
     probeLatencyMs,
     ...(probeError ? { probeError } : {}),
   };
+}
+
+export async function restoreLocalTunnelBroker(params: {
+  record: typeof activeTunnels.$inferSelect;
+  device: DeviceRecord;
+  relay: RelayCoordinator;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const remainingMs = params.record.expiresAt
+    ? Date.parse(params.record.expiresAt) - Date.now()
+    : 0;
+  if (params.record.status !== "active" || remainingMs <= 0) {
+    return { ok: false, error: "tunnel-not-restorable" };
+  }
+  if (liveBrokers.has(params.record.id)) return { ok: true };
+  const result = await openLocalTunnelBroker({
+    uid: params.record.userUid,
+    actor: params.record.createdByActor,
+    device: params.device,
+    relay: params.relay,
+    localPort: params.record.localPort,
+    remoteHost: params.record.remoteHost,
+    remotePort: params.record.remotePort,
+    ttlMinutes: Math.max(1, Math.min(120, Math.ceil(remainingMs / 60_000))),
+    protocol: params.record.protocol,
+    restoreRecord: params.record,
+  });
+  return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
 export async function closeTunnelBroker(
