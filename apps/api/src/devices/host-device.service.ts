@@ -291,6 +291,7 @@ export class HostDeviceService implements OnModuleDestroy {
     this.activeDeviceId = deviceId;
     try {
       await this.refreshGoAgentPolicy(userUid, deviceId, policyFile, platform, goAgentHome);
+      if (this.activeDeviceId !== deviceId) throw new Error("host-device-missing-or-revoked");
     } catch (error) {
       this.activeDeviceId = undefined;
       throw error;
