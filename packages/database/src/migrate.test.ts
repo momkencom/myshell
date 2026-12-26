@@ -33,17 +33,17 @@ describe("SQLite migration runner", () => {
   it("closes the legacy implicit workspace-wide default and preserves explicit Allow All", () => {
     database.exec(`
       CREATE TABLE users (uid TEXT PRIMARY KEY);
-      INSERT INTO users (uid) VALUES ("legacy-default"), ("explicit-all");
+      INSERT INTO users (uid) VALUES ('legacy-default'), ('explicit-all');
       CREATE TABLE workspace_settings (
         user_uid TEXT PRIMARY KEY NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
         trust_level INTEGER NOT NULL DEFAULT 3,
         allowed_roots TEXT NOT NULL DEFAULT '["/app/applet", "/"]',
         allowed_roots_mode TEXT NOT NULL DEFAULT 'all',
-        updated_at TEXT NOT NULL DEFAULT "now"
+        updated_at TEXT NOT NULL DEFAULT 'now'
       );
-      INSERT INTO workspace_settings (user_uid) VALUES ("legacy-default");
+      INSERT INTO workspace_settings (user_uid) VALUES ('legacy-default');
       INSERT INTO workspace_settings (user_uid, allowed_roots, allowed_roots_mode)
-        VALUES ("explicit-all", '["/"]', "all");
+        VALUES ('explicit-all', '["/"]', 'all');
     `);
     const migration = readFileSync(
       new URL("./migrations/0031_workspace_filesystem_defaults_closed.sql", import.meta.url),
