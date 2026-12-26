@@ -200,6 +200,9 @@ importers:
 
   packages/security:
     dependencies:
+      '@myshell/contracts':
+        specifier: '*'
+        version: link:../contracts
       '@myshell/platform-adapters':
         specifier: '*'
         version: link:../platform-adapters
