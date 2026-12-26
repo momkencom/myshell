@@ -1,14 +1,14 @@
 package service
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"strconv"
-	"encoding/xml"
+	"strings"
 )
 
 const serviceName = "myshell-agent"
