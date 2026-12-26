@@ -160,12 +160,22 @@ describe("HostDeviceService", () => {
         serverUrl: string;
         deviceId: string;
         agentToken: string;
+        publicKey: string;
+        publicKeyFingerprint: string;
       };
       expect(goCreds).toMatchObject({
         serverUrl: "http://127.0.0.1:3456",
         deviceId: enrolled.device.id,
       });
       expect(goCreds.agentToken.startsWith("msh_dev_")).toBe(true);
+      expect(Buffer.from(goCreds.publicKey, "base64")).toHaveLength(32);
+      expect(goCreds.publicKeyFingerprint).toMatch(/^SHA256:/);
+      const goIdentity = JSON.parse(fs.readFileSync(path.join(goAgentHome, "identity.json"), "utf8")) as {
+        publicKey: string;
+        privateKey: string;
+      };
+      expect(goIdentity.publicKey).toBe(goCreds.publicKey);
+      expect(Buffer.from(goIdentity.privateKey, "base64")).toHaveLength(64);
       const goPolicy = JSON.parse(fs.readFileSync(path.join(goAgentHome, "policy.json"), "utf8")) as {
         mode: string;
         shellEnabled: boolean;
