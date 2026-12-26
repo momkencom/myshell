@@ -66,7 +66,7 @@ function resolveOAuthScopes(raw: unknown, defaultAll: boolean): string[] {
   if (raw === undefined && defaultAll) return [...ALL_SCOPES];
   let values: unknown[];
   if (typeof raw === "string") {
-    values = raw.trim() ? raw.trim().split(/[\\s,]+/).filter(Boolean) : [];
+    values = raw.trim() ? raw.trim().split(/[\s,]+/).filter(Boolean) : [];
   } else if (Array.isArray(raw)) {
     values = raw;
   } else {
