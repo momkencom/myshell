@@ -3332,7 +3332,13 @@ export class MyShellSqliteRepository {
       const now = new Date().toISOString();
       await db
         .insert(workspaceSettings)
-        .values({ userUid, trustLevel: level, updatedAt: now })
+        .values({
+          userUid,
+          trustLevel: level,
+          allowedRoots: [],
+          allowedRootsMode: "paths",
+          updatedAt: now,
+        })
         .onConflictDoUpdate({
           target: workspaceSettings.userUid,
           set: { trustLevel: level, updatedAt: now },
