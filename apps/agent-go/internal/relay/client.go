@@ -176,7 +176,13 @@ func (c *Client) emitState(state string) {
 	}
 }
 
-func (c *Client) completeSocketProof(conn *ws.Conn) error {
+type socketProofConn interface {
+	SetReadTimeout(time.Duration) error
+	ReadText() ([]byte, error)
+	WriteText([]byte) error
+}
+
+func (c *Client) completeSocketProof(conn socketProofConn) error {
 	if err := conn.SetReadTimeout(15 * time.Second); err != nil {
 		return err
 	}
