@@ -31,6 +31,48 @@ func makeApprovalToken(signingKey string, deviceID string, toolName string, nonc
 	return encodedPayload + "." + encodedSig
 }
 
+func TestBrowserURLValidationBlocksPrivateAndMetadataTargets(t *testing.T) {
+	t.Setenv("MYSHELL_ALLOW_LOCAL_BROWSER", "false")
+	for _, raw := range []string{
+		"http://127.0.0.1/",
+		"http://10.0.0.1/",
+		"http://172.16.0.1/",
+		"http://192.168.1.1/",
+		"http://169.254.169.254/",
+		"http://metadata.google.internal/",
+		"http://metadata/",
+		"http://[::1]/",
+	} {
+		if err := validateBrowserURL(raw); err == nil || err.Error() != "ssrf-blocked-host" {
+			t.Fatalf("expected SSRF block for %q, got %v", raw, err)
+		}
+	}
+	if err := validateBrowserURL("https://8.8.8.8/"); err != nil {
+		t.Fatalf("expected public IP to pass validation: %v", err)
+	}
+}
+
+func TestBrowserURLLocalOverrideNeverAllowsMetadataOrLinkLocal(t *testing.T) {
+	t.Setenv("MYSHELL_ALLOW_LOCAL_BROWSER", "true")
+	if err := validateBrowserURL("http://127.0.0.1/"); err != nil {
+		t.Fatalf("local browser override should permit loopback: %v", err)
+	}
+	for _, raw := range []string{"http://169.254.169.254/", "http://metadata.google.internal/"} {
+		if err := validateBrowserURL(raw); err == nil || err.Error() != "ssrf-blocked-host" {
+			t.Fatalf("metadata and link-local destinations must remain blocked: %q => %v", raw, err)
+		}
+	}
+}
+
+func TestBrowserURLRejectsCredentialsAndNonHTTPProtocols(t *testing.T) {
+	if err := validateBrowserURL("https://user:pass@example.com/"); err == nil {
+		t.Fatal("expected URL credentials to be rejected")
+	}
+	if err := validateBrowserURL("file:///etc/passwd"); err == nil || err.Error() != "unsupported-url-scheme" {
+		t.Fatalf("expected unsupported scheme rejection, got %v", err)
+	}
+}
+
 func TestResolveConfinedPath(t *testing.T) {
 	root := t.TempDir()
 	allowed := filepath.Join(root, "workspace")
