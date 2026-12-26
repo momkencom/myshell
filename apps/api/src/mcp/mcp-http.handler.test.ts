@@ -1250,19 +1250,11 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     const cmdExecJson = (await cmdExecRes.json()) as {
       result?: { isError?: boolean; content?: Array<{ text: string }> };
     };
-    expect(cmdExecJson.result?.isError).toBeFalsy();
-    expect(JSON.parse(cmdExecJson.result?.content?.[0]?.text ?? "{}")).toMatchObject({
-      exitCode: 0,
-      stdout: "up 4 days\n",
-    });
-    expect(dispatchMcpToolCall).toHaveBeenLastCalledWith(
+    expect(cmdExecJson.result?.isError).toBe(true);
+    expect(cmdExecJson.result?.content?.[0]?.text).toContain("privileged-requires-owner-approval");
+    expect(dispatchMcpToolCall).not.toHaveBeenCalledWith(
       "user-a",
-      expect.objectContaining({
-        deviceId: remoteDevice.id,
-        toolName: "command.exec",
-        command: "uptime",
-        path: "/remote/only/workspace",
-      }),
+      expect.objectContaining({ toolName: "command.exec" }),
     );
 
     const badCwdRes = await fetch(endpoint, {
@@ -1550,7 +1542,7 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       }),
     });
     const runCmdJson = (await runCmdRes.json()) as { result?: { content?: Array<{ text: string }> } };
-    expect(runCmdJson.result?.content?.[0]?.text).toContain("up 5 days");
+    expect(runCmdJson.result?.content?.[0]?.text).toContain("privileged-requires-owner-approval");
 
     // 3. Switch to --readonly mode and verify tools/list and tools/call
     setMcpReadOnlyMode(true);
