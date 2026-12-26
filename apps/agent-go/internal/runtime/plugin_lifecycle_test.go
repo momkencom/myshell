@@ -167,12 +167,10 @@ func TestResolvePluginSubdirectoryRejectsSymlinkEscape(t *testing.T) {
 }
 
 func TestPluginInstallRejectsUnknownSourceType(t *testing.T) {
-	result := Execute(ExecutionInput{
-		ToolName: "plugin.install",
-		Risk: "write",
-		ApprovalGranted: true,
-		Policy: config.DevicePolicy{Mode: "full", ShellEnabled: true},
-		PluginPayload: map[string]any{"pluginId": "bad-source", "slug": "bad-source", "sourceType": "unknown"},
+	result := executePluginInstall(map[string]any{
+		"pluginId": "bad-source",
+		"slug": "bad-source",
+		"sourceType": "unknown",
 	})
 	if result.Allowed || result.Reason != "unsupported-plugin-source-type" {
 		t.Fatalf("unknown plugin source type was not rejected: %+v", result)
