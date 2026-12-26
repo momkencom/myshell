@@ -53,6 +53,11 @@ jobs:
           test ! -e apps/agent
           test -f apps/agent-go/cmd/myshell-agent/main.go
           node -e 'const p=require("./package.json"); if (!p.scripts.agent.includes("apps/agent-go")) process.exit(1)'
+      - name: Verify host connector binds Go agent PoP identity
+        run: |
+          grep -q "ensureGoAgentIdentity" apps/api/src/devices/host-device.service.ts
+          grep -q "publicKeyFingerprint" apps/api/src/devices/host-device.service.ts
+          if grep -R "@myshell/agent" apps/api packages/security; then exit 1; fi
       - run: pnpm typecheck
       - run: pnpm --filter @myshell/web build
       - run: pnpm exec playwright install --with-deps chromium
