@@ -11,6 +11,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -868,12 +870,147 @@ func skillsUninstall(name string) ExecutionOutput {
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
+func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
+	host, _ := payload["httpHost"].(string)
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-host-must-be-loopback"}
+	}
+	port := 0
+	switch v := payload["httpPort"].(type) {
+	case float64:
+		port = int(v)
+	case int:
+		port = v
+	case int64:
+		port = int(v)
+	case string:
+		port, _ = strconv.Atoi(v)
+	}
+	if port < 1 || port > 65535 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-port-required"}
+	}
+	rawPath := "/"
+	method := "GET"
+	var body io.Reader
+	if mcp {
+		if p, ok := payload["mcpEndpointPath"].(string); ok && strings.TrimSpace(p) != "" {
+			rawPath = p
+		} else {
+			rawPath = "/mcp"
+		}
+		toolName, _ := payload["toolName"].(string)
+		if strings.TrimSpace(toolName) == "" {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-tool-name-required"}
+		}
+		args, _ := payload["toolArguments"].(map[string]any)
+		data, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": toolName, "arguments": args},
+		})
+		if err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-request-encode-failed"}
+		}
+		method = "POST"
+		body = bytes.NewReader(data)
+	} else {
+		args, _ := payload["toolArguments"].(map[string]any)
+		if v, ok := args["method"].(string); ok && strings.TrimSpace(v) != "" {
+			method = strings.ToUpper(strings.TrimSpace(v))
+		}
+		switch method {
+		case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+		default:
+			return ExecutionOutput{Allowed: false, Reason: "invalid-http-method"}
+		}
+		if v, ok := args["path"].(string); ok && strings.TrimSpace(v) != "" {
+			rawPath = v
+		}
+		if args["body"] != nil && method != "GET" && method != "HEAD" {
+			data, err := json.Marshal(args["body"])
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: "plugin-request-encode-failed"}
+			}
+			body = bytes.NewReader(data)
+		}
+	}
+	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\\x00") {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: rawPath}
+	if strings.HasPrefix(rawPath, "/") {
+		u.Path = rawPath
+	} else {
+		u.Path = "/" + rawPath
+	}
+	if rawQuery, ok := payload["resolvedQueryParams"].(map[string]any); ok {
+		q := u.Query()
+		for key, value := range rawQuery {
+			if text, ok := value.(string); ok {
+				q.Set(key, text)
+			}
+		}
+		u.RawQuery = q.Encode()
+	}
+	req, err := http.NewRequest(method, u.String(), body)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-request"}
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if headers, ok := payload["resolvedHeaders"].(map[string]any); ok {
+		for key, value := range headers {
+			text, ok := value.(string)
+			if !ok || strings.ContainsAny(key+text, "\r\n") {
+				return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-header"}
+			}
+			req.Header.Set(key, text)
+		}
+	}
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-request-failed"}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes+1))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-read-failed"}
+	}
+	if len(data) > MaxOutputBytes {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-too-large"}
+	}
+	if resp.StatusCode >= 400 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-status-" + strconv.Itoa(resp.StatusCode)}
+	}
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+}
+
 func executePluginTool(input ExecutionInput) ExecutionOutput {
 	pluginID := ""
 	if v, ok := input.PluginPayload["pluginId"].(string); ok {
 		pluginID = v
 	}
 	switch input.ToolName {
+	case "plugin.invoke":
+		transport, _ := input.PluginPayload["transport"].(string)
+		switch transport {
+		case "local-http":
+			return executePluginHTTP(input.PluginPayload, false)
+		case "http-mcp", "dual-http-mcp":
+			return executePluginHTTP(input.PluginPayload, true)
+		default:
+			return ExecutionOutput{Allowed: false, Reason: "plugin-transport-not-implemented"}
+		}
 	case "plugin.discover-local", "plugin.discover":
 		snap := discovery.Scan("")
 		out, _ := json.Marshal(map[string]any{
