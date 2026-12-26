@@ -6,9 +6,20 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
+	"strconv"
 	"sync"
 	"time"
 )
+
+const (
+	MaxAgentTunnels       = 16
+	MaxStreamsPerTunnel   = 32
+	MaxTunnelTTLMinutes   = 120
+	MaxTunnelChunkBytes   = 64 * 1024
+)
+
+var tunnelIDPattern = regexp.MustCompile(`^tun-[a-zA-Z0-9_-]{4,48}$`)
 
 type TunnelOutboundFrame struct {
 	Type        string `json:"type"`
@@ -27,8 +38,10 @@ type TunnelInboundFrame struct {
 }
 
 type tunnelBinding struct {
-	tunnelID string
-	port     int
+	tunnelID  string
+	port      int
+	expiresAt time.Time
+	timer     *time.Timer
 }
 
 type TunnelManager struct {
@@ -44,37 +57,72 @@ func NewTunnelManager() *TunnelManager {
 	}
 }
 
-func (m *TunnelManager) Open(tunnelID string, remotePort int) (string, error) {
+func validLoopbackHost(host string) bool {
+	switch host {
+	case "", "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *TunnelManager) Open(tunnelID, targetHost string, remotePort, ttlMinutes int) (string, error) {
+	if !tunnelIDPattern.MatchString(tunnelID) {
+		return "", fmt.Errorf("invalid-tunnel-id")
+	}
+	if !validLoopbackHost(targetHost) {
+		return "", fmt.Errorf("tunnel-target-must-be-loopback")
+	}
 	if remotePort < 1024 || remotePort > 65535 {
-		return "", fmt.Errorf("invalid-tunnel-port:%d", remotePort)
+		return "", fmt.Errorf("invalid-tunnel-port")
 	}
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", remotePort), 3*time.Second)
-	if err != nil {
-		return "", fmt.Errorf("tunnel-target-unreachable:%w", err)
+	if ttlMinutes == 0 {
+		ttlMinutes = 15
 	}
-	_ = conn.Close()
+	if ttlMinutes < 1 || ttlMinutes > MaxTunnelTTLMinutes {
+		return "", fmt.Errorf("invalid-tunnel-ttl")
+	}
 
 	m.mu.Lock()
-	m.bindings[tunnelID] = tunnelBinding{tunnelID: tunnelID, port: remotePort}
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	for id, binding := range m.bindings {
+		if !binding.expiresAt.After(now) {
+			m.closeLocked(id)
+		}
+	}
+	if _, exists := m.bindings[tunnelID]; !exists && len(m.bindings) >= MaxAgentTunnels {
+		return "", fmt.Errorf("max-active-tunnels-reached")
+	}
+	m.closeLocked(tunnelID)
+	expiresAt := now.Add(time.Duration(ttlMinutes) * time.Minute)
+	binding := tunnelBinding{tunnelID: tunnelID, port: remotePort, expiresAt: expiresAt}
+	binding.timer = time.AfterFunc(time.Until(expiresAt), func() { m.Close(tunnelID) })
+	m.bindings[tunnelID] = binding
 	out, _ := json.Marshal(map[string]any{
-		"open":       true,
-		"tunnelId":   tunnelID,
-		"remotePort": remotePort,
+		"ok": true, "tunnelId": tunnelID, "targetHost": "127.0.0.1",
+		"targetPort": remotePort, "expiresAt": expiresAt.UTC().Format(time.RFC3339),
 	})
 	return string(out), nil
 }
 
-func (m *TunnelManager) Close(tunnelID string) string {
-	m.mu.Lock()
+func (m *TunnelManager) closeLocked(tunnelID string) {
+	if binding, ok := m.bindings[tunnelID]; ok && binding.timer != nil {
+		binding.timer.Stop()
+	}
 	delete(m.bindings, tunnelID)
 	prefix := tunnelID + ":"
-	for k, c := range m.streams {
-		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-			_ = c.Close()
-			delete(m.streams, k)
+	for key, conn := range m.streams {
+		if len(key) >= len(prefix) && key[:len(prefix)] == prefix {
+			_ = conn.Close()
+			delete(m.streams, key)
 		}
 	}
+}
+
+func (m *TunnelManager) Close(tunnelID string) string {
+	m.mu.Lock()
+	m.closeLocked(tunnelID)
 	m.mu.Unlock()
 	out, _ := json.Marshal(map[string]any{"closed": true, "tunnelId": tunnelID})
 	return string(out)
@@ -82,19 +130,17 @@ func (m *TunnelManager) Close(tunnelID string) string {
 
 func (m *TunnelManager) Probe(remotePort int) (string, error) {
 	if remotePort < 1 || remotePort > 65535 {
-		return "", fmt.Errorf("invalid-port:%d", remotePort)
+		return "", fmt.Errorf("invalid-port")
 	}
 	start := time.Now()
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", remotePort), 2*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(remotePort)), 2*time.Second)
 	if err != nil {
-		out, _ := json.Marshal(map[string]any{"reachable": false, "port": remotePort, "error": err.Error()})
+		out, _ := json.Marshal(map[string]any{"reachable": false, "port": remotePort, "error": "loopback-target-unreachable"})
 		return string(out), nil
 	}
 	_ = conn.Close()
 	out, _ := json.Marshal(map[string]any{
-		"reachable": true,
-		"port":      remotePort,
-		"latencyMs": time.Since(start).Milliseconds(),
+		"reachable": true, "port": remotePort, "latencyMs": time.Since(start).Milliseconds(),
 	})
 	return string(out), nil
 }
@@ -102,9 +148,12 @@ func (m *TunnelManager) Probe(remotePort int) (string, error) {
 func (m *TunnelManager) CloseAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for k, c := range m.streams {
-		_ = c.Close()
-		delete(m.streams, k)
+	for id := range m.bindings {
+		m.closeLocked(id)
+	}
+	for key, conn := range m.streams {
+		_ = conn.Close()
+		delete(m.streams, key)
 	}
 	m.bindings = map[string]tunnelBinding{}
 }
@@ -114,42 +163,65 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 	switch frame.Type {
 	case "tunnel_stream_open":
 		m.mu.Lock()
-		b, ok := m.bindings[frame.TunnelID]
-		m.mu.Unlock()
-		if !ok {
-			send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "tunnel-not-open"})
+		binding, ok := m.bindings[frame.TunnelID]
+		if !ok || !binding.expiresAt.After(time.Now()) {
+			if ok { m.closeLocked(frame.TunnelID) }
+			m.mu.Unlock()
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "tunnel-not-active"})
 			return
 		}
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", b.port), 5*time.Second)
+		if _, exists := m.streams[key]; exists {
+			m.mu.Unlock()
+			return
+		}
+		streamCount := 0
+		prefix := frame.TunnelID + ":"
+		for streamKey := range m.streams {
+			if len(streamKey) >= len(prefix) && streamKey[:len(prefix)] == prefix { streamCount++ }
+		}
+		if streamCount >= MaxStreamsPerTunnel {
+			m.mu.Unlock()
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "max-tunnel-streams-reached"})
+			return
+		}
+		port := binding.port
+		m.mu.Unlock()
+
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 5*time.Second)
 		if err != nil {
-			send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "dial-failed"})
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "dial-failed"})
 			return
 		}
 		m.mu.Lock()
+		current, stillActive := m.bindings[frame.TunnelID]
+		if !stillActive || !current.expiresAt.After(time.Now()) || m.streams[key] != nil {
+			m.mu.Unlock()
+			_ = conn.Close()
+			send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "tunnel-not-active"})
+			return
+		}
 		m.streams[key] = conn
 		m.mu.Unlock()
+
+		send(TunnelOutboundFrame{Type: "tunnel_stream_ready", TunnelID: frame.TunnelID, StreamID: frame.StreamID})
 		go func() {
 			buf := make([]byte, 32*1024)
 			for {
-				n, err := conn.Read(buf)
+				n, readErr := conn.Read(buf)
 				if n > 0 {
 					send(TunnelOutboundFrame{
-						Type:        "tunnel_stream_data",
-						TunnelID:    frame.TunnelID,
-						StreamID:    frame.StreamID,
-						ChunkBase64: base64.StdEncoding.EncodeToString(buf[:n]),
+						Type: "tunnel_stream_data", TunnelID: frame.TunnelID,
+						StreamID: frame.StreamID, ChunkBase64: base64.StdEncoding.EncodeToString(buf[:n]),
 					})
 				}
-				if err != nil {
-					if err != io.EOF {
-						send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "read-error"})
-					} else {
-						send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "eof"})
-					}
+				if readErr != nil {
+					reason := "read-error"
+					if readErr == io.EOF { reason = "remote-eof" }
 					m.mu.Lock()
-					delete(m.streams, key)
+					if m.streams[key] == conn { delete(m.streams, key) }
 					m.mu.Unlock()
 					_ = conn.Close()
+					send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: reason})
 					return
 				}
 			}
@@ -157,24 +229,36 @@ func (m *TunnelManager) HandleStreamFrame(frame TunnelInboundFrame, send func(Tu
 
 	case "tunnel_stream_data":
 		m.mu.Lock()
-		conn, ok := m.streams[key]
+		conn := m.streams[key]
 		m.mu.Unlock()
-		if !ok || frame.ChunkBase64 == "" {
-			return
-		}
+		if conn == nil || frame.ChunkBase64 == "" { return }
 		data, err := base64.StdEncoding.DecodeString(frame.ChunkBase64)
-		if err != nil {
+		if err != nil || len(data) > MaxTunnelChunkBytes {
+			_ = conn.Close()
+			m.mu.Lock()
+			if m.streams[key] == conn { delete(m.streams, key) }
+			m.mu.Unlock()
+			send(TunnelOutboundFrame{Type: "tunnel_stream_error", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "invalid-stream-data"})
 			return
 		}
-		_, _ = conn.Write(data)
+		for len(data) > 0 {
+			n, writeErr := conn.Write(data)
+			if writeErr != nil || n == 0 {
+				_ = conn.Close()
+				m.mu.Lock()
+				if m.streams[key] == conn { delete(m.streams, key) }
+				m.mu.Unlock()
+				send(TunnelOutboundFrame{Type: "tunnel_stream_close", TunnelID: frame.TunnelID, StreamID: frame.StreamID, Reason: "write-error"})
+				return
+			}
+			data = data[n:]
+		}
 
 	case "tunnel_stream_close":
 		m.mu.Lock()
-		conn, ok := m.streams[key]
+		conn := m.streams[key]
 		delete(m.streams, key)
 		m.mu.Unlock()
-		if ok {
-			_ = conn.Close()
-		}
+		if conn != nil { _ = conn.Close() }
 	}
 }
