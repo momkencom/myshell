@@ -235,10 +235,17 @@ describe("DeviceVerificationController", () => {
       .where(eq(deviceVerifications.id, challenge.challengeId))
       .run();
 
-    await expect(controller.verifyKeyChallenge(req, {
+    const rejection = await controller.verifyKeyChallenge(req, {
       challengeId: challenge.challengeId,
       signature: kp.signNonce(challenge.challengeNonce),
-    })).rejects.toThrow(/challenge-expired/);
+    }).then(
+      () => { throw new Error("expected expired challenge to be rejected"); },
+      (error: unknown) => error,
+    );
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as { getResponse?: () => unknown }).getResponse?.()).toEqual({
+      error: "challenge-expired",
+    });
   });
 
   it("allows only one concurrent verification of a PoP challenge", async () => {
