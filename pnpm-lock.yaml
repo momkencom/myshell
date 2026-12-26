@@ -153,9 +153,6 @@ importers:
 
   apps/api:
     dependencies:
-      '@myshell/agent':
-        specifier: '*'
-        version: link:../agent
       '@myshell/contracts':
         specifier: '*'
         version: link:../../packages/contracts
@@ -216,7 +213,11 @@ importers:
         specifier: '*'
         version: link:../contracts
 
-  packages/security: {}
+  packages/security:
+    dependencies:
+      '@myshell/platform-adapters':
+        specifier: '*'
+        version: link:../platform-adapters
 
 packages:
 
