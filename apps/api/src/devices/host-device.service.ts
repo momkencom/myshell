@@ -288,8 +288,20 @@ export class HostDeviceService implements OnModuleDestroy {
       deviceId,
       agentToken,
     });
-    await this.refreshGoAgentPolicy(userUid, deviceId, policyFile, platform, goAgentHome);
-    const launch = this.resolveGoAgentLaunch();
+    this.activeDeviceId = deviceId;
+    try {
+      await this.refreshGoAgentPolicy(userUid, deviceId, policyFile, platform, goAgentHome);
+    } catch (error) {
+      this.activeDeviceId = undefined;
+      throw error;
+    }
+    let launch: { command: string; args: string[]; cwd?: string };
+    try {
+      launch = this.resolveGoAgentLaunch();
+    } catch (error) {
+      this.activeDeviceId = undefined;
+      throw error;
+    }
     const child = spawn(launch.command, launch.args, {
       ...(launch.cwd ? { cwd: launch.cwd } : {}),
       env: { ...process.env, MYSHELL_AGENT_HOME: goAgentHome },
@@ -302,6 +314,8 @@ export class HostDeviceService implements OnModuleDestroy {
       if (this.localProcess === child) {
         this.localProcess = undefined;
         this.activeDeviceId = undefined;
+        if (this.policyRefreshTimer) clearInterval(this.policyRefreshTimer);
+        this.policyRefreshTimer = undefined;
       }
       console.error("Unable to start Go host connector agent:", error.message);
     });
