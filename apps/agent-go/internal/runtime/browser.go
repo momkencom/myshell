@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"net/url"
 	"os/exec"
 	"strings"
@@ -83,8 +84,11 @@ func validateBrowserURL(raw string) error {
 func browserNetworkBlockPatterns() []string {
 	patterns := []string{"*://metadata/*", "*://metadata.google.internal/*", "*://169.254.*/*", "*://[fe80:*]/*"}
 	if os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") != "true" {
-		patterns = append(patterns, "*://localhost/*", "*://*.localhost/*", "*://127.*/*", "*://10.*/*", "*://192.168.*/*",
-			"*://172.1[6-9].*/*", "*://172.2[0-9].*/*", "*://172.3[0-1].*/*", "*://[::1]/*", "*://[fc*]/*", "*://[fd*]/*")
+		patterns = append(patterns, "*://localhost/*", "*://*.localhost/*", "*://0.0.0.0/*", "*://127.*/*", "*://10.*/*", "*://192.168.*/*",
+			"*://[::1]/*", "*://[fc*]/*", "*://[fd*]/*")
+		for second := 16; second <= 31; second++ {
+			patterns = append(patterns, fmt.Sprintf("*://172.%d.*/*", second))
+		}
 	}
 	return patterns
 }
