@@ -98,7 +98,13 @@ func TestTunnelConcurrentStreamOpensRespectPerTunnelLimit(t *testing.T) {
 			manager.HandleStreamFrame(TunnelInboundFrame{
 				Type: "tunnel_stream_open", TunnelID: "tun-concurrent",
 				StreamID: fmt.Sprintf("stream-%02d", i),
-			}, func(frame TunnelOutboundFrame) { frames <- frame })
+			}, func(frame TunnelOutboundFrame) {
+					// Only the synchronous open result is part of this assertion.
+					// Stream reader goroutines may emit data/close frames later.
+					if frame.Type == "tunnel_stream_ready" || frame.Type == "tunnel_stream_error" {
+						frames <- frame
+					}
+				})
 		}(i)
 	}
 	close(start)
