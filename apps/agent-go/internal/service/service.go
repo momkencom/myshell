@@ -77,7 +77,7 @@ NoNewPrivileges=true
 %s
 [Install]
 WantedBy=%s
-`, strconv.Quote(exe), wantedBy, environmentLine)
+`, strconv.Quote(exe), environmentLine, wantedBy)
 		if err := os.WriteFile(target, []byte(unit), 0o644); err != nil { return "", err }
 		reloadArgs := append(append([]string{}, args...), "daemon-reload")
 		if out, err := exec.Command("systemctl", reloadArgs...).CombinedOutput(); err != nil {
