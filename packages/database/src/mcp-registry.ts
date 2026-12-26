@@ -292,6 +292,11 @@ export function transitionMcpToolExecution(input: {
   durationMs?: number;
   completedAt?: string;
 }) {
+  const args = JSON.stringify(input.argumentsRedacted);
+  const resultJson = input.resultRedacted === undefined ? null : JSON.stringify(input.resultRedacted);
+  if (Buffer.byteLength(args, "utf8") > 128 * 1024 || (resultJson && Buffer.byteLength(resultJson, "utf8") > 512 * 1024)) {
+    throw new Error("mcp-execution-record-too-large");
+  }
   const result = db.update(mcpToolExecutions).set({
     status: input.status,
     argumentsRedacted: input.argumentsRedacted,
