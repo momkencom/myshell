@@ -51,7 +51,7 @@ func minimumRiskForTool(input runtime.ExecutionInput) string {
 	switch input.ToolName {
 	case "metrics.snapshot", "agent.version",
 		"browser.navigate", "browser.extract", "browser.screenshot",
-		"proxy.probe", "files.list", "files.read", "files.search",
+		"proxy.probe", "files.list", "files.read", "files.search", "system.updates",
 		"backup.verify", "tunnel.probe", "skills.list", "skills.load",
 		"plugin.health", "plugin.check-prereqs", "plugin.discover-local",
 		"plugin.discover", "plugin.logs":
@@ -72,7 +72,7 @@ func minimumRiskForTool(input runtime.ExecutionInput) string {
 		case "POST", "PUT", "PATCH": return "write"
 		default: return "privileged"
 		}
-	case "command.exec", "system.updates", "agent.upgrade", "plugin.invoke":
+	case "command.exec", "agent.upgrade", "plugin.invoke":
 		return "privileged"
 	default:
 		return "privileged"
