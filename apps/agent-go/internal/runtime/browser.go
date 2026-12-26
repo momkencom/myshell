@@ -117,9 +117,15 @@ func validateBrowserURL(raw string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	ips, lookupErr := net.DefaultResolver.LookupIP(ctx, "ip", host)
-	if lookupErr == nil {
-		for _, ip := range ips {
-			if browserIPBlocked(ip, allowLocal) { return errors.New("ssrf-blocked-host") }
+	if lookupErr != nil || len(ips) == 0 {
+		if allowLocal {
+			return nil
+		}
+		return errors.New("browser-host-resolution-failed")
+	}
+	for _, ip := range ips {
+		if browserIPBlocked(ip, allowLocal) {
+			return errors.New("ssrf-blocked-host")
 		}
 	}
 	return nil
