@@ -364,7 +364,7 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		return finalize(filesDelete(input.Policy, input.Path))
 
 	case "proxy.probe", "proxy.http_request":
-		return finalize(proxyRequest(input.URL))
+		return finalize(proxyRequest(input.URL, input.Content))
 
 	case "tunnel.open":
 		if input.TunnelManager == nil {
@@ -629,12 +629,40 @@ func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
-func proxyRequest(rawURL string) ExecutionOutput {
+func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-url"}
 	}
+	var payload struct {
+		Method  string            `json:"method"`
+		Headers map[string]string `json:"headers"`
+		Body    string            `json:"body"`
+	}
+	if strings.TrimSpace(rawPayload) != "" {
+		if err := json.Unmarshal([]byte(rawPayload), &payload); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-payload"}
+		}
+	}
+	method := strings.ToUpper(strings.TrimSpace(payload.Method))
+	if method == "" { method = http.MethodGet }
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+	default:
+		return ExecutionOutput{Allowed: false, Reason: "unsupported-proxy-method"}
+	}
+	req, err := http.NewRequest(method, rawURL, strings.NewReader(payload.Body))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-request"}
+	}
+	for name, value := range payload.Headers {
+		if strings.EqualFold(name, "host") || strings.EqualFold(name, "content-length") ||
+			strings.EqualFold(name, "transfer-encoding") || strings.EqualFold(name, "connection") {
+			continue
+		}
+		req.Header.Set(name, value)
+	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(rawURL)
+	resp, err := client.Do(req)
 	if err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
