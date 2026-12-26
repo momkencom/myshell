@@ -227,6 +227,7 @@ describe("HostDeviceService", () => {
     const policyFile = path.join(tmp, ".host-agent-policy.json");
 
     const store = new MyShellStore();
+    expect(await store.getWorkspaceAllowedRoots(uid)).toEqual({ allowedRoots: [], mode: "paths" });
     await store.setWorkspaceTrustLevel(uid, 4);
 
     const service = new HostDeviceService(store);
