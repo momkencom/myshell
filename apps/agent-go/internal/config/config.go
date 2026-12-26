@@ -146,14 +146,14 @@ func RelayWebSocketURL(serverURL string) string {
 	u := NormalizeServerURL(serverURL)
 	switch {
 	case strings.HasPrefix(u, "https://"):
-		return "wss://" + strings.TrimPrefix(u, "https://") + "/agent-relay"
+		return "wss://" + strings.TrimPrefix(u, "https://") + "/ws/agent"
 	case strings.HasPrefix(u, "http://"):
-		return "ws://" + strings.TrimPrefix(u, "http://") + "/agent-relay"
+		return "ws://" + strings.TrimPrefix(u, "http://") + "/ws/agent"
 	default:
-		if strings.HasSuffix(u, "/agent-relay") {
+		if strings.HasSuffix(u, "/ws/agent") {
 			return u
 		}
-		return u + "/agent-relay"
+		return u + "/ws/agent"
 	}
 }
 
