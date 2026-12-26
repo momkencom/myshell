@@ -228,6 +228,12 @@ export class DeviceVerificationController {
     }
 
     if (found.publicKey && found.challengeNonce) {
+      if (
+        !found.challengeExpiresAt ||
+        Date.parse(found.challengeExpiresAt) <= Date.now()
+      ) {
+        throw new UnauthorizedException({ error: "device-proof-challenge-expired" });
+      }
       const signature = typeof body?.signature === "string" ? body.signature.trim() : "";
       if (!signature) {
         return {
@@ -493,7 +499,9 @@ export class DeviceVerificationController {
       throw new UnauthorizedException({ error: "invalid-ed25519-signature" });
     }
 
-    consumeChallenge(challenge.id);
+    if (!consumeChallenge(challenge.id)) {
+      throw new BadRequestException({ error: "challenge-invalid-or-expired" });
+    }
     if (challenge.deviceId) {
       updateDeviceVerificationMetadata({
         deviceId: challenge.deviceId,
