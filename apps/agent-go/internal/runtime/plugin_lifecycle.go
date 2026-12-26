@@ -182,7 +182,7 @@ func pluginLogsResult(pluginID string) ExecutionOutput {
 	pluginMu.Lock()
 	lines := append([]string(nil), pluginLogs[pluginID]...)
 	pluginMu.Unlock()
-	out, _ := jsonMarshal(map[string]any{"lines": lines})
+	out, _ := json.Marshal(map[string]any{"lines": lines})
 	return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 }
 
@@ -240,6 +240,8 @@ func executePluginInstall(payload map[string]any) ExecutionOutput {
 				}
 				logs = append(logs, strings.TrimSpace(stdout), strings.TrimSpace(stderr))
 			}
+		} else if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+			return ExecutionOutput{Allowed: false, Reason: err.Error()}
 		}
 	} else if err := os.MkdirAll(pluginDir, 0o700); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
