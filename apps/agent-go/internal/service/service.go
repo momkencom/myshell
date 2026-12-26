@@ -150,7 +150,7 @@ func buildWindowsAgentScript(configDir, executable string) string {
 }
 
 func buildWindowsTaskCreateArgs(scriptPath string) []string {
-	action := fmt.Sprintf("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"%s\\"", scriptPath)
+	action := "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + "\"" + scriptPath + "\""
 	return []string{"/Create", "/F", "/SC", "ONLOGON", "/TN", windowsTaskName, "/TR", action}
 }
 func xmlEscape(value string) string {
