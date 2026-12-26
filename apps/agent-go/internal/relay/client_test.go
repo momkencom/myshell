@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"myshell/agent-go/internal/runtime"
+	"myshell/agent-go/internal/config"
 )
 
 func TestIsValidExecuteEnvelopeEnforcesMinimumRisk(t *testing.T) {
@@ -68,5 +69,33 @@ func TestMinimumRiskForProxyMethods(t *testing.T) {
 func TestMinimumRiskForSystemUpdatesIsRead(t *testing.T) {
 	if got := minimumRiskForTool(runtime.ExecutionInput{ToolName: "system.updates"}); got != "read" {
 		t.Fatalf("system.updates risk = %s, want read", got)
+	}
+}
+
+func TestInternalApprovalIsRestrictedToTunnelLifecycle(t *testing.T) {
+	client := NewClient(config.Credentials{DeviceID: "device-1"}, func() config.DevicePolicy {
+		return config.DefaultPolicy()
+	})
+	base := ExecuteEnvelope{
+		RequestID: "req_123e4567-e89b-12d3-a456-426614174000",
+		DeviceID: "device-1",
+		ExpiresAt: time.Now().Add(time.Minute).Format(time.RFC3339),
+		Payload: runtime.ExecutionInput{ToolName: "tunnel.open", ToolGroup: "tunnels", Risk: "write", Source: "internal", ApprovalGranted: true},
+	}
+	if !client.approvalGranted(base) {
+		t.Fatal("trusted internal tunnel.open should accept gateway approval")
+	}
+	base.Payload.ToolName = "tunnel.close"
+	if !client.approvalGranted(base) {
+		t.Fatal("trusted internal tunnel.close should accept gateway approval")
+	}
+	base.Payload.ToolName = "command.exec"
+	if client.approvalGranted(base) {
+		t.Fatal("internal approval must not bypass approval for command.exec")
+	}
+	base.Payload.ToolName = "tunnel.open"
+	base.Payload.Source = "mcp"
+	if client.approvalGranted(base) {
+		t.Fatal("user-originated tunnel.open must not inherit internal approval")
 	}
 }
