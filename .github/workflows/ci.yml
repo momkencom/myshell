@@ -281,7 +281,7 @@ jobs:
             -H "Cookie: myshell_session=$SESSION_COOKIE" \
             --data '{"label":"CI Linux Agent","targetPlatform":"linux"}')"
           test "$pairing_status" = "201"
-          PAIRING_CODE="$(node -e 'const d=require("/tmp/myshell-pairing.json"); const c=d.pairingSession?.code; if(!/^MSH-[0-9]{4}-[A-HJ-NP-Z2-9]{10}$/.test(c??"")) process.exit(1); process.stdout.write(c)')"
+          PAIRING_CODE="$(node -e 'const d=require("/tmp/myshell-pairing.json"); const c=d.pairingSession?.code; if(!/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{5}$/.test(c??"")) process.exit(1); process.stdout.write(c)')"
 
           echo "smoke: atomically enroll exactly one agent for a one-time code"
           for n in 1 2; do
