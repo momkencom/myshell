@@ -13,11 +13,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -938,7 +938,7 @@ func executePluginHTTP(payload map[string]any, mcp bool) ExecutionOutput {
 			body = bytes.NewReader(data)
 		}
 	}
-	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\\x00") {
+	if strings.Contains(rawPath, "..") || strings.ContainsAny(rawPath, "\r\n\x00") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
 	}
 	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: rawPath}
