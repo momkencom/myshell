@@ -2415,7 +2415,7 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const name = typeof params.name === "string" ? params.name : "";
         const args = isRecord(params.arguments) ? params.arguments : {};
-        const remoteMatch = /^myshell\\.remote_mcp\\.([0-9a-f-]{36})\\.([0-9a-f-]{36})$/i.exec(name);
+        const remoteMatch = /^myshell\.remote_mcp\.([0-9a-f-]{36})\.([0-9a-f-]{36})$/i.exec(name);
         if (remoteMatch) {
           const remoteRecord = getDiscoveredMcpToolForExecution(verified.userUid, remoteMatch[1]!, remoteMatch[2]!);
           if (!remoteRecord) {
