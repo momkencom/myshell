@@ -4,7 +4,7 @@ WORKDIR /src/apps/agent-go
 COPY apps/agent-go/go.mod apps/agent-go/go.sum ./
 RUN go mod download
 COPY apps/agent-go/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/myshell-agent ./cmd/myshell-agent
+RUN mkdir -p /out && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/myshell-agent ./cmd/myshell-agent
 
 FROM node:24-bookworm-slim
 
