@@ -531,25 +531,18 @@ async function bootstrap() {
         };
 
         const deviceKey = getDevicePublicKey(verified.deviceId);
-        const capabilities = typeof req.headers["x-myshell-agent-capabilities"] === "string"
-          ? req.headers["x-myshell-agent-capabilities"].split(",").map((value) => value.trim())
-          : [];
-        const supportsSocketProof = capabilities.includes("ws-pop-v1");
+        if (deviceKey?.status === "revoked") {
+          ws.close(4403, "device-revoked");
+          return;
+        }
         if (!deviceKey?.publicKey) {
           if (process.env["MYSHELL_AGENT_WS_POP_REQUIRED"] === "true") {
             ws.close(4403, "device-proof-key-required");
             return;
           }
+          // Explicit compatibility path for pre-key enrollments only. Devices
+          // with a bound key always prove possession, regardless of client claims.
           ws.send(JSON.stringify({ type: "device_proof_not_required", reason: "legacy-device-key-unbound" }));
-          activateAuthenticatedSocket();
-          return;
-        }
-        if (!supportsSocketProof) {
-          if (process.env["MYSHELL_AGENT_WS_POP_REQUIRED"] === "true") {
-            ws.close(4403, "agent-upgrade-required");
-            return;
-          }
-          ws.send(JSON.stringify({ type: "device_proof_not_required", reason: "legacy-agent-capability" }));
           activateAuthenticatedSocket();
           return;
         }
@@ -610,7 +603,8 @@ async function bootstrap() {
               pending.challengeNonce === challenge.challengeNonce &&
               Date.parse(challenge.expiresAt) > Date.now() &&
               verifyAgentSocketProof(deviceKey.publicKey!, proofMessage, response.signature);
-            if (!valid || !consumeChallenge(challenge.id)) {
+            const consumed = consumeChallenge(challenge.id);
+            if (!valid || !consumed) {
               proofSettled = true;
               clearTimeout(proofTimeout);
               ws.close(4401, "device-proof-invalid");
