@@ -82,7 +82,7 @@ func LoadEffectivePolicy(deviceID string) DevicePolicy {
 // MergePolicy treats local policy as a hard ceiling: cloud settings can only
 // narrow permissions, never expand them.
 func MergePolicy(local, cloud DevicePolicy) DevicePolicy {
-	rank := map[string]int{"read-only": 0, "workspace": 1, "full": 2}
+	rank := map[string]int{"read-only": 0, "workspace": 1, "restricted": 1, "full": 2}
 	localMode, lok := rank[local.Mode]
 	cloudMode, cok := rank[cloud.Mode]
 	if !lok {
