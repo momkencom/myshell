@@ -9,6 +9,7 @@ import {
   setMcpServerStatus,
   getDiscoveredMcpToolForExecution,
   recordMcpToolExecution,
+  startMcpToolExecution,
   transitionMcpToolExecution,
   type DiscoveredMcpTool,
 } from "@myshell/database";
@@ -655,11 +656,8 @@ export async function executeRemoteMcpTool(
     userUid, serverId, toolId, ...(deviceId ? { deviceId } : {}),
     status: "running", argumentsRedacted: safeArgs, startedAt,
   });
-  if (options.executionId) {
-    recordMcpToolExecution({
-      id: executionId, userUid, serverId, toolId, ...(deviceId ? { deviceId } : {}),
-      status: "running", argumentsRedacted: safeArgs, startedAt,
-    });
+  if (options.executionId && !startMcpToolExecution({ id: executionId, userUid, serverId, startedAt })) {
+    throw new Error("mcp-execution-not-active");
   }
 
   try {
