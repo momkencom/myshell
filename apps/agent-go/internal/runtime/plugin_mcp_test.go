@@ -121,7 +121,7 @@ func TestCappedPluginBufferBoundsSubprocessOutput(t *testing.T) {
 	if err != nil || written != 10 {
 		t.Fatalf("Write returned n=%d err=%v", written, err)
 	}
-	if got, want := buffer.String(), "01234\\n...[output truncated]"; got != want {
+	if got, want := buffer.String(), "01234\n...[output truncated]"; got != want {
 		t.Fatalf("capped output = %q, want %q", got, want)
 	}
 }
