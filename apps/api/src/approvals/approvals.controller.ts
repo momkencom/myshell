@@ -14,6 +14,7 @@ import {
 import type { ApprovalDuration } from "@myshell/contracts";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import { executeApprovedRemoteMcpTool } from "../mcp/mcp-registry.service.js";
 
 const VALID_DURATIONS = new Set<ApprovalDuration>(["once", "for_1h", "always"]);
 
@@ -39,6 +40,11 @@ export class ApprovalsController {
     return { grant: revoked };
   }
 
+  private resolveCredential = async (uid: string, ref: string) =>
+    ref.startsWith("vault:/")
+      ? this.store.getDecryptedVaultSecretByPath(uid, ref)
+      : this.store.getDecryptedVaultSecret(uid, ref);
+
   @Post(":id/approve")
   async approve(
     @CurrentUid() uid: string,
@@ -51,6 +57,26 @@ export class ApprovalsController {
     }
     const result = await this.store.resolveApproval(uid, id, "approved", duration);
     if (!result.approval) throw new NotFoundException({ error: "approval-not-found", id });
+    const payload = result.approval.payload;
+    if (payload?.source === "remote_mcp") {
+      if (!payload.remoteMcpServerId || !payload.remoteMcpToolId || !payload.remoteMcpToolVersion || !payload.remoteMcpArguments) {
+        throw new BadRequestException({ error: "remote-mcp-approval-payload-invalid" });
+      }
+      try {
+        const remoteMcpExecution = await executeApprovedRemoteMcpTool(
+          uid,
+          payload.remoteMcpServerId,
+          payload.remoteMcpToolId,
+          payload.remoteMcpToolVersion,
+          result.approval.risk,
+          payload.remoteMcpArguments,
+          this.resolveCredential,
+        );
+        return { ...result, remoteMcpExecution };
+      } catch (error) {
+        throw new BadRequestException({ error: error instanceof Error ? error.message : "remote-mcp-approved-execution-failed" });
+      }
+    }
     return result;
   }
 
