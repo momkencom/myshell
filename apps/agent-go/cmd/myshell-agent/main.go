@@ -478,7 +478,7 @@ func cmdRun() error {
 		cancel()
 	}
 	client.OnPolicySyncError = func(err error) {
-		fmt.Fprintf(os.Stderr, "[%s] policy-sync-error device=%s: %v\\n", time.Now().UTC().Format(time.RFC3339), creds.DeviceID, err)
+		fmt.Fprintf(os.Stderr, "[%s] policy-sync-error device=%s: %v\n", time.Now().UTC().Format(time.RFC3339), creds.DeviceID, err)
 	}
 	client.OnState = func(state string) {
 		fmt.Printf("[%s] relay=%s device=%s\n", time.Now().UTC().Format(time.RFC3339), state, creds.DeviceID)
