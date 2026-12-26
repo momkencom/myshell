@@ -115,7 +115,7 @@ describe("remote MCP discovery service", () => {
       }
       throw new Error("unexpected-method");
     });
-    const sse = registerMcpServer({ userUid: uid, name: "sse-test", transport: "sse", endpoint: "https://mcp.example.test/sse" })!;
+    const sse = registerMcpServer({ userUid: uid, name: "sse-response-test", transport: "streamable-http", endpoint: "https://mcp.example.test/mcp" })!;
     const result = await refreshRemoteMcpServer(uid, sse.id);
     expect(result.discoveredToolsCount).toBe(1);
     expect(listDiscoveredMcpTools(uid, sse.id)[0]?.name).toBe("sse_lookup");
