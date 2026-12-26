@@ -49,12 +49,13 @@ func TestSyncCloudPolicyPersistsBeforeAcknowledging(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := syncCloudPolicy(context.Background(), config.Credentials{
+	revisionGot, _, _, err := syncCloudPolicy(context.Background(), config.Credentials{
 		ServerURL: server.URL, DeviceID: "device-1", AgentToken: "msh_dev_test-token",
-	})
+	}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if revisionGot != revision { t.Fatalf("revision = %q, want %q", revisionGot, revision) }
 	if !acknowledged {
 		t.Fatal("expected applied acknowledgment after policy persistence")
 	}
@@ -81,7 +82,7 @@ func TestSyncCloudPolicyRejectsDifferentDevice(t *testing.T) {
 	defer server.Close()
 	err := syncCloudPolicy(context.Background(), config.Credentials{
 		ServerURL: server.URL, DeviceID: "device-1", AgentToken: "msh_dev_test-token",
-	})
+	}, "")
 	if err == nil {
 		t.Fatal("expected mismatched device policy to be rejected")
 	}
