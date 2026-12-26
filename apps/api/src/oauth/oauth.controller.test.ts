@@ -48,36 +48,35 @@ describe("MCP OAuth resource metadata and scopes", () => {
     expect(issueOAuthAuthorizationCode).not.toHaveBeenCalled();
   });
 
-  it("drops unsafe legacy scopes and grants only supported scopes", async () => {
+  it("rejects mixed supported and unsafe legacy scopes instead of silently narrowing consent", async () => {
     const { controller, issueOAuthAuthorizationCode } = controllerWithStore();
-    await controller.approveConsent("user-a", {
+    await expect(controller.approveConsent("user-a", {
       clientId: "client-a",
       redirectUri: "https://client.example/callback",
       codeChallenge: "pkce-challenge",
       scopes: ["devices:read", "jobs:read", "services:read", "shell:exec"],
-    });
-    expect(issueOAuthAuthorizationCode).toHaveBeenCalledWith("user-a", expect.objectContaining({
-      scopes: ["devices:read", "jobs:read"],
-    }));
+    })).rejects.toThrow(BadRequestException);
+    expect(issueOAuthAuthorizationCode).not.toHaveBeenCalled();
   });
 
   it("publishes full 25-scope and 130-tool metadata via getSupportedScopes", () => {
     const { controller } = controllerWithStore();
     const meta = controller.getSupportedScopes();
-    expect(meta.totalTools).toBe(130);
+    expect(meta.totalTools).toBe(132);
     expect(meta.scopes.length).toBe(MCP_SUPPORTED_SCOPES.length);
   });
 
-  it("falls back to all MCP scopes when /oauth/authorize receives empty or unknown scopes", () => {
+  it("rejects unknown scopes at /oauth/authorize instead of broadening consent", () => {
     const { controller } = controllerWithStore();
     let redirectedUrl = "";
     let statusCode = 200;
+    const json = vi.fn();
     const res = {
       status(code: number) {
         statusCode = code;
         return this;
       },
-      json: vi.fn(),
+      json,
       redirect: (_code: number, url: string) => {
         redirectedUrl = url;
       },
@@ -94,10 +93,9 @@ describe("MCP OAuth resource metadata and scopes", () => {
       res,
     );
 
-    expect(statusCode).toBe(200);
-    const parsed = new URL(`https://example.com${redirectedUrl}`);
-    expect(parsed.pathname).toBe("/oauth/consent");
-    expect(parsed.searchParams.get("scope")?.split(" ").length).toBe(MCP_SUPPORTED_SCOPES.length);
+    expect(statusCode).toBe(400);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ error: "invalid_scope" }));
+    expect(redirectedUrl).toBe("");
   });
 
   it("completes single-use local-client PKCE S256 start -> consent -> exchange flow", async () => {
