@@ -67,7 +67,7 @@ func minimumRiskForTool(input runtime.ExecutionInput) string {
 		var request struct { Method string `json:"method"` }
 		if err := json.Unmarshal([]byte(input.Content), &request); err != nil { return "privileged" }
 		switch strings.ToUpper(strings.TrimSpace(request.Method)) {
-		case "GET", "HEAD": return "read"
+		case "GET", "HEAD", "OPTIONS": return "read"
 		case "DELETE": return "destructive"
 		case "POST", "PUT", "PATCH": return "write"
 		default: return "privileged"
