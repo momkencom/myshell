@@ -47,8 +47,8 @@ var riskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileg
 
 // minimumRiskForTool is an agent-side safety floor. The server may raise a
 // tool's risk classification, but it must never downgrade the local minimum.
-func minimumRiskForTool(toolName string) string {
-	switch toolName {
+func minimumRiskForTool(input runtime.ExecutionInput) string {
+	switch input.ToolName {
 	case "metrics.snapshot", "agent.version",
 		"browser.navigate", "browser.extract", "browser.screenshot",
 		"proxy.probe", "files.list", "files.read", "files.search",
@@ -63,8 +63,16 @@ func minimumRiskForTool(toolName string) string {
 		return "write"
 	case "files.delete", "backup.prune", "skills.uninstall", "plugin.uninstall":
 		return "destructive"
-	case "command.exec", "system.updates", "agent.upgrade",
-		"proxy.http_request", "plugin.invoke":
+	case "proxy.http_request":
+		var request struct { Method string `json:"method"` }
+		if err := json.Unmarshal([]byte(input.Content), &request); err != nil { return "privileged" }
+		switch strings.ToUpper(strings.TrimSpace(request.Method)) {
+		case "GET", "HEAD": return "read"
+		case "DELETE": return "destructive"
+		case "POST", "PUT", "PATCH": return "write"
+		default: return "privileged"
+		}
+	case "command.exec", "system.updates", "agent.upgrade", "plugin.invoke":
 		return "privileged"
 	default:
 		return "privileged"
@@ -85,7 +93,7 @@ func IsValidExecuteEnvelope(env ExecuteEnvelope, expectedDeviceID string, now ti
 	if !allowedTools[env.Payload.ToolName] || strings.TrimSpace(env.Payload.ToolGroup) == "" {
 		return false
 	}
-	minimumRisk := minimumRiskForTool(env.Payload.ToolName)
+	minimumRisk := minimumRiskForTool(env.Payload)
 	providedRisk, providedKnown := riskRank[env.Payload.Risk]
 	minimumRank, minimumKnown := riskRank[minimumRisk]
 	if !providedKnown || !minimumKnown || providedRisk < minimumRank {
