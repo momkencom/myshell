@@ -1,0 +1,515 @@
+package runtime
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"myshell/agent-go/internal/discovery"
+)
+
+var safePluginBinaryName = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
+
+func pluginPayloadString(payload map[string]any, key, fallback string) string {
+	if value, ok := payload[key].(string); ok && strings.TrimSpace(value) != "" {
+		return strings.TrimSpace(value)
+	}
+	return fallback
+}
+
+func pluginPayloadInt(payload map[string]any, key string) int {
+	switch value := payload[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case string:
+		n, _ := strconv.Atoi(value)
+		return n
+	default:
+		return 0
+	}
+}
+
+func pluginPayloadStrings(payload map[string]any, key string) []string {
+	raw, ok := payload[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, value := range raw {
+		if text, ok := value.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func pluginResolvedEnv(payload map[string]any) []string {
+	env := append([]string{}, os.Environ()...)
+	raw, ok := payload["resolvedEnv"].(map[string]any)
+	if !ok {
+		return env
+	}
+	for key, value := range raw {
+		text, ok := value.(string)
+		if !ok || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "=\r\n\x00") || strings.ContainsAny(text, "\r\n\x00") {
+			continue
+		}
+		env = append(env, key+"="+text)
+	}
+	return env
+}
+
+func pluginWorkingDirectory(payload map[string]any) (string, error) {
+	sourceType := pluginPayloadString(payload, "sourceType", "")
+	base := ""
+	if sourceType == "local" {
+		base = pluginPayloadString(payload, "localPath", "")
+		if base == "" {
+			return "", errors.New("local-plugin-path-required")
+		}
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		root := strings.TrimSpace(os.Getenv("MYSHELL_PLUGINS_DIR"))
+		if root == "" {
+			root = filepath.Join(home, ".myshell", "plugins")
+		}
+		slug := pluginPayloadString(payload, "slug", "")
+		if !skillSlugPattern.MatchString(slug) {
+			return "", errors.New("invalid-plugin-slug")
+		}
+		base = filepath.Join(root, slug)
+	}
+	base, err := filepath.Abs(filepath.Clean(base))
+	if err != nil {
+		return "", err
+	}
+	subdir := pluginPayloadString(payload, "workingSubdir", "")
+	if subdir != "" {
+		target := filepath.Clean(filepath.Join(base, subdir))
+		rel, relErr := filepath.Rel(base, target)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", errors.New("plugin-subdir-escape-blocked")
+		}
+		base = target
+	}
+	return base, nil
+}
+
+func resolvePluginExecutable(command, cwd string) (string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "\r\n\x00") {
+		return "", errors.New("invalid-plugin-command")
+	}
+	if strings.HasPrefix(command, "./") || strings.HasPrefix(command, "../") {
+		target := filepath.Clean(filepath.Join(cwd, command))
+		rel, err := filepath.Rel(cwd, target)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", errors.New("plugin-executable-escape-blocked")
+		}
+		return target, nil
+	}
+	return command, nil
+}
+
+func runPluginCommand(command string, args []string, cwd string, env []string, timeout time.Duration) (int, string, string, error) {
+	executable, err := resolvePluginExecutable(command, cwd)
+	if err != nil {
+		return -1, "", "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = cwd
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return -1, stdout.String(), stderr.String(), fmt.Errorf("command-timeout:%s", command)
+	}
+	code := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else {
+			return -1, stdout.String(), stderr.String(), err
+		}
+	}
+	return code, stdout.String(), stderr.String(), nil
+}
+
+func callStdioMCP(command string, args []string, cwd string, env []string, requests []map[string]any, timeout time.Duration) ([]map[string]any, error) {
+	executable, err := resolvePluginExecutable(command, cwd)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = cwd
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	expected := map[string]bool{}
+	for _, request := range requests {
+		if id, ok := request["id"]; ok {
+			expected[fmt.Sprint(id)] = true
+		}
+		encoded, marshalErr := json.Marshal(request)
+		if marshalErr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, marshalErr
+		}
+		if _, writeErr := stdin.Write(append(encoded, '\n')); writeErr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, fmt.Errorf("stdio-mcp-write-failed: %w", writeErr)
+		}
+	}
+	_ = stdin.Close()
+
+	responses := make([]map[string]any, 0, len(expected))
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var response map[string]any
+		if json.Unmarshal([]byte(line), &response) != nil {
+			continue
+		}
+		id, hasID := response["id"]
+		if !hasID || !expected[fmt.Sprint(id)] {
+			continue
+		}
+		responses = append(responses, response)
+		delete(expected, fmt.Sprint(id))
+		if len(expected) == 0 {
+			_ = cmd.Process.Kill()
+			break
+		}
+	}
+	scanErr := scanner.Err()
+	_ = cmd.Process.Kill()
+	waitErr := cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded {
+		if strings.TrimSpace(stderr.String()) != "" {
+			return nil, fmt.Errorf("%s", strings.TrimSpace(stderr.String())[:min(len(strings.TrimSpace(stderr.String())), 512)])
+		}
+		return nil, errors.New("stdio-mcp-timeout")
+	}
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	if len(expected) > 0 {
+		if strings.TrimSpace(stderr.String()) != "" {
+			return nil, fmt.Errorf("%s", strings.TrimSpace(stderr.String())[:min(len(strings.TrimSpace(stderr.String())), 512)])
+		}
+		if waitErr != nil {
+			return nil, fmt.Errorf("stdio-mcp-exited-without-response: %w", waitErr)
+		}
+		return nil, errors.New("stdio-mcp-no-tool-response")
+	}
+	return responses, nil
+}
+
+func mcpRequests(method string, payload map[string]any) []map[string]any {
+	initialize := map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities": map[string]any{},
+			"clientInfo": map[string]any{"name": "myshell-agent", "version": "1.0.0"},
+		},
+	}
+	notifications := map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{}}
+	var request map[string]any
+	if method == "tools/list" {
+		request = map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}}
+	} else {
+		args, _ := payload["toolArguments"].(map[string]any)
+		request = map[string]any{
+			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+			"params": map[string]any{"name": pluginPayloadString(payload, "toolName", ""), "arguments": args},
+		}
+	}
+	return []map[string]any{initialize, notifications, request}
+}
+
+func executePluginMCPHTTP(payload map[string]any, method string) ExecutionOutput {
+	host := strings.ToLower(pluginPayloadString(payload, "httpHost", "127.0.0.1"))
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-host-must-be-loopback"}
+	}
+	port := pluginPayloadInt(payload, "httpPort")
+	if port < 1 || port > 65535 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-port-required"}
+	}
+	endpoint := pluginPayloadString(payload, "mcpEndpointPath", "/mcp")
+	if strings.Contains(endpoint, "..") || strings.ContainsAny(endpoint, "\r\n\x00") {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-path"}
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: endpoint}
+	if params, ok := payload["resolvedQueryParams"].(map[string]any); ok {
+		query := u.Query()
+		for key, value := range params {
+			if text, ok := value.(string); ok {
+				query.Set(key, text)
+			}
+		}
+		u.RawQuery = query.Encode()
+	}
+	params := map[string]any{}
+	if method == "tools/call" {
+		args, _ := payload["toolArguments"].(map[string]any)
+		params = map[string]any{"name": pluginPayloadString(payload, "toolName", ""), "arguments": args}
+		if strings.TrimSpace(fmt.Sprint(params["name"])) == "" {
+			return ExecutionOutput{Allowed: false, Reason: "plugin-tool-name-required"}
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	req, err := http.NewRequest(http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-request"}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if headers, ok := payload["resolvedHeaders"].(map[string]any); ok {
+		for key, value := range headers {
+			text, ok := value.(string)
+			if !ok || strings.ContainsAny(key+text, "\r\n") {
+				return ExecutionOutput{Allowed: false, Reason: "invalid-plugin-header"}
+			}
+			req.Header.Set(key, text)
+		}
+	}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-request-failed"}
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOutputBytes+1))
+	if err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-read-failed"}
+	}
+	if len(data) > MaxOutputBytes {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-response-too-large"}
+	}
+	if resp.StatusCode >= 400 {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-http-status-" + strconv.Itoa(resp.StatusCode)}
+	}
+	var response map[string]any
+	if err := json.Unmarshal(data, &response); err != nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-mcp-invalid-response"}
+	}
+	if method == "tools/list" {
+		result, _ := response["result"].(map[string]any)
+		if result == nil {
+			result = map[string]any{}
+		}
+		out, _ := json.Marshal(map[string]any{"tools": result["tools"]})
+		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+	}
+	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(data)}
+}
+
+func executePluginToolWithMCP(input ExecutionInput) ExecutionOutput {
+	payload := input.PluginPayload
+	if payload == nil {
+		return ExecutionOutput{Allowed: false, Reason: "plugin-payload-missing"}
+	}
+	transport := pluginPayloadString(payload, "transport", "")
+	switch input.ToolName {
+	case "plugin.invoke":
+		switch transport {
+		case "local-http":
+			return executePluginHTTP(payload, false)
+		case "http-mcp":
+			return executePluginHTTP(payload, true)
+		case "stdio-mcp", "dual-http-mcp":
+			command := pluginPayloadString(payload, "mcpCommand", pluginPayloadString(payload, "command", ""))
+			if command == "" {
+				return ExecutionOutput{Allowed: false, Reason: "mcp-command-required"}
+			}
+			cwd, err := pluginWorkingDirectory(payload)
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: err.Error()}
+			}
+			if _, err := os.Stat(cwd); err != nil {
+				return ExecutionOutput{Allowed: false, Reason: "plugin-dir-not-found"}
+			}
+			args := pluginPayloadStrings(payload, "mcpArgs")
+			if len(args) == 0 {
+				args = pluginPayloadStrings(payload, "args")
+			}
+			responses, err := callStdioMCP(command, args, cwd, pluginResolvedEnv(payload), mcpRequests("tools/call", payload), 60*time.Second)
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: err.Error()}
+			}
+			for _, response := range responses {
+				if fmt.Sprint(response["id"]) == "2" {
+					result := response["result"]
+					if result == nil {
+						result = response["error"]
+					}
+					out, _ := json.Marshal(result)
+					return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+				}
+			}
+			return ExecutionOutput{Allowed: false, Reason: "stdio-mcp-no-tool-response"}
+		default:
+			return ExecutionOutput{Allowed: false, Reason: "plugin-transport-not-implemented"}
+		}
+
+	case "plugin.discover-local":
+		snap := discovery.Scan("")
+		out, _ := json.Marshal(map[string]any{"scannedAt": snap.ScannedAt, "assets": snap.Assets, "plugins": snap.Assets, "warnings": snap.Warnings, "host": "go-agent"})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+
+	case "plugin.discover":
+		switch transport {
+		case "http-mcp":
+			return executePluginMCPHTTP(payload, "tools/list")
+		case "stdio-mcp", "dual-http-mcp":
+			command := pluginPayloadString(payload, "mcpCommand", pluginPayloadString(payload, "command", ""))
+			if command == "" {
+				return ExecutionOutput{Allowed: false, Reason: "mcp-command-required"}
+			}
+			cwd, err := pluginWorkingDirectory(payload)
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: err.Error()}
+			}
+			if _, err := os.Stat(cwd); err != nil {
+				return ExecutionOutput{Allowed: false, Reason: "plugin-dir-not-found"}
+			}
+			args := pluginPayloadStrings(payload, "mcpArgs")
+			if len(args) == 0 {
+				args = pluginPayloadStrings(payload, "args")
+			}
+			responses, err := callStdioMCP(command, args, cwd, pluginResolvedEnv(payload), mcpRequests("tools/list", payload), 20*time.Second)
+			if err != nil {
+				return ExecutionOutput{Allowed: false, Reason: err.Error()}
+			}
+			for _, response := range responses {
+				if fmt.Sprint(response["id"]) == "2" {
+					result, _ := response["result"].(map[string]any)
+					out, _ := json.Marshal(map[string]any{"tools": result["tools"]})
+					return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+				}
+			}
+			return ExecutionOutput{Allowed: false, Reason: "stdio-mcp-no-tool-response"}
+		default:
+			snap := discovery.Scan("")
+			out, _ := json.Marshal(map[string]any{"scannedAt": snap.ScannedAt, "assets": snap.Assets, "plugins": snap.Assets, "warnings": snap.Warnings, "host": "go-agent"})
+			return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+		}
+
+	case "plugin.check-prereqs":
+		candidates := pluginPayloadStrings(payload, "prerequisites")
+		if len(candidates) == 0 {
+			command := pluginPayloadString(payload, "command", "")
+			if command != "" {
+				candidates = []string{filepath.Base(command)}
+			}
+		}
+		unique := map[string]bool{}
+		items := make([]map[string]any, 0, len(candidates))
+		allFound := true
+		for _, name := range candidates {
+			name = strings.TrimSpace(name)
+			if !safePluginBinaryName.MatchString(name) || unique[name] {
+				continue
+			}
+			unique[name] = true
+			path, err := exec.LookPath(name)
+			item := map[string]any{"name": name, "found": err == nil}
+			if err == nil {
+				item["path"] = path
+			} else {
+				allFound = false
+			}
+			items = append(items, item)
+			if len(items) >= 32 {
+				break
+			}
+		}
+		out, _ := json.Marshal(map[string]any{"checkedAt": time.Now().UTC().Format(time.RFC3339Nano), "allFound": allFound, "items": items})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+
+	case "plugin.health":
+		pluginID := pluginPayloadString(payload, "pluginId", "")
+		pluginMu.Lock()
+		proc, running := pluginProcs[pluginID]
+		pluginMu.Unlock()
+		if pluginPayloadInt(payload, "httpPort") > 0 {
+			probePayload := map[string]any{
+				"httpHost": payload["httpHost"], "httpPort": payload["httpPort"],
+				"toolArguments": map[string]any{"method": "GET", "path": pluginPayloadString(payload, "healthPath", "/health")},
+			}
+			probe := executePluginHTTP(probePayload, false)
+			if !probe.Allowed {
+				return probe
+			}
+			return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: fmt.Sprintf("Healthy (HTTP endpoint) %s", pluginPayloadString(payload, "slug", pluginID))})
+		}
+		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "running": running && proc != nil && proc.Process != nil})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+
+	case "plugin.stop", "plugin.uninstall":
+		pluginID := pluginPayloadString(payload, "pluginId", "")
+		pluginMu.Lock()
+		if cmd, ok := pluginProcs[pluginID]; ok && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			delete(pluginProcs, pluginID)
+		}
+		pluginMu.Unlock()
+		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
+		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
+
+	default:
+		return ExecutionOutput{Allowed: false, Reason: "plugin-operation-not-implemented"}
+	}
+}
