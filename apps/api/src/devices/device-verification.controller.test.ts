@@ -1,7 +1,8 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import type { Request } from "express";
 import { beforeEach, describe, expect, it } from "vitest";
-import { db, users } from "@myshell/database";
+import { db, deviceVerifications, users } from "@myshell/database";
+import { eq } from "drizzle-orm";
 import { MyShellStore } from "../store/myshell.store.js";
 import { DeviceVerificationController } from "./device-verification.controller.js";
 
@@ -214,6 +215,53 @@ describe("DeviceVerificationController", () => {
         signature: kp.signNonce(ch.challengeNonce!),
       }),
     ).rejects.toThrow();
+  });
+
+  it("rejects expired standalone PoP challenges", async () => {
+    const req = makeReq("198.51.100.5");
+    const kp = makeEd25519RawPair();
+    const { device } = await store.enrollDeviceForWorkspace(testUid, {
+      name: "expired-proof-node",
+      hostname: "expired-proof.internal",
+      platform: "linux",
+      agentVersion: "1.0.0-go",
+      verificationMethod: "token",
+      publicKey: kp.publicKeyBase64,
+      actor: testUid,
+    });
+    const challenge = await controller.createKeyChallenge(req, { deviceId: device.id });
+    db.update(deviceVerifications)
+      .set({ challengeExpiresAt: new Date(Date.now() - 1_000).toISOString() })
+      .where(eq(deviceVerifications.id, challenge.challengeId))
+      .run();
+
+    await expect(controller.verifyKeyChallenge(req, {
+      challengeId: challenge.challengeId,
+      signature: kp.signNonce(challenge.challengeNonce),
+    })).rejects.toThrow(/challenge-expired/);
+  });
+
+  it("allows only one concurrent verification of a PoP challenge", async () => {
+    const req = makeReq("198.51.100.6");
+    const kp = makeEd25519RawPair();
+    const { device } = await store.enrollDeviceForWorkspace(testUid, {
+      name: "concurrent-proof-node",
+      hostname: "concurrent-proof.internal",
+      platform: "linux",
+      agentVersion: "1.0.0-go",
+      verificationMethod: "token",
+      publicKey: kp.publicKeyBase64,
+      actor: testUid,
+    });
+    const challenge = await controller.createKeyChallenge(req, { deviceId: device.id });
+    const signature = kp.signNonce(challenge.challengeNonce);
+
+    const results = await Promise.allSettled([
+      controller.verifyKeyChallenge(req, { challengeId: challenge.challengeId, signature }),
+      controller.verifyKeyChallenge(req, { challengeId: challenge.challengeId, signature }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
   });
 
   it("pairs and re-pairs a device using 9-character codes like 2HYD-3DJD3", async () => {
