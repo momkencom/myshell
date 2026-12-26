@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -172,19 +173,44 @@ func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
 		t.Fatalf("expected approval-required, got %+v", dBlocked)
 	}
 
-	// Backup create/verify/prune
-	bakPath := filepath.Join(workspace, "snap.bak")
-	bCreate := Execute(ExecutionInput{ToolName: "backup.create", Risk: "write", Policy: policy, Path: bakPath, Content: "backup-bytes"})
-	if !bCreate.Allowed || !strings.Contains(bCreate.Output, "sha256") {
+	// Encrypted backup create/verify/prune uses the same MSHBK1+scrypt+AES-GCM format as TypeScript.
+	backupRoot := filepath.Join(home, "backups")
+	t.Setenv("MYSHELL_BACKUP_DIR", backupRoot)
+	backupKey := "test-backup-encryption-key-2026"
+	archiveName := "snap.tar.gz.enc"
+	createPayload, _ := json.Marshal(map[string]any{
+		"engine": "filesystem",
+		"archiveName": archiveName,
+		"targetPath": target,
+		"encryptionKey": backupKey,
+	})
+	bCreate := Execute(ExecutionInput{ToolName: "backup.create", Risk: "write", Policy: policy, Path: target, Content: string(createPayload)})
+	if !bCreate.Allowed || !strings.Contains(bCreate.Output, `"encrypted":true`) || !strings.Contains(bCreate.Output, "checksumSha256") {
 		t.Fatalf("backup.create failed: %+v", bCreate)
 	}
-	bVerify := Execute(ExecutionInput{ToolName: "backup.verify", Risk: "read", Policy: policy, Path: bakPath})
+	archivePath := filepath.Join(backupRoot, archiveName)
+	archiveBytes, err := os.ReadFile(archivePath)
+	if err != nil { t.Fatalf("encrypted archive missing: %v", err) }
+	if len(archiveBytes) < 50 || string(archiveBytes[:6]) != "MSHBK1" || bytes.Contains(archiveBytes, []byte("hello myshell")) {
+		t.Fatal("backup archive is not encrypted in the expected format")
+	}
+	verifyPayload, _ := json.Marshal(map[string]any{"archiveName": archiveName, "encryptionKey": backupKey})
+	bVerify := Execute(ExecutionInput{ToolName: "backup.verify", Risk: "read", Policy: policy, Content: string(verifyPayload)})
 	if !bVerify.Allowed || !strings.Contains(bVerify.Output, `"verified":true`) {
 		t.Fatalf("backup.verify failed: %+v", bVerify)
 	}
-	bPrune := Execute(ExecutionInput{ToolName: "backup.prune", Risk: "destructive", Policy: policy, Path: bakPath, ApprovalGranted: true})
+	wrongKeyPayload, _ := json.Marshal(map[string]any{"archiveName": archiveName, "encryptionKey": "wrong-backup-key-2026"})
+	wrongKey := Execute(ExecutionInput{ToolName: "backup.verify", Risk: "read", Policy: policy, Content: string(wrongKeyPayload)})
+	if wrongKey.Allowed || wrongKey.Reason != "archive-auth-tag-or-key-mismatch" {
+		t.Fatalf("backup.verify must reject an incorrect key: %+v", wrongKey)
+	}
+	prunePayload, _ := json.Marshal(map[string]any{"archiveNames": []string{archiveName}})
+	bPrune := Execute(ExecutionInput{ToolName: "backup.prune", Risk: "destructive", Policy: policy, Content: string(prunePayload), ApprovalGranted: true})
 	if !bPrune.Allowed {
 		t.Fatalf("backup.prune failed: %+v", bPrune)
+	}
+	if _, err := os.Stat(archivePath); !os.IsNotExist(err) {
+		t.Fatalf("backup.prune did not remove the archive: %v", err)
 	}
 
 	// Skills install/list/load/uninstall
