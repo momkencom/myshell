@@ -32,10 +32,14 @@ describe("SQLite migration runner", () => {
 
   it("closes the legacy implicit workspace-wide default and preserves explicit Allow All", () => {
     database.exec(`
+      CREATE TABLE users (uid TEXT PRIMARY KEY);
+      INSERT INTO users (uid) VALUES ("legacy-default"), ("explicit-all");
       CREATE TABLE workspace_settings (
-        user_uid TEXT PRIMARY KEY,
+        user_uid TEXT PRIMARY KEY NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+        trust_level INTEGER NOT NULL DEFAULT 3,
         allowed_roots TEXT NOT NULL DEFAULT '["/app/applet", "/"]',
-        allowed_roots_mode TEXT NOT NULL DEFAULT 'all'
+        allowed_roots_mode TEXT NOT NULL DEFAULT 'all',
+        updated_at TEXT NOT NULL DEFAULT "now"
       );
       INSERT INTO workspace_settings (user_uid) VALUES ("legacy-default");
       INSERT INTO workspace_settings (user_uid, allowed_roots, allowed_roots_mode)
@@ -55,6 +59,9 @@ describe("SQLite migration runner", () => {
       { user_uid: "explicit-all", allowed_roots: '["/"]', allowed_roots_mode: "all" },
       { user_uid: "legacy-default", allowed_roots: "[]", allowed_roots_mode: "paths" },
     ]);
+    const defaults = database.prepare("PRAGMA table_info(workspace_settings)").all() as Array<{ name: string; dflt_value: string | null }>;
+    expect(defaults.find((column) => column.name === "allowed_roots")?.dflt_value).toBe("'[]'");
+    expect(defaults.find((column) => column.name === "allowed_roots_mode")?.dflt_value).toBe("'paths'");
   });
 
   it("rejects edits to an already-applied migration", () => {
