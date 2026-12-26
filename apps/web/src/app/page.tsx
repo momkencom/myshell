@@ -163,16 +163,16 @@ export default function HomePage() {
             aria-label={ar ? "التنقل الرئيسي" : "Primary navigation"}
             className="hidden items-center gap-7 text-sm font-medium text-muted-foreground md:flex"
           >
-            <a href="#platform" className="hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+            <a href="#platform" className="inline-flex min-h-[40px] items-center hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               {ar ? "المنصة" : "Platform"}
             </a>
-            <a href="#services" className="hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+            <a href="#services" className="inline-flex min-h-[40px] items-center hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               {ar ? "الخدمات" : "Services"}
             </a>
-            <a href="#security" className="hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+            <a href="#security" className="inline-flex min-h-[40px] items-center hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               {ar ? "الأمان" : "Security"}
             </a>
-            <Link href="/documentation/mcp" className="hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+            <Link href="/documentation/mcp" className="inline-flex min-h-[40px] items-center hover:text-foreground hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               MCP
             </Link>
           </nav>
@@ -287,8 +287,8 @@ export default function HomePage() {
                   <span className="font-medium text-foreground">
                     {ar ? "مسار التنفيذ والتحكم" : "Execution flow"}
                   </span>
-                  <span className="font-mono text-muted-foreground" dir="ltr">
-                    Manual MCP connections
+                  <span className="text-muted-foreground">
+                    {ar ? "اتصالات MCP اليدوية" : "Manual MCP connections"}
                   </span>
                 </div>
                 <div className="divide-y divide-border/80">
@@ -356,23 +356,54 @@ export default function HomePage() {
             <div className="mt-10 sm:mt-12 grid gap-4 md:grid-cols-3">
               {features.map((f) => {
                 const Icon = f.icon;
+                const isWide = f.span.includes("col-span-2");
                 return (
                   <article
                     key={f.en}
-                    className={`rounded-lg border border-border bg-card p-6 fluent-card transition-colors duration-150 hover:border-primary/40 ${f.span}`}
+                    className={`rounded-lg border border-border bg-card p-6 fluent-card transition-colors duration-150 hover:border-primary/40 flex flex-col justify-between ${f.span}`}
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
-                        {f.index}.
-                      </span>
-                      <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+                    <div>
+                      <div className="flex items-center justify-between gap-3">
+                        <span dir="ltr" className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
+                          {f.index}.
+                        </span>
+                        <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+                      </div>
+                      <h3 className="mt-5 text-base font-semibold text-foreground">
+                        {ar ? f.ar : f.en}
+                      </h3>
+                      <p className="mt-2 text-sm leading-7 text-muted-foreground max-w-2xl">
+                        {ar ? f.arDesc : f.enDesc}
+                      </p>
                     </div>
-                    <h3 className="mt-5 text-base font-semibold text-foreground">
-                      {ar ? f.ar : f.en}
-                    </h3>
-                    <p className="mt-2 text-sm leading-7 text-muted-foreground">
-                      {ar ? f.arDesc : f.enDesc}
-                    </p>
+                    {isWide && (
+                      <div className="mt-6 pt-4 border-t border-border/80 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                        <div>
+                          <div className="font-medium text-foreground">
+                            {ar ? "وضع البداية" : "Default posture"}
+                          </div>
+                          <div className="text-muted-foreground mt-0.5">
+                            {ar ? "قراءة فقط عند الإقران" : "Read-only on enrollment"}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-medium text-foreground">
+                            {ar ? "الإجراءات الحساسة" : "Sensitive actions"}
+                          </div>
+                          <div className="text-muted-foreground mt-0.5">
+                            {ar ? "موافقة بشرية صريحة" : "Explicit human approval"}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="font-medium text-foreground">
+                            {ar ? "السياسة السحابية" : "Cloud policy ceiling"}
+                          </div>
+                          <div className="text-muted-foreground mt-0.5">
+                            {ar ? "تقييد فقط ولا توسيع" : "Can tighten, never expand"}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -392,7 +423,7 @@ export default function HomePage() {
               </div>
               <Link
                 href="/console"
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline underline-offset-4 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[40px] items-center gap-1.5 text-sm font-semibold text-primary hover:underline underline-offset-4 whitespace-nowrap shrink-0"
               >
                 <span>{ar ? "افتح مساحة العمل" : "Open workspace"}</span>
                 <ArrowUpRight className="size-4 rtl:-scale-x-100" aria-hidden="true" />
@@ -402,6 +433,30 @@ export default function HomePage() {
             <div className="mt-10 grid gap-8 md:grid-cols-2">
               {services.map((s) => {
                 const Icon = s.icon;
+                const bullets =
+                  s.index === "01"
+                    ? ar
+                      ? [
+                          "تشفير كامل عبر أنفاق WebSocket الصادرة",
+                          "التحقق الثنائي لمفاتيح Ed25519 عند كل اتصال",
+                          "فرض المسارات المسموحة وأمر التنفيذ محلياً",
+                        ]
+                      : [
+                          "Encrypted outbound WebSocket relay tunnels",
+                          "Per-connection Ed25519 key challenge proof",
+                          "Local enforcement of allowed workspace roots",
+                        ]
+                    : ar
+                      ? [
+                          "طابور موافقات للعمليات عالية الخطورة",
+                          "تخزين الأسرار داخل الخزنة وحقنها وقت التنفيذ",
+                          "تتبع نشاط OAuth 2.1 وإدارة الجلسات الفعالة",
+                        ]
+                      : [
+                          "Approval queue for high-impact operations",
+                          "Vault secret storage injected strictly at runtime",
+                          "OAuth 2.1 token scoping and active session audit",
+                        ];
                 return (
                   <div key={s.en} className="border-t border-border pt-6 space-y-3">
                     <div className="flex items-center justify-between gap-3">
@@ -414,6 +469,14 @@ export default function HomePage() {
                     <p className="text-sm leading-7 text-muted-foreground">
                       {ar ? s.descAr : s.descEn}
                     </p>
+                    <ul className="pt-2 space-y-1.5 text-xs text-muted-foreground">
+                      {bullets.map((b) => (
+                        <li key={b} className="flex items-center gap-2">
+                          <span className="text-primary font-semibold" aria-hidden="true">·</span>
+                          <span>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 );
               })}
@@ -506,14 +569,14 @@ export default function HomePage() {
           <span>
             © {new Date().getFullYear()} MyShell. {ar ? "جميع الحقوق محفوظة." : "All rights reserved."}
           </span>
-          <div className="flex items-center gap-5">
-            <Link href="/documentation/mcp" className="hover:text-foreground transition-colors">
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/documentation/mcp" className="inline-flex min-h-[40px] items-center hover:text-foreground transition-colors">
               {ar ? "وثائق MCP" : "MCP Docs"}
             </Link>
-            <Link href="/documentation/mcp/tools" className="hover:text-foreground transition-colors">
+            <Link href="/documentation/mcp/tools" className="inline-flex min-h-[40px] items-center hover:text-foreground transition-colors">
               {ar ? "أدوات MCP" : "MCP Tools"}
             </Link>
-            <Link href="/console" className="hover:text-foreground transition-colors">
+            <Link href="/console" className="inline-flex min-h-[40px] items-center hover:text-foreground transition-colors">
               {ar ? "لوحة التحكم" : "Console"}
             </Link>
           </div>

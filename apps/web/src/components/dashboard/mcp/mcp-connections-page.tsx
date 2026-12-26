@@ -19,27 +19,27 @@ interface McpConnectionsPageProps {
 }
 
 export function McpConnectionsPage({ devices, onUpdated }: McpConnectionsPageProps) {
-  const { locale } = useLocale();
+  const { locale, dir } = useLocale();
   const ar = locale === "ar";
   const [tab, setTab] = React.useState<HubTab>("discovery");
 
   return (
-    <Tabs value={tab} onValueChange={(v) => setTab(v as HubTab)} className="space-y-5">
+    <Tabs dir={dir} value={tab} onValueChange={(v) => setTab(v as HubTab)} className="space-y-5">
       <div className="border-b border-border pb-px overflow-x-auto">
-        <TabsList variant="line" className="w-full justify-start gap-2 sm:w-fit">
-          <TabsTrigger value="discovery" className="whitespace-nowrap shrink-0">
+        <TabsList variant="line" className="h-10 w-full justify-start gap-2 sm:w-fit">
+          <TabsTrigger value="discovery" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
             <Radar className="size-3.5" aria-hidden="true" />
             <span>{ar ? "الاكتشاف والفحوصات" : "Discovery & Health"}</span>
           </TabsTrigger>
-          <TabsTrigger value="connections" className="whitespace-nowrap shrink-0">
+          <TabsTrigger value="connections" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
             <Plug className="size-3.5" aria-hidden="true" />
             <span>{ar ? "الخوادم والاتصالات" : "Registry & Connections"}</span>
           </TabsTrigger>
-          <TabsTrigger value="clients" className="whitespace-nowrap shrink-0">
+          <TabsTrigger value="clients" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
             <Blocks className="size-3.5" aria-hidden="true" />
             <span>{ar ? "إعداد العملاء وحزمة OpenAI" : "Client Setup & Plugin Pack"}</span>
           </TabsTrigger>
-          <TabsTrigger value="tools" className="whitespace-nowrap shrink-0">
+          <TabsTrigger value="tools" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
             <Wrench className="size-3.5" aria-hidden="true" />
             <span>{ar ? "مجموعة الأدوات والتنفيذ" : "MCP Tool Suite"}</span>
           </TabsTrigger>

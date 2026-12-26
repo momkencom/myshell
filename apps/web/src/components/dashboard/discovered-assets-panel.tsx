@@ -326,11 +326,11 @@ export function DiscoveredAssetsPanel({
           </span>
         </div>
 
-        <div className="inline-flex items-center gap-1 self-start rounded-md bg-muted p-0.5 sm:self-auto">
+        <div className="inline-flex items-center gap-1 self-start rounded-md bg-muted p-1 sm:self-auto">
           <button
             type="button"
             onClick={() => setTab("assets")}
-            className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`min-h-[34px] rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
               tab === "assets"
                 ? "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -341,7 +341,7 @@ export function DiscoveredAssetsPanel({
           <button
             type="button"
             onClick={() => setTab("health")}
-            className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`min-h-[34px] rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
               tab === "health"
                 ? "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -358,14 +358,14 @@ export function DiscoveredAssetsPanel({
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
             <div className="relative min-w-[180px] flex-1 max-w-xs">
               <Search
-                className="pointer-events-none absolute start-2.5 top-2.5 size-3.5 text-muted-foreground"
+                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
               <input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={ar ? "ابحث بالاسم أو المسار..." : "Search name or path..."}
-                className="h-8 w-full rounded-md border border-border bg-background ps-8 pe-3 text-xs"
+                className="h-9 w-full rounded-md border border-border bg-background ps-9 pe-3 text-xs"
               />
             </div>
 
@@ -373,7 +373,7 @@ export function DiscoveredAssetsPanel({
               aria-label={ar ? "تصفية حسب الحالة" : "Filter by status"}
               value={statusFilter}
               onChange={(event) => setStatusFilter(event.target.value as "all" | DiscoveredAssetStatus)}
-              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs"
+              className="h-9 rounded-md border border-border bg-background px-2.5 text-xs"
             >
               <option value="all">{ar ? "كل الحالات" : "All statuses"}</option>
               <option value="pending">{ar ? "قيد المراجعة" : "Pending"}</option>
@@ -386,7 +386,7 @@ export function DiscoveredAssetsPanel({
               aria-label={ar ? "تصفية حسب النوع" : "Filter by kind"}
               value={kindFilter}
               onChange={(event) => setKindFilter(event.target.value as "all" | DiscoveredAssetKind)}
-              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs"
+              className="h-9 rounded-md border border-border bg-background px-2.5 text-xs"
             >
               <option value="all">{ar ? "كل الأنواع" : "All kinds"}</option>
               <option value="mcp_http">MCP HTTP</option>

@@ -49,7 +49,7 @@ interface McpToolSuiteSectionProps {
 }
 
 export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
-  const { locale } = useLocale();
+  const { locale, dir } = useLocale();
   const ar = locale === "ar";
   const [tab, setTab] = React.useState<SuiteTab>("catalog");
   const [loading, setLoading] = React.useState(false);
@@ -261,38 +261,38 @@ export function McpToolSuiteSection({ devices }: McpToolSuiteSectionProps) {
           </Button>
         </div>
 
-        <Tabs value={tab} onValueChange={(v) => setTab(v as SuiteTab)} className="mt-4">
+        <Tabs dir={dir} value={tab} onValueChange={(v) => setTab(v as SuiteTab)} className="mt-4">
           <div className="overflow-x-auto border-t border-border pt-2">
-            <TabsList variant="line" className="w-max">
-              <TabsTrigger value="catalog" className="text-xs whitespace-nowrap shrink-0">
+            <TabsList variant="line" className="h-10 w-max">
+              <TabsTrigger value="catalog" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <ShieldAlert className="size-3.5" />
                 {ar ? `الأدوات (${catalog?.totalParityTools ?? 71})` : `Tools (${catalog?.totalParityTools ?? 71})`}
               </TabsTrigger>
-              <TabsTrigger value="oauth-client" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="oauth-client" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Plug className="size-3.5" />
                 {ar ? "عميل OAuth2" : "Local OAuth2 Client"}
               </TabsTrigger>
-              <TabsTrigger value="tokens" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="tokens" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <KeyRound className="size-3.5" />
                 {ar ? "رموز العميل و /mcp" : "Client Tokens & /mcp"}
               </TabsTrigger>
-              <TabsTrigger value="databases" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="databases" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Database className="size-3.5" />
                 {ar ? "قواعد البيانات والسجل" : "Databases & History"}
               </TabsTrigger>
-              <TabsTrigger value="monitoring" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="monitoring" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Activity className="size-3.5" />
                 {ar ? "المراقبة والفحوصات" : "Monitoring & Checks"}
               </TabsTrigger>
-              <TabsTrigger value="costs" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="costs" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Globe className="size-3.5" />
                 {ar ? "التكاليف والروابط" : "Costs & Links"}
               </TabsTrigger>
-              <TabsTrigger value="backups" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="backups" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Archive className="size-3.5" />
                 {ar ? "النسخ الاحتياطية" : "Backups"}
               </TabsTrigger>
-              <TabsTrigger value="sessions" className="text-xs whitespace-nowrap shrink-0">
+              <TabsTrigger value="sessions" className="min-h-[36px] text-xs whitespace-nowrap shrink-0">
                 <Terminal className="size-3.5" />
                 {ar ? "الجلسات والأنفاق" : "Sessions & Desktop"}
               </TabsTrigger>

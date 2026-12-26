@@ -12,6 +12,8 @@ import {
   Check,
   Copy,
   Cpu,
+  Eye,
+  EyeOff,
   FileCheck2,
   FileText,
   Fingerprint,
@@ -184,6 +186,7 @@ export function MyShellDashboard() {
   const [avatarFailed, setAvatarFailed] = React.useState(false);
   const [authEmail, setAuthEmail] = React.useState("");
   const [authPassword, setAuthPassword] = React.useState("");
+  const [showAuthPassword, setShowAuthPassword] = React.useState(false);
   const [authDisplayName, setAuthDisplayName] = React.useState("");
   const [authMode, setAuthMode] = React.useState<"login" | "register" | "forgot">("login");
   const [forgotStep, setForgotStep] = React.useState<1 | 2>(1);
@@ -927,8 +930,8 @@ export function MyShellDashboard() {
           </div>
         </header>
 
-        <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl 2xl:max-w-7xl px-4 py-8 sm:px-6 lg:px-10 lg:py-10 flex items-center">
-          <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center">
+        <main className="relative z-10 flex-1 mx-auto w-full max-w-6xl 2xl:max-w-7xl px-4 py-8 sm:px-6 lg:px-10 lg:py-12 flex items-center">
+          <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start lg:gap-12">
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-3">
                 <div className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
@@ -958,7 +961,7 @@ export function MyShellDashboard() {
               </div>
 
               <form
-                className="max-w-md space-y-3 rounded-lg border border-border bg-card p-5 sm:p-6 fluent-card"
+                className="max-w-md space-y-3.5 rounded-lg border border-border bg-card p-5 sm:p-6 fluent-card"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (authMode === "forgot") {
@@ -970,16 +973,18 @@ export function MyShellDashboard() {
                 }}
               >
                 {authMode === "forgot" ? (
-                  <div className="space-y-3">
+                  <div className="space-y-3.5">
                     {forgotStep === 1 ? (
                       <>
                         <div>
-                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                          <label htmlFor="forgot-email" className="block text-xs font-medium text-muted-foreground mb-1.5">
                             {locale === "ar" ? "بريدك الإلكتروني المسجل" : "Registered email address"}
                           </label>
                           <input
+                            id="forgot-email"
                             type="email"
                             autoComplete="email"
+                            dir="ltr"
                             required
                             value={forgotEmail}
                             onChange={(event) => setForgotEmail(event.target.value)}
@@ -1015,7 +1020,7 @@ export function MyShellDashboard() {
                             <button
                               type="button"
                               onClick={() => setForgotStep(1)}
-                              className="font-medium text-primary underline-offset-4 hover:underline"
+                              className="inline-flex min-h-[36px] items-center px-1.5 font-medium text-primary underline-offset-4 hover:underline"
                             >
                               {locale === "ar" ? "تغيير" : "Change"}
                             </button>
@@ -1037,22 +1042,24 @@ export function MyShellDashboard() {
                                 navigator.clipboard?.writeText(devResetCode);
                                 toast.success(locale === "ar" ? "تم نسخ الرمز وتعبئته" : "Code copied & filled");
                               }}
-                              className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline text-[11px]"
+                              className="inline-flex min-h-[36px] items-center gap-1 px-1.5 font-medium underline-offset-4 hover:underline text-xs"
                             >
-                              <Copy className="size-3" />
+                              <Copy className="size-3.5" />
                               <span>{locale === "ar" ? "نسخ وتعبئة" : "Autofill"}</span>
                             </button>
                           </div>
                         )}
 
                         <div>
-                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                          <label htmlFor="forgot-code" className="block text-xs font-medium text-muted-foreground mb-1.5">
                             {locale === "ar" ? "رمز التحقق (٦ أرقام)" : "Verification code (6 digits)"}
                           </label>
                           <input
+                            id="forgot-code"
                             type="text"
                             inputMode="numeric"
                             autoComplete="one-time-code"
+                            dir="ltr"
                             required
                             maxLength={6}
                             value={forgotCode}
@@ -1063,10 +1070,11 @@ export function MyShellDashboard() {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                          <label htmlFor="forgot-new-password" className="block text-xs font-medium text-muted-foreground mb-1.5">
                             {locale === "ar" ? "كلمة المرور الجديدة (١٢+ حرفاً)" : "New password (12+ characters)"}
                           </label>
                           <input
+                            id="forgot-new-password"
                             type="password"
                             autoComplete="new-password"
                             required
@@ -1079,10 +1087,11 @@ export function MyShellDashboard() {
                         </div>
 
                         <div>
-                          <label className="block text-xs font-medium text-muted-foreground mb-1.5">
+                          <label htmlFor="forgot-confirm-password" className="block text-xs font-medium text-muted-foreground mb-1.5">
                             {locale === "ar" ? "تأكيد كلمة المرور الجديدة" : "Confirm new password"}
                           </label>
                           <input
+                            id="forgot-confirm-password"
                             type="password"
                             autoComplete="new-password"
                             required
@@ -1122,7 +1131,7 @@ export function MyShellDashboard() {
                             type="button"
                             onClick={() => void handleRequestReset()}
                             disabled={forgotSending}
-                            className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
+                            className="inline-flex min-h-[36px] items-center text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
                           >
                             {locale === "ar" ? "إعادة إرسال الرمز" : "Resend code"}
                           </button>
@@ -1132,7 +1141,7 @@ export function MyShellDashboard() {
 
                     <button
                       type="button"
-                      className="w-full text-sm text-primary underline-offset-4 hover:underline pt-1"
+                      className="min-h-[40px] w-full flex items-center justify-center text-sm text-primary underline-offset-4 hover:underline"
                       onClick={() => {
                         setAuthMode("login");
                         setForgotStep(1);
@@ -1144,51 +1153,83 @@ export function MyShellDashboard() {
                 ) : (
                   <>
                     {authMode === "register" && (
-                      <input
-                        value={authDisplayName}
-                        onChange={(event) => setAuthDisplayName(event.target.value)}
-                        placeholder={t.auth.displayNamePlaceholder}
-                        maxLength={100}
-                        className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                      />
-                    )}
-                    <input
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={authEmail}
-                      onChange={(event) => setAuthEmail(event.target.value)}
-                      placeholder={t.auth.emailPlaceholder}
-                      className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                    />
-                    <input
-                      type="password"
-                      autoComplete={authMode === "register" ? "new-password" : "current-password"}
-                      required
-                      minLength={authMode === "register" ? 12 : 1}
-                      value={authPassword}
-                      onChange={(event) => setAuthPassword(event.target.value)}
-                      placeholder={
-                        authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
-                      }
-                      className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
-                    />
-
-                    {authMode === "login" && (
-                      <div className="flex justify-end pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAuthMode("forgot");
-                            setForgotStep(1);
-                            setForgotEmail(authEmail);
-                          }}
-                          className="text-xs text-muted-foreground hover:text-primary transition-colors underline-offset-4 hover:underline"
-                        >
-                          {locale === "ar" ? "نسيت كلمة المرور؟" : "Forgot password?"}
-                        </button>
+                      <div className="space-y-1.5">
+                        <label htmlFor="auth-display-name" className="block text-xs font-medium text-muted-foreground">
+                          {t.auth.displayNamePlaceholder}
+                        </label>
+                        <input
+                          id="auth-display-name"
+                          value={authDisplayName}
+                          onChange={(event) => setAuthDisplayName(event.target.value)}
+                          placeholder={t.auth.displayNamePlaceholder}
+                          maxLength={100}
+                          className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                        />
                       </div>
                     )}
+                    <div className="space-y-1.5">
+                      <label htmlFor="auth-email" className="block text-xs font-medium text-muted-foreground">
+                        {t.auth.emailPlaceholder}
+                      </label>
+                      <input
+                        id="auth-email"
+                        type="email"
+                        autoComplete="email"
+                        dir="ltr"
+                        required
+                        value={authEmail}
+                        onChange={(event) => setAuthEmail(event.target.value)}
+                        placeholder={t.auth.emailPlaceholder}
+                        className="h-11 w-full rounded-md border border-input bg-background px-3.5 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="auth-password" className="block text-xs font-medium text-muted-foreground">
+                          {authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder}
+                        </label>
+                        {authMode === "login" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthMode("forgot");
+                              setForgotStep(1);
+                              setForgotEmail(authEmail);
+                            }}
+                            className="inline-flex min-h-[36px] items-center text-xs text-muted-foreground hover:text-primary transition-colors underline-offset-4 hover:underline"
+                          >
+                            {locale === "ar" ? "نسيت كلمة المرور؟" : "Forgot password?"}
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="auth-password"
+                          type={showAuthPassword ? "text" : "password"}
+                          autoComplete={authMode === "register" ? "new-password" : "current-password"}
+                          required
+                          minLength={authMode === "register" ? 12 : 1}
+                          value={authPassword}
+                          onChange={(event) => setAuthPassword(event.target.value)}
+                          placeholder={
+                            authMode === "register" ? t.auth.newPasswordPlaceholder : t.auth.passwordPlaceholder
+                          }
+                          className="h-11 w-full rounded-md border border-input bg-background ps-3.5 pe-11 text-sm transition-[color,border-color,box-shadow] duration-150 outline-none placeholder:text-muted-foreground/80 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/35"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAuthPassword((v) => !v)}
+                          aria-label={
+                            showAuthPassword
+                              ? locale === "ar" ? "إخفاء كلمة المرور" : "Hide password"
+                              : locale === "ar" ? "إظهار كلمة المرور" : "Show password"
+                          }
+                          className="absolute inset-y-0 end-0 flex w-11 items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          {showAuthPassword ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
+                        </button>
+                      </div>
+                    </div>
 
                     <Button
                       type="submit"
@@ -1208,21 +1249,21 @@ export function MyShellDashboard() {
                     {needsSetup && (
                       <a
                         href="/setup"
-                        className="block w-full text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
+                        className="flex min-h-[40px] w-full items-center justify-center text-center text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline"
                       >
                         {t.auth.setupPrompt}
                       </a>
                     )}
                     <button
                       type="button"
-                      className="w-full text-sm text-primary underline-offset-4 hover:underline"
+                      className="min-h-[40px] w-full flex items-center justify-center text-sm text-primary underline-offset-4 hover:underline"
                       onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
                     >
                       {authMode === "login" ? t.auth.switchToRegister : t.auth.switchToLogin}
                     </button>
 
                     <div className="space-y-2.5 border-t border-border/70 pt-3">
-                      <p className="text-center text-[11px] font-medium text-muted-foreground">
+                      <p className="text-center text-xs font-medium text-muted-foreground">
                         {locale === "ar" ? "أو تسجيل الدخول عبر" : "Or continue with"}
                       </p>
                       <div className="grid grid-cols-2 gap-2">
@@ -1274,51 +1315,42 @@ export function MyShellDashboard() {
                   </>
                 )}
               </form>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                {features.map((feat) => {
-                  const Icon = feat.icon;
-                  return (
-                    <div key={feat.title} className="rounded-lg border bg-card p-3.5 space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs font-semibold">
-                        <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
-                        <span>{feat.title}</span>
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed">{feat.desc}</p>
-                    </div>
-                  );
-                })}
-              </div>
             </div>
 
-            <div className="lg:col-span-6">
+            <div className="lg:col-span-6 space-y-5">
               <div className="overflow-hidden rounded-lg border border-border bg-card fluent-card">
                 <div className="flex items-center justify-between border-b border-border/80 bg-surface-mica/70 px-5 py-3.5">
                   <div className="text-sm font-semibold">{t.auth.architectureHeading}</div>
-                  <span className="font-mono text-xs text-muted-foreground">OAuth 2.1</span>
+                  <span className="font-mono text-xs text-muted-foreground" dir="ltr">OAuth 2.1</span>
                 </div>
 
-                <div className="divide-y divide-border/80" dir="ltr">
-                  <div className="flex items-center justify-between px-5 py-4">
+                <div className="divide-y divide-border/80">
+                  <div className="flex items-center justify-between gap-3 px-5 py-4">
                     <div className="flex items-center gap-3.5 min-w-0">
                       <Blocks className="size-4 text-primary shrink-0" aria-hidden="true" />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold">AI Clients (ChatGPT / Claude / Cursor)</div>
-                        <div className="text-xs font-mono text-muted-foreground truncate">
+                        <div className="text-sm font-semibold">
+                          {locale === "ar" ? "عملاء الذكاء الاصطناعي (ChatGPT / Claude / Cursor)" : "AI Clients (ChatGPT / Claude / Cursor)"}
+                        </div>
+                        <div className="text-xs font-mono text-muted-foreground truncate" dir="ltr">
                           PKCE + /.well-known/oauth-protected-resource
                         </div>
                       </div>
                     </div>
-                    <ArrowRight className="size-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                    <ArrowRight className="size-4 text-muted-foreground shrink-0 rtl:rotate-180" aria-hidden="true" />
                   </div>
 
-                  <div className="flex items-center justify-between px-5 py-4">
+                  <div className="flex items-center justify-between gap-3 px-5 py-4">
                     <div className="flex items-center gap-3.5 min-w-0">
                       <Terminal className="size-4 text-primary shrink-0" aria-hidden="true" />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold">Device Agent (/ws/agent)</div>
-                        <div className="text-xs font-mono text-muted-foreground truncate">
-                          Browser Automation · Host Metrics · Local Policy
+                        <div className="text-sm font-semibold">
+                          {locale === "ar" ? "وكيل الجهاز المحلي (/ws/agent)" : "Device Agent (/ws/agent)"}
+                        </div>
+                        <div className="text-xs text-muted-foreground truncate">
+                          {locale === "ar"
+                            ? "أتمتة المتصفح · مؤشرات المضيف · السياسة المحلية"
+                            : "Browser Automation · Host Metrics · Local Policy"}
                         </div>
                       </div>
                     </div>
@@ -1328,6 +1360,21 @@ export function MyShellDashboard() {
                     />
                   </div>
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {features.map((feat) => {
+                  const Icon = feat.icon;
+                  return (
+                    <div key={feat.title} className="rounded-lg border border-border bg-card p-4 space-y-1.5 fluent-card">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <Icon className="size-4 text-primary shrink-0" aria-hidden="true" />
+                        <span>{feat.title}</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-relaxed">{feat.desc}</p>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1503,7 +1550,7 @@ export function MyShellDashboard() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Mobile Top App Bar (< md) — clean spacing with >=40px targets and zero crowding */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b fluent-mica px-3 sm:px-4 md:hidden">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -1515,7 +1562,7 @@ export function MyShellDashboard() {
             <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground shrink-0">
               <Shield className="size-3.5" aria-hidden="true" />
             </span>
-            <span className="text-sm font-bold truncate whitespace-nowrap">{t.brand}</span>
+            <span className="text-sm font-bold whitespace-nowrap shrink-0">{t.brand}</span>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -1530,7 +1577,8 @@ export function MyShellDashboard() {
             <button
               type="button"
               onClick={toggleLocale}
-              className="min-h-[44px] px-2 flex items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-foreground whitespace-nowrap shrink-0"
+              aria-label={t.actions.switchLanguage}
+              className="min-h-[44px] min-w-[40px] px-2 flex items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-foreground whitespace-nowrap shrink-0"
             >
               {locale === "ar" ? "EN" : "ع"}
             </button>
@@ -1549,7 +1597,8 @@ export function MyShellDashboard() {
               className="min-h-[40px] px-2.5 text-xs whitespace-nowrap shrink-0 fluent-shadow-sm"
             >
               <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[380px]:inline">{t.actions.pairDevice}</span>
+              <span className="hidden min-[410px]:inline">{t.actions.pairDevice}</span>
+              <span className="min-[410px]:hidden">{locale === "ar" ? "إقران" : "Pair"}</span>
             </Button>
           </div>
         </header>
@@ -1770,7 +1819,7 @@ export function MyShellDashboard() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 inset-x-0 z-40 h-16 border-t fluent-mica md:hidden"
       >
-        <div className="grid h-full grid-cols-4 items-center">
+        <div className="grid h-full grid-cols-5 items-center">
           {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active =
@@ -1811,11 +1860,33 @@ export function MyShellDashboard() {
           </SheetHeader>
           {renderSidebarNavContent(() => setMobileMenuOpen(false))}
           <div className="px-3 pb-2 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={toggleLocale}
+                className="min-h-[40px] justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Globe className="size-3.5" aria-hidden="true" />
+                <span>{t.actions.switchLanguage}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setTheme(isDark ? "light" : "dark")}
+                className="min-h-[40px] justify-center gap-1.5 whitespace-nowrap"
+              >
+                {isDark ? <Sun className="size-3.5" aria-hidden="true" /> : <Moon className="size-3.5" aria-hidden="true" />}
+                <span>{isDark ? (locale === "ar" ? "فاتح" : "Light") : (locale === "ar" ? "داكن" : "Dark")}</span>
+              </Button>
+            </div>
             <button
               type="button"
               onClick={() => setAutoSync((prev) => !prev)}
               aria-pressed={autoSync}
-              className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs font-medium text-foreground fluent-shadow-sm"
+              className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs font-medium text-foreground fluent-shadow-sm"
             >
               <span className="flex items-center gap-2">
                 {autoSync ? (
@@ -1829,7 +1900,7 @@ export function MyShellDashboard() {
             {user.isAdmin ? (
               <a
                 href="/admin"
-                className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 text-xs font-medium text-primary"
+                className="flex min-h-[40px] items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-2 text-xs font-medium text-primary"
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />

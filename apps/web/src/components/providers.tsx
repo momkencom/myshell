@@ -3,6 +3,7 @@
 import * as React from "react";
 import type { TrustLevel } from "@myshell/contracts";
 import { ThemeProvider } from "next-themes";
+import { Direction } from "radix-ui";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { dictionaries, type Dictionary, type Locale } from "@/lib/i18n";
@@ -169,10 +170,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       <LocaleContext.Provider value={localeValue}>
         <AuthContext.Provider value={authValue}>
           <LocalMcpOAuthContext.Provider value={oauthValue}>
-            <TooltipProvider delayDuration={150}>
-              {children}
-              <Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} />
-            </TooltipProvider>
+            <Direction.DirectionProvider dir={localeValue.dir}>
+              <TooltipProvider delayDuration={150}>
+                {children}
+                <Toaster position={locale === "ar" ? "bottom-left" : "bottom-right"} />
+              </TooltipProvider>
+            </Direction.DirectionProvider>
           </LocalMcpOAuthContext.Provider>
         </AuthContext.Provider>
       </LocaleContext.Provider>

@@ -131,37 +131,37 @@ export function OnboardingChecklist({
             size="sm"
             onClick={handleDismiss}
             aria-label={isAr ? "إخفاء قائمة البداية" : "Dismiss checklist"}
-            className="h-7 px-2 text-muted-foreground hover:text-foreground shrink-0"
+            className="size-9 p-0 text-muted-foreground hover:text-foreground shrink-0"
           >
-            <X className="size-3.5" aria-hidden="true" />
+            <X className="size-4" aria-hidden="true" />
           </Button>
         </div>
       </CardHeader>
-      <CardContent className="pt-0">
-        <div className="divide-y rounded-lg border">
+      <CardContent className="p-0 border-t">
+        <div className="divide-y">
           {steps.map((step) => (
             <div
               key={step.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+              className="flex flex-col gap-3 px-6 py-3.5 sm:flex-row sm:items-center sm:justify-between"
             >
-              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
                 {step.done ? (
                   <CheckCircle2
-                    className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    className="size-4 mt-0.5 sm:mt-0 shrink-0 text-emerald-600 dark:text-emerald-400"
                     aria-hidden="true"
                   />
                 ) : (
-                  <Circle className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Circle className="size-4 mt-0.5 sm:mt-0 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
-                <div className="min-w-0">
+                <div className="min-w-0 space-y-0.5">
                   <p
-                    className={`text-xs font-medium ${
+                    className={`text-sm font-medium ${
                       step.done ? "text-muted-foreground line-through" : "text-foreground"
                     }`}
                   >
                     {step.title}
                   </p>
-                  <p className="truncate text-[11px] text-muted-foreground">{step.desc}</p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{step.desc}</p>
                 </div>
               </div>
               {!step.done && (
@@ -170,10 +170,10 @@ export function OnboardingChecklist({
                   variant="outline"
                   size="sm"
                   onClick={step.onAction}
-                  className="h-7 gap-1 text-[11px] whitespace-nowrap shrink-0"
+                  className="h-9 self-start sm:self-center gap-1.5 px-3 text-xs whitespace-nowrap shrink-0"
                 >
                   <span>{step.cta}</span>
-                  <ArrowRight className="size-3 rtl:rotate-180" aria-hidden="true" />
+                  <ArrowRight className="size-3.5 rtl:rotate-180" aria-hidden="true" />
                 </Button>
               )}
             </div>

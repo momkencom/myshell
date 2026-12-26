@@ -10,7 +10,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 type SnippetKind = "chatgpt" | "codex" | "claude" | "gemini" | "http" | "stdio";
 
 export function McpClientSnippetsCard() {
-  const { locale } = useLocale();
+  const { locale, dir } = useLocale();
   const ar = locale === "ar";
 
   const [snippetTab, setSnippetTab] = React.useState<SnippetKind>("chatgpt");
@@ -203,17 +203,17 @@ export function McpClientSnippetsCard() {
           </div>
         </div>
 
-        <Tabs value={snippetTab} onValueChange={(v) => setSnippetTab(v as SnippetKind)}>
-          <TabsList className="flex flex-wrap h-auto w-full sm:w-fit justify-start">
-            <TabsTrigger value="chatgpt">ChatGPT</TabsTrigger>
-            <TabsTrigger value="codex">Codex</TabsTrigger>
-            <TabsTrigger value="claude">Claude</TabsTrigger>
-            <TabsTrigger value="gemini">Gemini</TabsTrigger>
-            <TabsTrigger value="http">
+        <Tabs dir={dir} value={snippetTab} onValueChange={(v) => setSnippetTab(v as SnippetKind)}>
+          <TabsList className="flex flex-wrap h-auto w-full sm:w-fit justify-start gap-1">
+            <TabsTrigger value="chatgpt" className="min-h-[34px]">ChatGPT</TabsTrigger>
+            <TabsTrigger value="codex" className="min-h-[34px]">Codex</TabsTrigger>
+            <TabsTrigger value="claude" className="min-h-[34px]">Claude</TabsTrigger>
+            <TabsTrigger value="gemini" className="min-h-[34px]">Gemini</TabsTrigger>
+            <TabsTrigger value="http" className="min-h-[34px]">
               <Globe className="size-3.5" aria-hidden="true" />
               HTTP
             </TabsTrigger>
-            <TabsTrigger value="stdio">
+            <TabsTrigger value="stdio" className="min-h-[34px]">
               <Terminal className="size-3.5" aria-hidden="true" />
               stdio
             </TabsTrigger>

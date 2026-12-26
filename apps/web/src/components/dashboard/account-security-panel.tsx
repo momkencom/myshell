@@ -4,6 +4,8 @@ import * as React from "react";
 import {
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Fingerprint,
   KeyRound,
   Laptop,
@@ -94,6 +96,7 @@ export function AccountSecurityPanel() {
   const [requestCodeLoading, setRequestCodeLoading] = React.useState(false);
   const [devCode, setDevCode] = React.useState<string | null>(null);
   const [copiedCode, setCopiedCode] = React.useState(false);
+  const [showPasswords, setShowPasswords] = React.useState(false);
 
   const resetPasswordForm = () => {
     setCurrentPassword("");
@@ -441,11 +444,11 @@ export function AccountSecurityPanel() {
                   : "Update your password, reset it directly, or verify using a temporary 15-minute code."}
               </CardDescription>
             </div>
-            <div className="flex items-center gap-1.5 rounded-lg border bg-muted/40 p-1 text-xs">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border bg-muted/40 p-1 text-xs">
               <button
                 type="button"
                 onClick={() => setPwdMode("change")}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   pwdMode === "change"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -456,7 +459,7 @@ export function AccountSecurityPanel() {
               <button
                 type="button"
                 onClick={() => setPwdMode("direct")}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   pwdMode === "direct"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -467,7 +470,7 @@ export function AccountSecurityPanel() {
               <button
                 type="button"
                 onClick={() => setPwdMode("code")}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`min-h-[34px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   pwdMode === "code"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -494,9 +497,9 @@ export function AccountSecurityPanel() {
                     variant="outline"
                     disabled={requestCodeLoading}
                     onClick={() => void handleRequestCode()}
-                    className="h-7 text-xs gap-1.5"
+                    className="h-9 px-3 text-xs gap-1.5"
                   >
-                    <RotateCcw className={`size-3 ${requestCodeLoading ? "animate-spin" : ""}`} />
+                    <RotateCcw className={`size-3.5 ${requestCodeLoading ? "animate-spin" : ""}`} />
                     <span>{isAr ? "إرسال رمز جديد" : "Request Code"}</span>
                   </Button>
                 </div>
@@ -513,25 +516,27 @@ export function AccountSecurityPanel() {
                         setCopiedCode(true);
                         setTimeout(() => setCopiedCode(false), 2000);
                       }}
-                      className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline text-[11px]"
+                      className="inline-flex min-h-[32px] items-center gap-1 font-medium underline-offset-4 hover:underline text-xs"
                     >
-                      {copiedCode ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                      {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
                       <span>{isAr ? "نسخ وتعبئة" : "Autofill & Copy"}</span>
                     </button>
                   </div>
                 )}
                 <div>
-                  <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                  <label htmlFor="sec-reset-code" className="block text-xs font-medium text-muted-foreground mb-1">
                     {isAr ? "رمز التحقق (٦ أرقام)" : "Verification Code (6 digits)"}
                   </label>
                   <Input
+                    id="sec-reset-code"
                     type="text"
                     inputMode="numeric"
                     maxLength={6}
+                    dir="ltr"
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ""))}
                     placeholder="123456"
-                    className="h-9 font-mono tracking-widest text-center text-sm max-w-xs"
+                    className="h-10 font-mono tracking-widest text-center text-sm max-w-xs"
                     required
                   />
                 </div>
@@ -552,54 +557,87 @@ export function AccountSecurityPanel() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {pwdMode === "change" && (
                 <div>
-                  <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                  <label htmlFor="sec-current-password" className="block text-xs font-medium text-muted-foreground mb-1">
                     {isAr ? "كلمة المرور الحالية" : "Current Password"}
                   </label>
-                  <Input
-                    type="password"
-                    autoComplete="current-password"
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder={isAr ? "••••••••••••" : "Current password"}
-                    className="h-9 text-xs"
-                    required
-                  />
+                  <div className="relative">
+                    <Input
+                      id="sec-current-password"
+                      type={showPasswords ? "text" : "password"}
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder={isAr ? "••••••••••••" : "Current password"}
+                      className="h-10 text-sm pe-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswords((v) => !v)}
+                      aria-label={
+                        showPasswords
+                          ? isAr ? "إخفاء كلمات المرور" : "Hide passwords"
+                          : isAr ? "إظهار كلمات المرور" : "Show passwords"
+                      }
+                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                    >
+                      {showPasswords ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
                 </div>
               )}
               <div>
-                <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                <label htmlFor="sec-new-password" className="block text-xs font-medium text-muted-foreground mb-1">
                   {isAr ? "كلمة المرور الجديدة (١٢+ حرفاً)" : "New Password (12+ chars)"}
                 </label>
-                <Input
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder={isAr ? "١٢ حرفاً كحد أدنى" : "Min 12 characters"}
-                  className="h-9 text-xs"
-                  required
-                />
+                <div className="relative">
+                  <Input
+                    id="sec-new-password"
+                    type={showPasswords ? "text" : "password"}
+                    autoComplete="new-password"
+                    minLength={12}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder={isAr ? "١٢ حرفاً كحد أدنى" : "Min 12 characters"}
+                    className="h-10 text-sm pe-10"
+                    required
+                  />
+                  {pwdMode !== "change" && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswords((v) => !v)}
+                      aria-label={
+                        showPasswords
+                          ? isAr ? "إخفاء كلمات المرور" : "Hide passwords"
+                          : isAr ? "إظهار كلمات المرور" : "Show passwords"
+                      }
+                      className="absolute inset-y-0 end-0 flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                    >
+                      {showPasswords ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  )}
+                </div>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-muted-foreground mb-1">
+                <label htmlFor="sec-confirm-password" className="block text-xs font-medium text-muted-foreground mb-1">
                   {isAr ? "تأكيد كلمة المرور" : "Confirm New Password"}
                 </label>
                 <Input
-                  type="password"
+                  id="sec-confirm-password"
+                  type={showPasswords ? "text" : "password"}
                   autoComplete="new-password"
                   minLength={12}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder={isAr ? "أعد كتابة كلمة المرور" : "Repeat new password"}
-                  className="h-9 text-xs"
+                  className="h-10 text-sm"
                   required
                 />
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-[11px] text-muted-foreground">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-1">
+              <span className="text-xs text-muted-foreground">
                 {isAr
                   ? "لأمانك، سيتم إنهاء جميع الجلسات النشطة الأخرى فور تغيير كلمة المرور."
                   : "For security, all other active sessions will be terminated automatically upon reset."}
@@ -608,7 +646,7 @@ export function AccountSecurityPanel() {
                 type="submit"
                 size="sm"
                 disabled={savingPassword || newPassword.length < 12 || newPassword !== confirmPassword}
-                className="h-8 gap-1.5 text-xs font-medium"
+                className="h-9 px-4 gap-1.5 text-xs font-medium self-start sm:self-auto whitespace-nowrap shrink-0"
               >
                 <Lock className="size-3.5" />
                 <span>

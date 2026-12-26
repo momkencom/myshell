@@ -376,7 +376,7 @@ export function AgentHealthTelemetryWidget({
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               {isAr ? "نتائج المهام المحلية المجدولة" : "Local Scheduled Task Executions"}
             </h3>
-            <div className="flex items-center gap-1 rounded-md border bg-muted/30 p-0.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-md border bg-muted/30 p-1">
               {filterTabs.map((tab) => {
                 const active = statusFilter === tab.id;
                 return (
@@ -384,7 +384,7 @@ export function AgentHealthTelemetryWidget({
                     key={tab.id}
                     type="button"
                     onClick={() => setStatusFilter(tab.id)}
-                    className={`rounded px-2 py-1 text-[11px] font-medium transition-colors tabular-nums ${
+                    className={`min-h-[34px] rounded px-2.5 py-1 text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
                       active
                         ? "bg-background text-foreground shadow-sm"
                         : "text-muted-foreground hover:text-foreground"

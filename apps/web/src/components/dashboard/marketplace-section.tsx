@@ -468,29 +468,14 @@ export function MarketplaceSection({
   const deploySuccessCount = deployResults ? deployResults.results.filter((r) => r.ok).length : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Top Header / Mode Switcher */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b pb-4">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-foreground flex items-center gap-2">
-            <Store className="size-5 text-primary" aria-hidden="true" />
-            <span>
-              {ar ? "سوق مهارات الوكيل وخوادم MCP" : "AI Skills & Official MCP Marketplace"}
-            </span>
-          </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            {ar
-              ? "استكشف وثبت مهارات الوكيل (~/.agents/skills) وتحديثاتها عبر npx skills وخوادم MCP الرسمية عبر أجهزتك."
-              : "Discover, audit, and batch deploy agent skills (~/.agents/skills) and official MCP servers across your fleet."}
-          </p>
-        </div>
-
-        {/* Phase 1 vs Phase 2 Tabs */}
-        <div className="flex items-center gap-1 p-1 bg-muted rounded-lg shrink-0">
+    <div className="space-y-5">
+      {/* Compact Mode Switcher Toolbar (page heading rendered by shell) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+        <div className="flex items-center gap-1 p-1 bg-muted rounded-lg">
           <button
             type="button"
             onClick={() => setMainTab("skills")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               mainTab === "skills"
                 ? "bg-background text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -502,7 +487,7 @@ export function MarketplaceSection({
           <button
             type="button"
             onClick={() => setMainTab("mcp-servers")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               mainTab === "mcp-servers"
                 ? "bg-background text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground"
@@ -521,11 +506,11 @@ export function MarketplaceSection({
         <div className="space-y-4">
           {/* Sub-bar: Catalog vs Fleet Matrix */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-1 p-1 bg-muted/60 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-muted/60 rounded-lg self-start">
               <button
                 type="button"
                 onClick={() => setSkillsSubTab("catalog")}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   skillsSubTab === "catalog"
                     ? "bg-background text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -536,7 +521,7 @@ export function MarketplaceSection({
               <button
                 type="button"
                 onClick={() => setSkillsSubTab("fleet")}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   skillsSubTab === "fleet"
                     ? "bg-background text-foreground shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -555,7 +540,7 @@ export function MarketplaceSection({
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <div className="relative flex-1 sm:w-72">
                   <Search
-                    className="absolute start-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
+                    className="absolute start-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
                     aria-hidden="true"
                   />
                   <input
@@ -563,16 +548,16 @@ export function MarketplaceSection({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={ar ? "ابحث بالاسم أو المصدر..." : "Search skills or repo..."}
-                    className="h-8 w-full rounded-md border bg-background ps-8 pe-7 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="h-9 w-full rounded-md border bg-background ps-9 pe-8 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery("")}
                       aria-label={ar ? "مسح البحث" : "Clear search"}
-                      className="absolute end-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      className="absolute end-1.5 top-1/2 -translate-y-1/2 size-7 flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
                     >
-                      <X className="size-3" />
+                      <X className="size-3.5" />
                     </button>
                   )}
                 </div>
@@ -580,7 +565,7 @@ export function MarketplaceSection({
                   aria-label={ar ? "ترتيب المهارات" : "Sort skills"}
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value === "name" ? "name" : "installs")}
-                  className="h-8 rounded-md border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  className="h-9 rounded-md border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 >
                   <option value="installs">{ar ? "الأكثر تثبيتاً" : "Most installed"}</option>
                   <option value="name">{ar ? "الاسم (أ-ي)" : "Name (A-Z)"}</option>
@@ -594,7 +579,7 @@ export function MarketplaceSection({
                   size="sm"
                   disabled={checkingUpdates || onlineDevices.length === 0}
                   onClick={() => void handleCheckFleetUpdates()}
-                  className="h-8 text-xs whitespace-nowrap shrink-0"
+                  className="h-9 text-xs whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`size-3.5 ${checkingUpdates ? "animate-spin" : ""}`} aria-hidden="true" />
                   <span>{ar ? "فحص التحديثات" : "Check for Updates"}</span>
@@ -604,7 +589,7 @@ export function MarketplaceSection({
                   size="sm"
                   disabled={updatingAll || onlineDevices.length === 0}
                   onClick={() => void handleUpdateAllFleet()}
-                  className="h-8 text-xs whitespace-nowrap shrink-0"
+                  className="h-9 text-xs whitespace-nowrap shrink-0"
                 >
                   {updatingAll ? (
                     <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -623,8 +608,9 @@ export function MarketplaceSection({
               {/* Quiet metadata summary line */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <div className="flex items-center gap-2">
-                  <span className="font-mono tabular-nums">
-                    {totalCatalogCount.toLocaleString()} {ar ? "مهارة متاحة" : "skills discoverable"}
+                  <span>
+                    <span className="font-mono tabular-nums">{totalCatalogCount.toLocaleString()}</span>{" "}
+                    {ar ? "مهارة متاحة" : "skills discoverable"}
                   </span>
                   {catalogSource && (
                     <>
@@ -653,11 +639,11 @@ export function MarketplaceSection({
                       size="sm"
                       disabled={catalogLoading || catalogPage === 0}
                       onClick={() => void fetchCatalog(searchQuery, Math.max(0, catalogPage - 1), sortBy)}
-                      className="h-7 px-2.5 text-xs"
+                      className="h-9 px-3 text-xs"
                     >
                       {ar ? "السابق" : "Previous"}
                     </Button>
-                    <span className="font-mono text-[11px] tabular-nums px-1">
+                    <span className="font-mono text-xs tabular-nums px-1.5">
                       {catalogPage + 1}
                     </span>
                     <Button
@@ -666,7 +652,7 @@ export function MarketplaceSection({
                       size="sm"
                       disabled={catalogLoading || catalogItems.length === 0}
                       onClick={() => void fetchCatalog(searchQuery, catalogPage + 1, sortBy)}
-                      className="h-7 px-2.5 text-xs"
+                      className="h-9 px-3 text-xs"
                     >
                       {ar ? "التالي" : "Next"}
                     </Button>
@@ -730,11 +716,12 @@ export function MarketplaceSection({
                               <CardTitle className="text-sm font-semibold truncate text-foreground">
                                 {item.name}
                               </CardTitle>
-                              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5 truncate font-mono">
-                                <span className="truncate">{item.source}</span>
+                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-0.5 truncate">
+                                <span dir="ltr" className="font-mono truncate">{item.source}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="tabular-nums shrink-0">
-                                  {item.installs.toLocaleString()} {ar ? "تثبيت" : "installs"}
+                                <span className="shrink-0">
+                                  <span className="font-mono tabular-nums">{item.installs.toLocaleString()}</span>{" "}
+                                  {ar ? "تثبيت" : "installs"}
                                 </span>
                               </div>
                             </div>
@@ -743,16 +730,16 @@ export function MarketplaceSection({
                         </CardHeader>
 
                         <CardContent className="p-4 pt-0 space-y-3">
-                          <p className="text-xs text-muted-foreground font-mono truncate">
+                          <p className="text-xs text-muted-foreground truncate">
                             {item.isOfficial ? (ar ? "رسمي · " : "Official · ") : ""}
-                            {item.skillId}
+                            <span dir="ltr" className="font-mono">{item.skillId}</span>
                           </p>
 
                           <div className="flex items-center justify-between border-t pt-3 text-xs">
-                            <div className="text-[11px] text-muted-foreground">
+                            <div className="text-xs text-muted-foreground">
                               {isInstalledInFleet ? (
                                 <span className="text-primary font-medium flex items-center gap-1">
-                                  <Check className="size-3" aria-hidden="true" />
+                                  <Check className="size-3.5" aria-hidden="true" />
                                   <span>{ar ? "مثبت بالأسطول" : "In Fleet"}</span>
                                 </span>
                               ) : (
@@ -765,7 +752,7 @@ export function MarketplaceSection({
                                 variant="outline"
                                 size="sm"
                                 onClick={() => void handleOpenDetail(item)}
-                                className="h-7 px-2.5 text-xs whitespace-nowrap shrink-0"
+                                className="h-9 px-3 text-xs whitespace-nowrap shrink-0"
                               >
                                 {ar ? "التفاصيل" : "Details"}
                               </Button>
@@ -773,7 +760,7 @@ export function MarketplaceSection({
                                 type="button"
                                 size="sm"
                                 onClick={() => handleOpenDeploy(item)}
-                                className="h-7 px-2.5 text-xs whitespace-nowrap shrink-0"
+                                className="h-9 px-3 text-xs whitespace-nowrap shrink-0"
                               >
                                 {ar ? "نشر" : "Deploy"}
                               </Button>
@@ -797,8 +784,9 @@ export function MarketplaceSection({
                     ? "المهارات المثبتة حالياً عبر أجهزة أسطولك المدارة:"
                     : "Currently installed Agent Skills across your managed devices:"}
                 </span>
-                <span className="font-mono tabular-nums">
-                  {onlineDevices.length} {ar ? "أجهزة متصلة" : "devices online"}
+                <span>
+                  <span className="font-mono tabular-nums">{onlineDevices.length}</span>{" "}
+                  {ar ? "أجهزة متصلة" : "devices online"}
                 </span>
               </div>
 
@@ -854,8 +842,9 @@ export function MarketplaceSection({
                               </>
                             )}
                             <span aria-hidden="true" className="text-muted-foreground">·</span>
-                            <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-                              {row.totalInstalls} {ar ? "جهاز" : "device(s)"}
+                            <span className="text-xs text-muted-foreground">
+                              <span className="font-mono tabular-nums">{row.totalInstalls}</span>{" "}
+                              {ar ? "جهاز" : "device(s)"}
                             </span>
                           </div>
                           {row.description && (
@@ -863,13 +852,13 @@ export function MarketplaceSection({
                               {row.description}
                             </p>
                           )}
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[11px] text-muted-foreground font-mono">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-muted-foreground">
                             {row.installedDevices.map((d, idx) => (
                               <span key={d.deviceId} className="inline-flex items-center gap-1">
                                 {idx > 0 && <span aria-hidden="true">·</span>}
                                 <Laptop className="size-3" aria-hidden="true" />
-                                <span>{d.deviceName}</span>
-                                {d.installMethod === "npx-skills" && <span>(cli)</span>}
+                                <span className="font-mono" dir="ltr">{d.deviceName}</span>
+                                {d.installMethod === "npx-skills" && <span className="font-mono">(cli)</span>}
                                 {d.updateAvailable && (
                                   <span className="text-amber-600 dark:text-amber-400 font-semibold">
                                     {ar ? "[تحديث]" : "[update]"}
@@ -888,10 +877,10 @@ export function MarketplaceSection({
                               variant="outline"
                               disabled={actionInProgress !== null}
                               onClick={() => void handleUpdateSkillInFleet(row)}
-                              className="h-7 text-xs border-amber-500/50 text-amber-600 dark:text-amber-400 whitespace-nowrap shrink-0"
+                              className="h-9 text-xs border-amber-500/50 text-amber-600 dark:text-amber-400 whitespace-nowrap shrink-0"
                             >
                               <RefreshCw
-                                className={`size-3 ${actionInProgress === `update-${row.name}` ? "animate-spin" : ""}`}
+                                className={`size-3.5 ${actionInProgress === `update-${row.name}` ? "animate-spin" : ""}`}
                                 aria-hidden="true"
                               />
                               <span>{ar ? "تحديث" : "Update"}</span>
@@ -903,13 +892,13 @@ export function MarketplaceSection({
                             variant="ghost"
                             disabled={actionInProgress !== null}
                             onClick={() => void handleUninstallSkillFromFleet(row)}
-                            className="h-7 text-xs text-muted-foreground hover:text-destructive"
+                            className="size-9 p-0 text-xs text-muted-foreground hover:text-destructive"
                             aria-label={`Uninstall ${row.name} from fleet`}
                           >
                             {actionInProgress === `remove-${row.name}` ? (
-                              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
                             ) : (
-                              <Trash2 className="size-3.5" aria-hidden="true" />
+                              <Trash2 className="size-4" aria-hidden="true" />
                             )}
                           </Button>
                         </div>
@@ -946,10 +935,10 @@ export function MarketplaceSection({
               variant="outline"
               size="sm"
               onClick={onNavigateToMcpConnections}
-              className="h-8 text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="h-9 text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
             >
               <span>{ar ? "فتح سجل اتصالات MCP" : "Open MCP Connections"}</span>
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
             </Button>
           </div>
 
@@ -961,7 +950,7 @@ export function MarketplaceSection({
                   key={cat}
                   type="button"
                   onClick={() => setMcpCategory(cat)}
-                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[34px] px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                     mcpCategory === cat
                       ? "bg-secondary text-secondary-foreground border-secondary font-medium"
                       : "border-border text-muted-foreground hover:bg-muted"
@@ -996,7 +985,7 @@ export function MarketplaceSection({
 
             <div className="relative w-full sm:w-64">
               <Search
-                className="absolute start-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
+                className="absolute start-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
                 aria-hidden="true"
               />
               <input
@@ -1004,7 +993,7 @@ export function MarketplaceSection({
                 value={mcpSearch}
                 onChange={(e) => setMcpSearch(e.target.value)}
                 placeholder={ar ? "ابحث بالاسم أو الحزمة..." : "Search servers or package..."}
-                className="h-8 w-full rounded-md border bg-background ps-8 pe-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                className="h-9 w-full rounded-md border bg-background ps-9 pe-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
             </div>
           </div>
@@ -1033,7 +1022,7 @@ export function MarketplaceSection({
                         <CardTitle className="text-sm font-semibold truncate text-foreground">
                           {srv.name}
                         </CardTitle>
-                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5 truncate font-mono">
+                        <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-0.5 truncate font-mono" dir="ltr">
                           <span className="truncate">{srv.vendor}</span>
                           <span aria-hidden="true">·</span>
                           <span>{srv.transport}</span>
@@ -1048,20 +1037,20 @@ export function MarketplaceSection({
                       {srv.description}
                     </p>
 
-                    <div className="rounded border bg-muted/30 p-2 font-mono text-[10px] text-foreground/80 truncate">
-                      <code dir="ltr">{srv.packageOrImage}</code>
+                    <div className="rounded border bg-muted/30 p-2 font-mono text-[11px] text-foreground/80 truncate" dir="ltr">
+                      <code>{srv.packageOrImage}</code>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                       <span className="font-semibold">{ar ? "الأدوات:" : "Tools:"}</span>
-                      <span className="font-mono">{srv.capabilities.slice(0, 3).join(", ")}</span>
+                      <span dir="ltr" className="font-mono">{srv.capabilities.slice(0, 3).join(", ")}</span>
                       {srv.capabilities.length > 3 && (
-                        <span className="tabular-nums">+{srv.capabilities.length - 3}</span>
+                        <span className="font-mono tabular-nums">+{srv.capabilities.length - 3}</span>
                       )}
                     </div>
 
-                    <div className="border-t pt-3 flex items-center justify-between">
-                      <span className="text-[11px] text-muted-foreground">
+                    <div className="border-t pt-3 flex items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">
                         {srv.status === "available-manual"
                           ? ar
                             ? "متاح للربط اليدوي"
@@ -1074,10 +1063,10 @@ export function MarketplaceSection({
                         type="button"
                         size="sm"
                         onClick={onNavigateToMcpConnections}
-                        className="h-7 text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
+                        className="h-9 px-3 text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         <span>{ar ? "إضافة الاتصال" : "Configure"}</span>
-                        <ArrowUpRight className="size-3" aria-hidden="true" />
+                        <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
                       </Button>
                     </div>
                   </CardContent>
@@ -1099,11 +1088,12 @@ export function MarketplaceSection({
                 <SheetTitle className="text-base font-bold text-foreground truncate">
                   {detailSkill?.name}
                 </SheetTitle>
-                <SheetDescription className="text-xs text-muted-foreground flex items-center gap-2 font-mono">
-                  <span className="truncate">{detailSkill?.source}</span>
+                <SheetDescription className="text-xs text-muted-foreground flex items-center gap-2">
+                  <span dir="ltr" className="font-mono truncate">{detailSkill?.source}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums shrink-0">
-                    {detailSkill?.installs.toLocaleString()} {ar ? "تثبيت" : "installs"}
+                  <span className="shrink-0">
+                    <span className="font-mono tabular-nums">{detailSkill?.installs.toLocaleString()}</span>{" "}
+                    {ar ? "تثبيت" : "installs"}
                   </span>
                 </SheetDescription>
               </div>
@@ -1117,7 +1107,7 @@ export function MarketplaceSection({
                     handleOpenDeploy(target);
                   }
                 }}
-                className="h-8 text-xs shrink-0 whitespace-nowrap"
+                className="h-9 px-3 text-xs shrink-0 whitespace-nowrap"
               >
                 {ar ? "نشر على الأجهزة" : "Deploy to Fleet"}
               </Button>
@@ -1127,7 +1117,7 @@ export function MarketplaceSection({
               <button
                 type="button"
                 onClick={() => setDetailTab("instructions")}
-                className={`px-3 py-1 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-3 py-1.5 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
                   detailTab === "instructions"
                     ? "bg-secondary text-secondary-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -1138,7 +1128,7 @@ export function MarketplaceSection({
               <button
                 type="button"
                 onClick={() => setDetailTab("security")}
-                className={`px-3 py-1 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[34px] px-3 py-1.5 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
                   detailTab === "security"
                     ? "bg-secondary text-secondary-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -1150,7 +1140,7 @@ export function MarketplaceSection({
                 <button
                   type="button"
                   onClick={() => setDetailTab("files")}
-                  className={`px-3 py-1 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[34px] px-3 py-1.5 text-xs rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
                     detailTab === "files"
                       ? "bg-secondary text-secondary-foreground"
                       : "text-muted-foreground hover:text-foreground"
@@ -1378,7 +1368,7 @@ export function MarketplaceSection({
                             ({dev.platform})
                           </span>
                         </div>
-                        <span className="text-[10px] font-mono">
+                        <span className="text-xs">
                           {isOnline ? (
                             <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                               {ar ? "متصل" : "online"}
@@ -1453,8 +1443,8 @@ export function MarketplaceSection({
                         <span className="font-semibold text-foreground truncate block">
                           {res.deviceName}
                         </span>
-                        <span className="text-[10px] text-muted-foreground font-mono truncate block">
-                          {detailLine} · {res.durationMs}ms
+                        <span className="text-xs text-muted-foreground truncate block">
+                          {detailLine} · <span dir="ltr" className="font-mono">{res.durationMs}ms</span>
                         </span>
                       </div>
                       <span className="shrink-0">
@@ -1481,7 +1471,7 @@ export function MarketplaceSection({
                   variant="outline"
                   size="sm"
                   onClick={() => setDeploySkill(null)}
-                  className="h-8 text-xs"
+                  className="h-9 px-3 text-xs"
                 >
                   {ar ? "إلغاء" : "Cancel"}
                 </Button>
@@ -1490,7 +1480,7 @@ export function MarketplaceSection({
                   size="sm"
                   disabled={deploying || selectedDeviceIds.length === 0}
                   onClick={() => void handleExecuteDeploy()}
-                  className="h-8 text-xs"
+                  className="h-9 px-3 text-xs"
                 >
                   {deploying && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
                   <span>
@@ -1508,7 +1498,7 @@ export function MarketplaceSection({
                   setDeploySkill(null);
                   setDeployResults(null);
                 }}
-                className="w-full h-8 text-xs"
+                className="w-full h-9 text-xs"
               >
                 {ar ? "تم وإغلاق" : "Done"}
               </Button>
