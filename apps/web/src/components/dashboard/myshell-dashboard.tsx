@@ -74,7 +74,7 @@ import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
 import { McpConnectionsPage } from "./mcp/mcp-connections-page";
-import { MarketplaceSection } from "./marketplace-section";
+import { MarketplaceSection, type MarketplaceTab } from "./marketplace-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -116,6 +116,7 @@ function resolveTabFromPath(pathname: string): {
   tab: NavTab;
   deviceDetailId?: string;
   deviceSubPage?: DeviceSubPage;
+  marketplaceTab?: MarketplaceTab;
 } {
   if (pathname.startsWith("/devices/")) {
     const segments = pathname.slice("/devices/".length).split("/").filter(Boolean);
@@ -130,7 +131,13 @@ function resolveTabFromPath(pathname: string): {
     }
   }
   if (pathname === "/devices") return { tab: "devices" };
-  if (pathname === "/marketplace" || pathname.startsWith("/marketplace/")) return { tab: "marketplace" };
+  if (pathname === "/marketplace" || pathname.startsWith("/marketplace/")) {
+    const sub = pathname.slice("/marketplace".length).replace(/^\/+/, "").split("/")[0];
+    return {
+      tab: "marketplace",
+      marketplaceTab: sub === "mcp-servers" ? "mcp-servers" : "skills",
+    };
+  }
   if (pathname === "/telemetry") return { tab: "telemetry" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/schedules") return { tab: "schedules" };
@@ -150,18 +157,31 @@ export function MyShellDashboard() {
 
   const pathname = usePathname();
   const router = useRouter();
-  const { tab: activeTab, deviceDetailId, deviceSubPage = "overview" } = React.useMemo(
-    () => resolveTabFromPath(pathname),
-    [pathname],
-  );
+  const {
+    tab: activeTab,
+    deviceDetailId,
+    deviceSubPage = "overview",
+    marketplaceTab: pathMarketplaceTab = "skills",
+  } = React.useMemo(() => resolveTabFromPath(pathname), [pathname]);
   const [queryDeviceId, setQueryDeviceId] = React.useState<string | undefined>(undefined);
+  const [queryMarketplaceTab, setQueryMarketplaceTab] = React.useState<MarketplaceTab | undefined>(undefined);
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
-      const id = new URLSearchParams(window.location.search).get("deviceId") || undefined;
+      const sp = new URLSearchParams(window.location.search);
+      const id = sp.get("deviceId") || undefined;
+      const tabParam = sp.get("tab");
       setQueryDeviceId(id);
+      setQueryMarketplaceTab(
+        tabParam === "mcp-servers" ? "mcp-servers" : tabParam === "skills" ? "skills" : undefined,
+      );
     }
   }, [pathname]);
+
+  const resolvedMarketplaceTab: MarketplaceTab =
+    pathname === "/marketplace/mcp-servers"
+      ? "mcp-servers"
+      : queryMarketplaceTab ?? pathMarketplaceTab;
 
   const navigateTab = React.useCallback(
     (tab: Exclude<NavTab, "deviceDetail">) => {
@@ -1750,6 +1770,19 @@ export function MyShellDashboard() {
                 {activeTab === "marketplace" && (
                   <MarketplaceSection
                     devices={overview.devices}
+                    initialTab={resolvedMarketplaceTab}
+                    onTabChange={(nextTab) => {
+                      setQueryMarketplaceTab(nextTab);
+                      if (typeof window !== "undefined") {
+                        const targetPath =
+                          nextTab === "mcp-servers"
+                            ? "/marketplace/mcp-servers"
+                            : "/marketplace/skills";
+                        if (window.location.pathname !== targetPath || window.location.search) {
+                          window.history.replaceState(null, "", targetPath);
+                        }
+                      }
+                    }}
                     onDevicesChanged={fetchOverview}
                     onNavigateToMcpConnections={() => navigateTab("mcpConnections")}
                   />
