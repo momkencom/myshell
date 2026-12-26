@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -23,6 +25,7 @@ type cdpSession struct {
 	mu       sync.Mutex
 	nextID   int
 	lastUsed time.Time
+	done     chan struct{}
 }
 
 var (
@@ -45,75 +48,136 @@ func findChromium() (string, error) {
 	return "", errors.New("chromium-not-installed")
 }
 
+func browserIPBlocked(ip net.IP, allowLocal bool) bool {
+	if ip == nil { return false }
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() { return true }
+	if allowLocal { return false }
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func validateBrowserURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return errors.New("invalid-browser-url")
+	if err != nil || u.Host == "" || u.User != nil { return errors.New("invalid-browser-url") }
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" { return errors.New("unsupported-url-scheme") }
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || host == "metadata" || host == "metadata.google.internal" || strings.HasPrefix(host, "169.254.") || strings.HasPrefix(host, "fe80:") {
+		return errors.New("ssrf-blocked-host")
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return errors.New("unsupported-url-scheme")
+	allowLocal := os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") == "true"
+	if ip := net.ParseIP(host); ip != nil {
+		if browserIPBlocked(ip, allowLocal) { return errors.New("ssrf-blocked-host") }
+		return nil
+	}
+	if !allowLocal && (host == "localhost" || strings.HasSuffix(host, ".localhost")) { return errors.New("ssrf-blocked-host") }
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, lookupErr := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if lookupErr == nil {
+		for _, ip := range ips {
+			if browserIPBlocked(ip, allowLocal) { return errors.New("ssrf-blocked-host") }
+		}
 	}
 	return nil
 }
 
-func ensureBrowserSession(sessionID string) (*cdpSession, error) {
-	if sessionID == "" {
-		sessionID = "default"
+func browserNetworkBlockPatterns() []string {
+	patterns := []string{"*://metadata/*", "*://metadata.google.internal/*", "*://169.254.*/*", "*://[fe80:*]/*"}
+	if os.Getenv("MYSHELL_ALLOW_LOCAL_BROWSER") != "true" {
+		patterns = append(patterns, "*://localhost/*", "*://*.localhost/*", "*://127.*/*", "*://10.*/*", "*://192.168.*/*",
+			"*://172.1[6-9].*/*", "*://172.2[0-9].*/*", "*://172.3[0-1].*/*", "*://[::1]/*", "*://[fc*]/*", "*://[fd*]/*")
 	}
+	return patterns
+}
+
+func closeCDPSession(session *cdpSession) {
+	if session == nil || session.cmd == nil || session.cmd.Process == nil { return }
+	_ = session.cmd.Process.Kill()
+	if session.done != nil {
+		select { case <-session.done: case <-time.After(2*time.Second): }
+	}
+}
+
+func pruneBrowserSessionsLocked(now time.Time) {
+	for id, session := range browserSessions {
+		exited := false
+		if session.done != nil {
+			select { case <-session.done: exited = true; default: }
+		}
+		if exited || now.Sub(session.lastUsed) > 10*time.Minute {
+			delete(browserSessions, id)
+			closeCDPSession(session)
+		}
+	}
+}
+
+func nextBrowserPortLocked() (int, error) {
+	used := map[int]bool{}
+	for _, session := range browserSessions { used[session.port] = true }
+	for port := 9222; port < 9272; port++ {
+		if !used[port] { return port, nil }
+	}
+	return 0, errors.New("browser-session-port-capacity-exceeded")
+}
+
+func ensureBrowserSession(sessionID string) (*cdpSession, error) {
+	if sessionID == "" { sessionID = "default" }
 	browserMu.Lock()
 	defer browserMu.Unlock()
-	if s, ok := browserSessions[sessionID]; ok {
-		s.lastUsed = time.Now()
-		return s, nil
+	now := time.Now()
+	pruneBrowserSessionsLocked(now)
+	if s, ok := browserSessions[sessionID]; ok { s.lastUsed = now; return s, nil }
+	if len(browserSessions) >= 3 {
+		oldestID := ""
+		var oldest time.Time
+		for id, session := range browserSessions {
+			if oldestID == "" || session.lastUsed.Before(oldest) { oldestID, oldest = id, session.lastUsed }
+		}
+		if oldestID != "" { closeCDPSession(browserSessions[oldestID]); delete(browserSessions, oldestID) }
 	}
 	bin, err := findChromium()
-	if err != nil {
-		return nil, err
-	}
-	port := 9222 + (len(browserSessions) % 50)
-	cmd := exec.Command(
-		bin,
-		"--headless=new",
-		"--no-sandbox",
-		"--disable-gpu",
-		"--disable-dev-shm-usage",
-		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"about:blank",
-	)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("chromium-start-failed:%w", err)
-	}
+	if err != nil { return nil, err }
+	port, err := nextBrowserPortLocked()
+	if err != nil { return nil, err }
+	cmd := exec.Command(bin, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		fmt.Sprintf("--remote-debugging-port=%d", port), "about:blank")
+	if err := cmd.Start(); err != nil { return nil, fmt.Errorf("chromium-start-failed:%w", err) }
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
 	var wsURL string
 	client := &http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
-		if err == nil {
+		resp, reqErr := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
+		if reqErr == nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			_ = resp.Body.Close()
 			var targets []struct {
-				Type                 string `json:"type"`
+				Type string `json:"type"`
 				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 			}
 			if json.Unmarshal(body, &targets) == nil {
-				for _, t := range targets {
-					if t.Type == "page" && t.WebSocketDebuggerURL != "" {
-						wsURL = t.WebSocketDebuggerURL
-						break
-					}
+				for _, target := range targets {
+					if target.Type == "page" && target.WebSocketDebuggerURL != "" { wsURL = target.WebSocketDebuggerURL; break }
 				}
 			}
-			if wsURL != "" {
-				break
-			}
+			if wsURL != "" { break }
 		}
+		select { case <-done: return nil, errors.New("chromium-exited-before-cdp-ready"); default: }
 		time.Sleep(250 * time.Millisecond)
 	}
 	if wsURL == "" {
-		_ = cmd.Process.Kill()
+		closeCDPSession(&cdpSession{cmd: cmd, done: done})
 		return nil, errors.New("chromium-cdp-unavailable")
 	}
-	s := &cdpSession{cmd: cmd, wsURL: wsURL, port: port, lastUsed: time.Now()}
+	s := &cdpSession{cmd: cmd, wsURL: wsURL, port: port, lastUsed: now, done: done}
+	if _, err := s.call("Network.enable", map[string]any{}); err != nil {
+		closeCDPSession(s)
+		return nil, errors.New("chromium-network-guard-unavailable")
+	}
+	if _, err := s.call("Network.setBlockedURLs", map[string]any{"urls": browserNetworkBlockPatterns()}); err != nil {
+		closeCDPSession(s)
+		return nil, errors.New("chromium-network-guard-unavailable")
+	}
 	browserSessions[sessionID] = s
 	return s, nil
 }
