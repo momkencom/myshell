@@ -43,7 +43,15 @@ func TestBrowserURLValidationBlocksPrivateAndMetadataTargets(t *testing.T) {
 		"http://169.254.169.254/",
 		"http://metadata.google.internal/",
 		"http://metadata/",
+		"http://evil.metadata.google.internal/",
+		"http://100.100.100.200/",
+		"http://100.64.0.1/",
+		"http://192.0.2.1/",
+		"http://198.18.0.1/",
+		"http://203.0.113.1/",
 		"http://[::1]/",
+		"http://[fd00:ec2::254]/",
+		"http://[2001:db8::1]/",
 	} {
 		if err := validateBrowserURL(raw); err == nil || err.Error() != "ssrf-blocked-host" {
 			t.Fatalf("expected SSRF block for %q, got %v", raw, err)
@@ -59,7 +67,17 @@ func TestBrowserURLLocalOverrideNeverAllowsMetadataOrLinkLocal(t *testing.T) {
 	if err := validateBrowserURL("http://127.0.0.1/"); err != nil {
 		t.Fatalf("local browser override should permit loopback: %v", err)
 	}
-	for _, raw := range []string{"http://169.254.169.254/", "http://metadata.google.internal/"} {
+	if err := validateBrowserURL("http://printer.local/"); err != nil {
+		t.Fatalf("local browser override should permit local hostnames: %v", err)
+	}
+	for _, raw := range []string{
+		"http://169.254.169.254/",
+		"http://metadata.google.internal/",
+		"http://100.100.100.200/",
+		"http://100.64.0.1/",
+		"http://192.0.2.1/",
+		"http://[fd00:ec2::254]/",
+	} {
 		if err := validateBrowserURL(raw); err == nil || err.Error() != "ssrf-blocked-host" {
 			t.Fatalf("metadata and link-local destinations must remain blocked: %q => %v", raw, err)
 		}
