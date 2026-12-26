@@ -909,11 +909,8 @@ func executePluginTool(input ExecutionInput) ExecutionOutput {
 		out, _ := json.Marshal(map[string]any{"pluginId": pluginID, "stopped": true})
 		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 	default:
-		out, _ := json.Marshal(map[string]any{
-			"pluginId": pluginID,
-			"action":   input.ToolName,
-			"status":   fmt.Sprintf("go-agent-handled:%s", input.ToolName),
-		})
-		return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
+		// Never report a plugin lifecycle or invocation as successful until the
+		// Go agent has actually implemented and verified that operation.
+		return ExecutionOutput{Allowed: false, Reason: "plugin-operation-not-implemented"}
 	}
 }
