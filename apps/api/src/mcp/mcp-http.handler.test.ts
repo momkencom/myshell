@@ -1677,8 +1677,10 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
         name: `myshell.remote_mcp.${server.id}.${tool!.id}`, arguments: {},
       } }),
     });
-    expect(response.status).toBe(403);
-    expect((await response.json() as { error?: { message?: string } }).error?.message).toContain("connections:execute");
+    expect(response.status).toBe(200);
+    const body = await response.json() as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+    expect(body.result?.isError).toBe(true);
+    expect(body.result?.content?.[0]?.text).toContain("connections:execute");
     setMcpServerStatus("user-a", server.id, "disabled");
   });
 
