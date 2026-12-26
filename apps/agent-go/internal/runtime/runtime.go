@@ -150,14 +150,28 @@ func ResolveConfinedPath(requested string, allowedRoots []string) (string, error
 	if err != nil {
 		return "", err
 	}
-	evalReq := absReq
-	if resolved, err := filepath.EvalSymlinks(absReq); err == nil {
-		evalReq = resolved
-	} else {
-		parent := filepath.Dir(absReq)
-		if resolvedParent, err2 := filepath.EvalSymlinks(parent); err2 == nil {
-			evalReq = filepath.Join(resolvedParent, filepath.Base(absReq))
+
+	// Resolve the closest existing ancestor, then append the missing suffix.
+	// Resolving only the immediate parent is insufficient when multiple
+	// destination directories do not exist below a symlink.
+	probe := absReq
+	missing := make([]string, 0, 4)
+	var evalReq string
+	for {
+		resolved, resolveErr := filepath.EvalSymlinks(probe)
+		if resolveErr == nil {
+			evalReq = resolved
+			for i := len(missing) - 1; i >= 0; i-- {
+				evalReq = filepath.Join(evalReq, missing[i])
+			}
+			break
 		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", errors.New("path-cannot-be-resolved")
+		}
+		missing = append(missing, filepath.Base(probe))
+		probe = parent
 	}
 
 	for _, root := range allowedRoots {
@@ -192,18 +206,50 @@ func requiresApproval(policy config.DevicePolicy, risk string) bool {
 	return false
 }
 
-func isCommandBlocked(policy config.DevicePolicy, command string) bool {
-	fields := strings.Fields(strings.TrimSpace(command))
-	if len(fields) == 0 {
-		return true
+var shellMetaPattern = regexp.MustCompile(`[;&|\x60$<>()\n\r\x00]`)
+
+func normalizeCommandRule(command string) string {
+	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(command)), " "))
+}
+
+func commandMatchesRule(command string, rawRule string) bool {
+	rule := normalizeCommandRule(rawRule)
+	return rule != "" && (command == rule || strings.HasPrefix(command, rule+" "))
+}
+
+func validateCommand(policy config.DevicePolicy, command string) string {
+	if !policy.ShellEnabled {
+		return "shell-disabled-by-policy"
 	}
-	base := strings.ToLower(filepath.Base(fields[0]))
+	normalized := normalizeCommandRule(command)
+	if normalized == "" {
+		return "command-required"
+	}
+	if shellMetaPattern.MatchString(command) {
+		return "shell-metacharacters-not-allowed"
+	}
 	for _, blocked := range policy.BlockedCommands {
-		if strings.ToLower(strings.TrimSpace(blocked)) == base {
-			return true
+		if commandMatchesRule(normalized, blocked) {
+			return "command-blocked-by-policy"
 		}
 	}
-	return false
+	if policy.AllowedCommands != nil {
+		permitted := false
+		for _, allowed := range policy.AllowedCommands {
+			if commandMatchesRule(normalized, allowed) {
+				permitted = true
+				break
+			}
+		}
+		if !permitted {
+			return "command-not-allowlisted"
+		}
+	}
+	return ""
+}
+
+func isCommandBlocked(policy config.DevicePolicy, command string) bool {
+	return validateCommand(policy, command) == "command-blocked-by-policy"
 }
 
 func finalize(out ExecutionOutput) ExecutionOutput {
@@ -288,7 +334,7 @@ func Execute(input ExecutionInput) ExecutionOutput {
 		return finalize(ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)})
 
 	case "system.updates":
-		return finalize(execCommand(input.Policy, "apt list --upgradable 2>/dev/null || dnf check-update 2>/dev/null || echo 'no-package-manager-updates'"))
+		return finalize(execCommand(input.Policy, "apt list --upgradable"))
 
 	case "command.exec":
 		return finalize(execCommand(input.Policy, input.Command))
@@ -375,15 +421,9 @@ func Execute(input ExecutionInput) ExecutionOutput {
 }
 
 func execCommand(policy config.DevicePolicy, command string) ExecutionOutput {
-	if !policy.ShellEnabled {
-		return ExecutionOutput{Allowed: false, Reason: "shell-disabled-by-policy"}
-	}
 	trimmed := strings.TrimSpace(command)
-	if trimmed == "" {
-		return ExecutionOutput{Allowed: false, Reason: "command-required"}
-	}
-	if isCommandBlocked(policy, trimmed) {
-		return ExecutionOutput{Allowed: false, Reason: "command-blocked-by-policy"}
+	if reason := validateCommand(policy, trimmed); reason != "" {
+		return ExecutionOutput{Allowed: false, Reason: reason}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
