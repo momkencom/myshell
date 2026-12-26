@@ -149,11 +149,12 @@ func Control(action string) (string, error) {
 		label := domain + "/com.myshell.agent"
 		switch action {
 		case "start":
+			// kickstart is idempotent for an already-loaded LaunchAgent.
+			if out, err := exec.Command("launchctl", "kickstart", "-k", label).CombinedOutput(); err == nil {
+				return strings.TrimSpace(string(out)), nil
+			}
 			if out, err := exec.Command("launchctl", "bootstrap", domain, target).CombinedOutput(); err != nil {
-				text := strings.TrimSpace(string(out))
-				if !strings.Contains(strings.ToLower(text), "already bootstrapped") {
-					return text, fmt.Errorf("launchctl-bootstrap-failed: %w", err)
-				}
+				return strings.TrimSpace(string(out)), fmt.Errorf("launchctl-bootstrap-failed: %w", err)
 			}
 			out, err := exec.Command("launchctl", "kickstart", "-k", label).CombinedOutput()
 			return strings.TrimSpace(string(out)), err
