@@ -1,0 +1,109 @@
+package runtime
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"myshell/agent-go/internal/config"
+)
+
+func TestPluginProcessHelper(t *testing.T) {
+	if os.Getenv("MYSHELL_PLUGIN_TEST_HELPER") != "1" {
+		return
+	}
+	fmt.Fprintln(os.Stdout, "plugin-process-ready")
+	time.Sleep(30 * time.Second)
+}
+
+func TestPluginLifecycleStartsLogsRestartsAndStopsProcess(t *testing.T) {
+	cwd := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"pluginId": "lifecycle-fixture",
+		"slug": "lifecycle-fixture",
+		"sourceType": "local",
+		"transport": "local-http",
+		"localPath": cwd,
+		"command": exe,
+		"args": []any{"-test.run=TestPluginProcessHelper"},
+		"resolvedEnv": map[string]any{"MYSHELL_PLUGIN_TEST_HELPER": "1"},
+	}
+	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true}
+
+	start := Execute(ExecutionInput{ToolName: "plugin.start", Risk: "write", ApprovalGranted: true, Policy: policy, PluginPayload: payload})
+	if !start.Allowed {
+		t.Fatalf("plugin start failed: %+v", start)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		logs := Execute(ExecutionInput{ToolName: "plugin.logs", Risk: "read", Policy: policy, PluginPayload: payload})
+		if strings.Contains(logs.Output, "plugin-process-ready") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	logs := Execute(ExecutionInput{ToolName: "plugin.logs", Risk: "read", Policy: policy, PluginPayload: payload})
+	if !logs.Allowed || !strings.Contains(logs.Output, "plugin-process-ready") {
+		t.Fatalf("expected captured plugin output, got %+v", logs)
+	}
+	health := Execute(ExecutionInput{ToolName: "plugin.health", Risk: "read", Policy: policy, PluginPayload: payload})
+	var healthData map[string]any
+	if err := json.Unmarshal([]byte(health.Output), &healthData); err != nil || healthData["running"] != true {
+		t.Fatalf("expected running plugin health, output=%q err=%v", health.Output, err)
+	}
+
+	restarted := Execute(ExecutionInput{ToolName: "plugin.restart", Risk: "write", ApprovalGranted: true, Policy: policy, PluginPayload: payload})
+	if !restarted.Allowed {
+		t.Fatalf("plugin restart failed: %+v", restarted)
+	}
+	stopped := Execute(ExecutionInput{ToolName: "plugin.stop", Risk: "write", ApprovalGranted: true, Policy: policy, PluginPayload: payload})
+	if !stopped.Allowed {
+		t.Fatalf("plugin stop failed: %+v", stopped)
+	}
+	health = Execute(ExecutionInput{ToolName: "plugin.health", Risk: "read", Policy: policy, PluginPayload: payload})
+	if err := json.Unmarshal([]byte(health.Output), &healthData); err != nil || healthData["running"] != false {
+		t.Fatalf("expected stopped plugin health, output=%q err=%v", health.Output, err)
+	}
+}
+
+func TestPluginInstallLocalPathAndUninstallConfinedPlugin(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MYSHELL_PLUGINS_DIR", root)
+	local := t.TempDir()
+	policy := config.DevicePolicy{Mode: "full", ShellEnabled: true}
+
+	verified := Execute(ExecutionInput{
+		ToolName: "plugin.install", Risk: "write", ApprovalGranted: true, Policy: policy,
+		PluginPayload: map[string]any{"pluginId": "local", "slug": "local", "sourceType": "local", "localPath": local},
+	})
+	if !verified.Allowed {
+		t.Fatalf("local plugin path verification failed: %+v", verified)
+	}
+
+	pluginDir := filepath.Join(root, "fixture-plugin")
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed := Execute(ExecutionInput{
+		ToolName: "plugin.uninstall", Risk: "write", ApprovalGranted: true, Policy: policy,
+		PluginPayload: map[string]any{"pluginId": "fixture", "slug": "fixture-plugin", "sourceType": "catalog"},
+	})
+	if !removed.Allowed {
+		t.Fatalf("plugin uninstall failed: %+v", removed)
+	}
+	if _, err := os.Stat(pluginDir); !os.IsNotExist(err) {
+		t.Fatalf("expected plugin directory to be removed, stat error=%v", err)
+	}
+}
