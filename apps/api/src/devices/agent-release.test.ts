@@ -1,7 +1,12 @@
 import http from "node:http";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  buildChecksumsManifest,
   compareAgentVersions,
   getLatestAgentReleaseInfo,
   resolveLatestAgentVersion,
@@ -12,6 +17,22 @@ describe("agent-release utilities", () => {
   it("resolves latest agent version from agent-go DefaultVersion", () => {
     const version = resolveLatestAgentVersion();
     expect(version).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+
+  it("includes the packaged source tarball in the checksum manifest", () => {
+    const distDir = fs.mkdtempSync(path.join(os.tmpdir(), "myshell-agent-dist-"));
+    try {
+      fs.writeFileSync(path.join(distDir, "myshell-agent-linux-amd64"), "binary");
+      fs.writeFileSync(path.join(distDir, "myshell-agent-go-src.tar.gz"), "source archive");
+
+      const manifest = buildChecksumsManifest(distDir);
+      const sourceHash = createHash("sha256").update("source archive").digest("hex");
+      expect(manifest).toContain(`${sourceHash}  myshell-agent-go-src.tar.gz`);
+      expect(manifest).toMatch(/^[a-f0-9]{64}  myshell-agent-linux-amd64$/m);
+    } finally {
+      fs.rmSync(distDir, { recursive: true, force: true });
+    }
   });
 
   it("compares installed and latest agent versions accurately while ignoring channel suffixes", () => {

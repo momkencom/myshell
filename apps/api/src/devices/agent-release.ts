@@ -107,7 +107,7 @@ function parseChecksumMap(distDir: string): Map<string, string> {
 export function buildChecksumsManifest(distDir: string): string {
   if (!fs.existsSync(distDir)) return "";
   const lines: string[] = [];
-  for (const name of [...ALLOWED_BINARY_ARTIFACTS].sort()) {
+  for (const name of [...ALLOWED_BINARY_ARTIFACTS, SOURCE_TARBALL_NAME].sort()) {
     const filePath = path.join(distDir, name);
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
     const hash = createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
