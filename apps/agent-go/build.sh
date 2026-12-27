@@ -3,7 +3,7 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DIST_DIR="$SCRIPT_DIR/dist"
-VERSION="${MYSHELL_AGENT_VERSION:-1.1.0-go}"
+VERSION="${MYSHELL_AGENT_VERSION:-1.1.1-go}"
 SOURCE_TARBALL_NAME="myshell-agent-go-src.tar.gz"
 
 mkdir -p "$DIST_DIR"

@@ -1,6 +1,6 @@
 FROM golang:1.26-bookworm AS agent-build
 
-ARG MYSHELL_AGENT_VERSION=1.1.0-go
+ARG MYSHELL_AGENT_VERSION=1.1.1-go
 
 WORKDIR /src/apps/agent-go
 COPY apps/agent-go/go.mod apps/agent-go/go.sum ./
