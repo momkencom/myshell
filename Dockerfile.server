@@ -6,7 +6,7 @@ WORKDIR /src/apps/agent-go
 COPY apps/agent-go/go.mod apps/agent-go/go.sum ./
 RUN go mod download
 COPY apps/agent-go/ ./
-RUN MYSHELL_AGENT_VERSION="${MYSHELL_AGENT_VERSION}" ./build.sh \
+RUN MYSHELL_AGENT_VERSION="${MYSHELL_AGENT_VERSION}" sh ./build.sh \
     && mkdir -p /out \
     && cp dist/myshell-agent-linux-amd64 /out/myshell-agent
 
