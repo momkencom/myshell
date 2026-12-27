@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +27,8 @@ describe("agent-release utilities", () => {
       fs.writeFileSync(path.join(distDir, "myshell-agent-go-src.tar.gz"), "source archive");
 
       const manifest = buildChecksumsManifest(distDir);
-      expect(manifest).toMatch(/^[a-f0-9]{64}  myshell-agent-go-src\\.tar\\.gz$/m);
+      const sourceHash = createHash("sha256").update("source archive").digest("hex");
+      expect(manifest).toContain(`${sourceHash}  myshell-agent-go-src.tar.gz`);
       expect(manifest).toMatch(/^[a-f0-9]{64}  myshell-agent-linux-amd64$/m);
     } finally {
       fs.rmSync(distDir, { recursive: true, force: true });
