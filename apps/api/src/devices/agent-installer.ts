@@ -306,6 +306,14 @@ export function mountAgentInstallerRoutes(app: Express): void {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
 
+      const packagedTarball = path.join(getAgentDistDir(), SOURCE_TARBALL_NAME);
+      if (fs.existsSync(packagedTarball) && fs.statSync(packagedTarball).isFile()) {
+        fs.createReadStream(packagedTarball).pipe(res);
+        return;
+      }
+
+      // Development fallback. Production images package this exact archive in dist
+      // so the checksum manifest and downloaded bytes always refer to the same file.
       const child = spawn(
         "tar",
         ["-czf", "-", "--exclude=dist", "--exclude=.git", "-C", srcDir, "."],
