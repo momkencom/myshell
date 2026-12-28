@@ -75,7 +75,6 @@ import {
 import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
-import { McpConnectionsPage } from "./mcp/mcp-connections-page";
 import { McpServerRegistrySection } from "./mcp-server-registry-section";
 import { ServiceConnectionsSection } from "./service-connections-section";
 import { PairingDialog } from "./pairing-dialog";
@@ -96,7 +95,6 @@ export type NavTab =
   | "deviceDetail"
   | "mcpServers"
   | "connections"
-  | "mcpConnections"
   | "vault"
   | "schedules"
   | "env"
@@ -111,7 +109,6 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   telemetry: "/telemetry",
   mcpServers: "/mcp-servers",
   connections: "/connections",
-  mcpConnections: "/mcp-connections",
   vault: "/vault",
   schedules: "/schedules",
   env: "/env",
@@ -148,7 +145,6 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/settings/general") return { tab: "generalConfig" };
   if (pathname === "/mcp-servers") return { tab: "mcpServers" };
   if (pathname === "/connections" || pathname === "/services") return { tab: "connections" };
-  if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };
 }
@@ -690,7 +686,6 @@ export function MyShellDashboard() {
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
         { id: "mcpServers", label: locale === "ar" ? "خوادم MCP" : "MCP Servers", icon: Server },
         { id: "connections", label: locale === "ar" ? "اتصالات الخدمات" : "Connections", icon: Plug },
-        { id: "mcpConnections", label: locale === "ar" ? "المركز الموحد MCP" : "MCP Hub", icon: Blocks },
       ],
     },
     {
@@ -723,7 +718,6 @@ export function MyShellDashboard() {
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
-    { id: "mcpConnections", label: t.navMobile.mcp, icon: Blocks },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
   const isMobileBottomDirectTab =
@@ -754,13 +748,6 @@ export function MyShellDashboard() {
         locale === "ar"
           ? "ربط واجهات API وDocker وCoolify وقواعد البيانات عبر الأنفاق الآمنة أو الاتصال المباشر."
           : "Connect APIs, Docker, Coolify, and databases through secure device tunnels or direct HTTP.",
-    },
-    mcpConnections: {
-      title: locale === "ar" ? "المركز الموحد لـ MCP والاتصالات" : "Unified MCP & Connections Hub",
-      desc:
-        locale === "ar"
-          ? "عرض موحد قابل للتصفية عبر النوع والنقل والحالة، مع الاكتشاف وإعداد العملاء ومجموعة الأدوات."
-          : "Unified filterable list across type, transport, and status, plus discovery, client setup, and tool suite.",
     },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     schedules: {
@@ -1775,9 +1762,6 @@ export function MyShellDashboard() {
                 {activeTab === "mcpServers" && <McpServerRegistrySection />}
                 {activeTab === "connections" && (
                   <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
-                )}
-                {activeTab === "mcpConnections" && (
-                  <McpConnectionsPage devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "telemetry" && (
                   <TelemetrySection
