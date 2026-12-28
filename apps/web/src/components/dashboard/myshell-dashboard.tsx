@@ -29,11 +29,13 @@ import {
   Moon,
   Network,
   Pause,
+  Plug,
   Plus,
   Radio,
   RefreshCw,
   RotateCcw,
   Search,
+  Server,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -74,6 +76,8 @@ import { DeviceInspectorSheet } from "./device-inspector-sheet";
 import { EnvSection } from "./env-section";
 import { OverviewSection } from "./overview-section";
 import { McpConnectionsPage } from "./mcp/mcp-connections-page";
+import { McpServerRegistrySection } from "./mcp-server-registry-section";
+import { ServiceConnectionsSection } from "./service-connections-section";
 import { MarketplaceSection, type MarketplaceTab } from "./marketplace-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
@@ -90,6 +94,8 @@ export type NavTab =
   | "marketplace"
   | "telemetry"
   | "deviceDetail"
+  | "mcpServers"
+  | "connections"
   | "mcpConnections"
   | "vault"
   | "schedules"
@@ -103,6 +109,8 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   devices: "/devices",
   marketplace: "/marketplace",
   telemetry: "/telemetry",
+  mcpServers: "/mcp-servers",
+  connections: "/connections",
   mcpConnections: "/mcp-connections",
   vault: "/vault",
   schedules: "/schedules",
@@ -144,6 +152,8 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
   if (pathname === "/settings/allowed-roots") return { tab: "allowedRoots" };
+  if (pathname === "/mcp-servers") return { tab: "mcpServers" };
+  if (pathname === "/connections" || pathname === "/services") return { tab: "connections" };
   if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
   if (pathname === "/accounts") return { tab: "users" };
   return { tab: "overview" };
@@ -693,7 +703,9 @@ export function MyShellDashboard() {
         { id: "devices", label: t.nav.devices, icon: Laptop },
         { id: "marketplace", label: locale === "ar" ? "سوق المهارات والخوادم" : "Marketplace", icon: Store },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
-        { id: "mcpConnections", label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
+        { id: "mcpServers", label: locale === "ar" ? "خوادم MCP" : "MCP Servers", icon: Server },
+        { id: "connections", label: locale === "ar" ? "اتصالات الخدمات" : "Connections", icon: Plug },
+        { id: "mcpConnections", label: locale === "ar" ? "المركز الموحد MCP" : "MCP Hub", icon: Blocks },
       ],
     },
     {
@@ -747,9 +759,26 @@ export function MyShellDashboard() {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
       desc: getDeviceSubPageMeta(deviceSubPage, locale).desc,
     },
+    mcpServers: {
+      title: locale === "ar" ? "خوادم MCP" : "MCP Servers",
+      desc:
+        locale === "ar"
+          ? "إدارة خوادم MCP المسجلة، استيراد إعدادات mcp.json، فحص الصحة والتنبيهات، واختبار الأدوات الحية."
+          : "Manage registered MCP servers, import mcp.json configs, monitor latency alerts, and test live tools.",
+    },
+    connections: {
+      title: locale === "ar" ? "اتصالات الخدمات والـ Proxy" : "Service Connections & Proxy",
+      desc:
+        locale === "ar"
+          ? "ربط واجهات API وDocker وCoolify وقواعد البيانات عبر الأنفاق الآمنة أو الاتصال المباشر."
+          : "Connect APIs, Docker, Coolify, and databases through secure device tunnels or direct HTTP.",
+    },
     mcpConnections: {
-      title: locale === "ar" ? "اتصالات MCP اليدوية" : "Manual MCP Connections",
-      desc: locale === "ar" ? "إدارة خوادم MCP التي أضفتها يدوياً واكتشاف أدواتها والتحكم في صلاحياتها." : "Manage manually configured MCP endpoints, discover their tools, and control each connection allow-list.",
+      title: locale === "ar" ? "المركز الموحد لـ MCP والاتصالات" : "Unified MCP & Connections Hub",
+      desc:
+        locale === "ar"
+          ? "عرض موحد قابل للتصفية عبر النوع والنقل والحالة، مع الاكتشاف وإعداد العملاء ومجموعة الأدوات."
+          : "Unified filterable list across type, transport, and status, plus discovery, client setup, and tool suite.",
     },
     vault: { title: t.sections.vaultTitle, desc: t.sections.vaultDesc },
     schedules: {
@@ -1786,6 +1815,10 @@ export function MyShellDashboard() {
                     onDevicesChanged={fetchOverview}
                     onNavigateToMcpConnections={() => navigateTab("mcpConnections")}
                   />
+                )}
+                {activeTab === "mcpServers" && <McpServerRegistrySection />}
+                {activeTab === "connections" && (
+                  <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
                 {activeTab === "mcpConnections" && (
                   <McpConnectionsPage devices={overview.devices} onUpdated={fetchOverview} />

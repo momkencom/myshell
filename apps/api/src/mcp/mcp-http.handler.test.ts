@@ -1071,6 +1071,15 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get("retry-after")).toBeTruthy();
     expect(blocked.headers.get("x-ratelimit-remaining")).toBe("0");
+    expect(blocked.headers.get("x-ratelimit-reset")).toBeTruthy();
+    const blockedJson = (await blocked.json()) as {
+      error?: { code?: number; message?: string; data?: { code?: string; retryAfterSeconds?: number; limit?: number } };
+    };
+    expect(blockedJson.error?.code).toBe(-32005);
+    expect(blockedJson.error?.message).toContain("RATE_LIMITED");
+    expect(blockedJson.error?.data?.code).toBe("RATE_LIMITED");
+    expect(blockedJson.error?.data?.limit).toBe(5);
+    expect(blockedJson.error?.data?.retryAfterSeconds).toBeGreaterThanOrEqual(1);
   });
 
   it("exposes MCP annotations on tools/list, parses command stdout/stderr, and dispatches remote tunnel files without local fs checks", async () => {

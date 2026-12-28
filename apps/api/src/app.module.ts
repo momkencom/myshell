@@ -12,6 +12,7 @@ import { DeviceVerificationController } from "./devices/device-verification.cont
 import { DeviceLivenessService } from "./devices/device-liveness.service.js";
 import { HostDeviceService } from "./devices/host-device.service.js";
 import { MonitoringSchedulerService } from "./mcp/monitoring-runner.js";
+import { McpHealthSchedulerService } from "./mcp/mcp-health-scheduler.service.js";
 import { PoliciesController } from "./policies/policies.controller.js";
 import { PairingController } from "./pairing/pairing.controller.js";
 import { AuditController } from "./audit/audit.controller.js";
@@ -66,6 +67,7 @@ import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.servi
     DeviceLivenessService,
     HostDeviceService,
     MonitoringSchedulerService,
+    McpHealthSchedulerService,
     SkillsMarketplaceService,
   ],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService, SkillsMarketplaceService],

@@ -1,124 +1,123 @@
 "use client";
 
 import * as React from "react";
-import { Activity, Plus, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+  Activity,
+  Download,
+  FileJson2,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { LatencySparkline } from "@/components/dashboard/latency-sparkline";
 import {
   Dialog,
   DialogContent,
-
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { LatencySparkline } from "@/components/dashboard/latency-sparkline";
+import { McpExportDialog, McpImportDialog } from "./mcp/mcp-import-dialog";
+import { McpServerDrawer } from "./mcp/mcp-server-drawer";
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
-
-type McpServer = {
-  id: string;
-  name: string;
-  transport: string;
-  endpoint: string;
-  stdioCommand?: string | null;
-  stdioArgs?: string[];
-  stdioCwd?: string | null;
-  status: string;
-  enabled: boolean;
-  protocolVersion?: string | null;
-  lastDiscoveredAt?: string | null;
-  latencyHistory?: number[];
-};
-
-type McpRisk = "read" | "write" | "destructive";
-
-type McpTool = {
-  id: string;
-  connectorId?: string | null;
-  deviceId?: string | null;
-  name: string;
-  description: string;
-  status: string;
-  enabled: boolean;
-  risk: string;
-  version: string;
-  permissions: string[];
-  executionTimeoutMs: number;
-  inputSchema: Record<string, unknown>;
-  lastDiscoveredAt: string;
-};
-
-type McpExecution = {
-  id: string;
-  toolId: string;
-  status: string;
-  errorCode?: string | null;
-  durationMs?: number | null;
-  startedAt: string;
-};
-
-function errorMessage(data: unknown, fallback: string) {
-  return data && typeof data === "object" && "error" in data && typeof data.error === "string"
-    ? data.error
-    : fallback;
-}
-
-function serverDotClass(server: McpServer) {
-  if (!server.enabled) return "bg-muted-foreground/50";
-  if (server.status === "healthy" || server.status === "connected" || server.status === "ready") {
-    return "bg-emerald-500";
-  }
-  if (server.status === "error" || server.status === "unreachable") {
-    return "bg-rose-500";
-  }
-  return "bg-amber-500";
-}
+  authModeSummary,
+  densityRowClass,
+  DENSITY_STORAGE_KEY,
+  errorMessage,
+  formatRelativeTime,
+  serverStatusDotClass,
+  type McpAuthOptions,
+  type McpServer,
+  type RowDensity,
+} from "./mcp/mcp-types";
+import { extractRateLimitInfo, RateLimitBanner, type RateLimitState } from "./mcp/rate-limit-banner";
 
 export function McpServerRegistrySection() {
   const { locale } = useLocale();
   const { user } = useAuth();
   const ar = locale === "ar";
+
   const [servers, setServers] = React.useState<McpServer[]>([]);
-  const [tools, setTools] = React.useState<Record<string, McpTool[]>>({});
-  const [executions, setExecutions] = React.useState<Record<string, McpExecution[]>>({});
+  const [authOptions, setAuthOptions] = React.useState<McpAuthOptions>({
+    vaultSecrets: [],
+    oauthAccounts: [],
+  });
+  const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const [rateLimit, setRateLimit] = React.useState<RateLimitState | null>(null);
+  const [lastRateLimitedAction, setLastRateLimitedAction] = React.useState<(() => void) | null>(null);
+
+  // Filters & density
+  const [search, setSearch] = React.useState("");
+  const [transportFilter, setTransportFilter] = React.useState<string>("all");
+  const [statusFilter, setStatusFilter] = React.useState<string>("all");
+  const [density, setDensity] = React.useState<RowDensity>("normal");
+
+  // Dialogs & drawer
   const [selectedServerId, setSelectedServerId] = React.useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = React.useState(false);
-  const [disableTarget, setDisableTarget] = React.useState<McpServer | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [detailsLoading, setDetailsLoading] = React.useState(false);
-  const [busy, setBusy] = React.useState<string | null>(null);
-  const [riskSelections, setRiskSelections] = React.useState<Record<string, McpRisk>>({});
-  const [pingIntervalMinutes, setPingIntervalMinutes] = React.useState<number>(0);
-  const [alertThresholdMs, setAlertThresholdMs] = React.useState<number>(500);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [exportOpen, setExportOpen] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<McpServer | null>(null);
+  const [permanentDelete, setPermanentDelete] = React.useState(false);
 
+  // Register form state
   const [name, setName] = React.useState("");
   const [endpoint, setEndpoint] = React.useState("");
-  const [transport, setTransport] = React.useState("streamable-http");
+  const [transport, setTransport] = React.useState<"streamable-http" | "sse" | "stdio">("streamable-http");
   const [stdioCommand, setStdioCommand] = React.useState("");
   const [stdioArgs, setStdioArgs] = React.useState("");
   const [stdioCwd, setStdioCwd] = React.useState("");
+  const [credentialRef, setCredentialRef] = React.useState("");
+  const [oauthAccountId, setOauthAccountId] = React.useState("");
+  const [newHeaders, setNewHeaders] = React.useState<Array<{ id: string; name: string; value: string }>>([]);
+  const [pingIntervalMinutes, setPingIntervalMinutes] = React.useState(0);
+  const [alertThresholdMs, setAlertThresholdMs] = React.useState(1000);
 
-  const selectedServer = React.useMemo(
-    () => servers.find((s) => s.id === selectedServerId) ?? null,
-    [servers, selectedServerId],
-  );
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DENSITY_STORAGE_KEY);
+      if (saved === "compact" || saved === "normal" || saved === "relaxed") {
+        setDensity(saved);
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, []);
+
+  const changeDensity = (next: RowDensity) => {
+    setDensity(next);
+    try {
+      window.localStorage.setItem(DENSITY_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access errors.
+    }
+  };
 
   const loadServers = React.useCallback(async () => {
     try {
-      const response = await authFetch("/v1/mcp/servers", { cache: "no-store" });
-      const data = (await response.json()) as { servers?: McpServer[]; error?: string };
-      if (!response.ok) throw new Error(errorMessage(data, "mcp-server-list-failed"));
-      setServers(Array.isArray(data.servers) ? data.servers : []);
+      const [srvRes, optRes] = await Promise.all([
+        authFetch("/v1/mcp/servers", { cache: "no-store" }),
+        authFetch("/v1/mcp/servers/auth-options", { cache: "no-store" }),
+      ]);
+      const srvData = (await srvRes.json()) as { servers?: McpServer[]; error?: string };
+      if (!srvRes.ok) throw new Error(errorMessage(srvData, "mcp-server-list-failed"));
+      setServers(Array.isArray(srvData.servers) ? srvData.servers : []);
+      if (optRes.ok) {
+        const optData = (await optRes.json()) as Partial<McpAuthOptions>;
+        setAuthOptions({
+          vaultSecrets: Array.isArray(optData.vaultSecrets) ? optData.vaultSecrets : [],
+          oauthAccounts: Array.isArray(optData.oauthAccounts) ? optData.oauthAccounts : [],
+        });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "mcp-server-list-failed");
     } finally {
@@ -130,77 +129,45 @@ export function McpServerRegistrySection() {
     void loadServers();
   }, [loadServers]);
 
-  React.useEffect(() => {
-    if (pingIntervalMinutes <= 0) return;
-    const intervalMs = pingIntervalMinutes * 60 * 1000;
-    const timer = setInterval(() => {
-      servers
-        .filter((s) => s.enabled && ["streamable-http", "sse", "stdio"].includes(s.transport))
-        .forEach((server) => {
-          void (async () => {
-            try {
-              const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}/ping`, {
-                method: "POST",
-              });
-              const data = (await response.json()) as { ok?: boolean; latencyMs?: number };
-              const latencyMs = data.latencyMs ?? 0;
-              if (response.ok && data.ok) {
-                setServers((prev) =>
-                  prev.map((s) =>
-                    s.id === server.id
-                      ? {
-                          ...s,
-                          status: "ready",
-                          latencyHistory: [...(s.latencyHistory ?? []).slice(-19), latencyMs],
-                        }
-                      : s,
-                  ),
-                );
-                if (latencyMs > alertThresholdMs) {
-                  toast.warning(
-                    ar
-                      ? `تنبيه تلقائي: تأخير مرتفع في "${server.name}" (${latencyMs}ms)`
-                      : `Alert: High latency on "${server.name}" (${latencyMs}ms)`,
-                  );
-                }
-              } else {
-                setServers((prev) =>
-                  prev.map((s) => (s.id === server.id ? { ...s, status: "degraded" } : s)),
-                );
-                toast.error(
-                  ar
-                    ? `تنبيه: خادم MCP غير متجيب "${server.name}"`
-                    : `Alert: MCP server unreachable "${server.name}"`,
-                );
-              }
-            } catch {
-              setServers((prev) =>
-                prev.map((s) => (s.id === server.id ? { ...s, status: "degraded" } : s)),
-              );
-            }
-          })();
-        });
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [pingIntervalMinutes, servers, alertThresholdMs, ar]);
+  const selectedServer = React.useMemo(
+    () => servers.find((s) => s.id === selectedServerId) ?? null,
+    [servers, selectedServerId],
+  );
 
-  const loadDetails = async (serverId: string) => {
-    setDetailsLoading(true);
-    try {
-      const [toolResponse, executionResponse] = await Promise.all([
-        authFetch(`/v1/mcp/servers/${encodeURIComponent(serverId)}/tools`, { cache: "no-store" }),
-        authFetch(`/v1/mcp/servers/${encodeURIComponent(serverId)}/executions`, { cache: "no-store" }),
-      ]);
-      const toolData = (await toolResponse.json()) as { tools?: McpTool[]; error?: string };
-      const executionData = (await executionResponse.json()) as { executions?: McpExecution[]; error?: string };
-      if (!toolResponse.ok) throw new Error(errorMessage(toolData, "mcp-tool-list-failed"));
-      if (!executionResponse.ok) throw new Error(errorMessage(executionData, "mcp-execution-list-failed"));
-      setTools((current) => ({ ...current, [serverId]: toolData.tools ?? [] }));
-      setExecutions((current) => ({ ...current, [serverId]: executionData.executions ?? [] }));
-    } finally {
-      setDetailsLoading(false);
-    }
-  };
+  const filteredServers = React.useMemo(() => {
+    return servers.filter((s) => {
+      if (transportFilter !== "all" && s.transport !== transportFilter) return false;
+      if (statusFilter !== "all") {
+        if (statusFilter === "disabled") {
+          if (s.enabled && s.status !== "disabled") return false;
+        } else if (s.status !== statusFilter) {
+          return false;
+        }
+      }
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.endpoint.toLowerCase().includes(q) ||
+          s.transport.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [servers, transportFilter, statusFilter, search]);
+
+  const stats = React.useMemo(() => {
+    const total = servers.length;
+    const ready = servers.filter((s) => s.enabled && s.status === "ready").length;
+    const degraded = servers.filter((s) => s.enabled && s.status === "degraded").length;
+    const latencies = servers
+      .map((s) => s.lastLatencyMs)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const avgLatency =
+      latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : null;
+    const enabledTools = servers.reduce((acc, s) => acc + (s.enabledToolsCount ?? 0), 0);
+    return { total, ready, degraded, avgLatency, enabledTools };
+  }, [servers]);
 
   const resetForm = () => {
     setName("");
@@ -209,25 +176,41 @@ export function McpServerRegistrySection() {
     setStdioCommand("");
     setStdioArgs("");
     setStdioCwd("");
+    setCredentialRef("");
+    setOauthAccountId("");
+    setNewHeaders([]);
+    setPingIntervalMinutes(0);
+    setAlertThresholdMs(1000);
   };
 
   const register = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy("register");
     try {
+      const cleanHeaders = newHeaders
+        .filter((h) => h.name.trim() && h.value.trim())
+        .map((h) => ({ name: h.name.trim(), value: h.value.trim() }));
       const payload =
         transport === "stdio"
           ? {
               name: name.trim(),
               transport,
               stdioCommand: stdioCommand.trim(),
-              stdioArgs: stdioArgs
-                .split("\n")
-                .map((item) => item.trim())
-                .filter(Boolean),
+              stdioArgs: stdioArgs.split("\n").map((item) => item.trim()).filter(Boolean),
               ...(stdioCwd.trim() ? { stdioCwd: stdioCwd.trim() } : {}),
+              pingIntervalMinutes,
+              alertThresholdMs,
             }
-          : { name: name.trim(), endpoint: endpoint.trim(), transport };
+          : {
+              name: name.trim(),
+              endpoint: endpoint.trim(),
+              transport,
+              ...(credentialRef.trim() ? { credentialRef: credentialRef.trim() } : {}),
+              ...(oauthAccountId ? { oauthAccountId } : {}),
+              ...(cleanHeaders.length > 0 ? { headers: cleanHeaders } : {}),
+              pingIntervalMinutes,
+              alertThresholdMs,
+            };
       const response = await authFetch("/v1/mcp/servers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -246,20 +229,33 @@ export function McpServerRegistrySection() {
     }
   };
 
-  const refresh = async (server: McpServer) => {
-    setBusy(server.id);
+  const refreshServerTools = async (server: McpServer) => {
+    setBusy(`refresh-${server.id}`);
     try {
       const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}/refresh`, {
         method: "POST",
         body: "{}",
       });
-      const data = (await response.json()) as { error?: string; discoveredToolsCount?: number };
-      if (!response.ok) throw new Error(errorMessage(data, "mcp-refresh-failed"));
+      const data = (await response.json()) as { error?: string; discoveredToolsCount?: number; retryAfterSeconds?: number };
+      if (!response.ok) {
+        const rl = extractRateLimitInfo(response, data);
+        if (rl) {
+          setRateLimit(rl);
+          setLastRateLimitedAction(() => () => void refreshServerTools(server));
+          toast.warning(
+            ar
+              ? `تم تجاوز حد الطلبات (RATE_LIMITED). أعد المحاولة بعد ${rl.retryAfterSeconds} ثانية.`
+              : `RATE_LIMITED. Retry in ${rl.retryAfterSeconds}s.`,
+          );
+          return;
+        }
+        throw new Error(errorMessage(data, "mcp-refresh-failed"));
+      }
+      setRateLimit(null);
       toast.success(
         ar ? `تم اكتشاف ${data.discoveredToolsCount ?? 0} أداة` : `Discovered ${data.discoveredToolsCount ?? 0} tools`,
       );
       await loadServers();
-      await loadDetails(server.id);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "mcp-refresh-failed");
       await loadServers();
@@ -274,46 +270,42 @@ export function McpServerRegistrySection() {
       const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}/ping`, {
         method: "POST",
       });
-      const data = (await response.json()) as { ok?: boolean; latencyMs?: number; error?: string };
+      const data = (await response.json()) as {
+        ok?: boolean;
+        latencyMs?: number;
+        thresholdExceeded?: boolean;
+        retryAfterSeconds?: number;
+        error?: string;
+      };
       if (!response.ok || !data.ok) {
+        const rl = extractRateLimitInfo(response, data);
+        if (rl) {
+          setRateLimit(rl);
+          setLastRateLimitedAction(() => () => void pingServer(server));
+          toast.warning(
+            ar
+              ? `تم تجاوز حد الطلبات (RATE_LIMITED). أعد المحاولة بعد ${rl.retryAfterSeconds} ثانية.`
+              : `RATE_LIMITED. Retry in ${rl.retryAfterSeconds}s.`,
+          );
+          await loadServers();
+          return;
+        }
         throw new Error(errorMessage(data, "ping-failed"));
       }
-      const latencyMs = data.latencyMs ?? 0;
-      setServers((prev) =>
-        prev.map((s) =>
-          s.id === server.id
-            ? {
-                ...s,
-                status: "ready",
-                latencyHistory: [...(s.latencyHistory ?? []).slice(-19), latencyMs],
-              }
-            : s,
-        ),
-      );
-      toast.success(
-        ar
-          ? `الاتصال ناجح · ${latencyMs} مللي ثانية`
-          : `Ping successful · ${latencyMs}ms`,
-      );
-      if (latencyMs > alertThresholdMs) {
+      setRateLimit(null);
+      if (data.thresholdExceeded) {
         toast.warning(
           ar
-            ? `تنبيه: تجاوزت تأخيرات الخادم "${server.name}" الحد (${latencyMs}ms > ${alertThresholdMs}ms)`
-            : `Alert: Server "${server.name}" latency exceeded threshold (${latencyMs}ms > ${alertThresholdMs}ms)`,
+            ? `استجاب "${server.name}" لكن التأخير مرتفع (${data.latencyMs ?? 0}ms)`
+            : `"${server.name}" responded with high latency (${data.latencyMs ?? 0}ms)`,
+        );
+      } else {
+        toast.success(
+          ar ? `الاتصال ناجح · ${data.latencyMs ?? 0}ms` : `Healthy · ${data.latencyMs ?? 0}ms`,
         );
       }
       await loadServers();
     } catch (error) {
-      setServers((prev) =>
-        prev.map((s) =>
-          s.id === server.id
-            ? {
-                ...s,
-                status: "degraded",
-              }
-            : s,
-        ),
-      );
       toast.error(error instanceof Error ? error.message : "ping-failed");
       await loadServers();
     } finally {
@@ -321,567 +313,672 @@ export function McpServerRegistrySection() {
     }
   };
 
-
-  const confirmDisable = async () => {
-    if (!disableTarget) return;
-    const target = disableTarget;
-    setBusy(target.id);
+  const pingAll = async () => {
+    setBusy("ping-all");
     try {
-      const response = await authFetch(`/v1/mcp/servers/${encodeURIComponent(target.id)}`, {
+      const res = await authFetch("/v1/mcp/servers/ping-all", { method: "POST" });
+      const data = (await res.json()) as {
+        results?: Array<{ ok: boolean }>;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(errorMessage(data, "mcp-ping-all-failed"));
+      const results = data.results ?? [];
+      const okCount = results.filter((r) => r.ok).length;
+      toast.success(
+        ar ? `اكتمل الفحص: ${okCount}/${results.length} جاهز` : `Checked ${results.length}: ${okCount} healthy`,
+      );
+      await loadServers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "mcp-ping-all-failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleEnabled = async (server: McpServer) => {
+    setBusy(`toggle-${server.id}`);
+    try {
+      const res = await authFetch(`/v1/mcp/servers/${encodeURIComponent(server.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !server.enabled }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(errorMessage(data, "mcp-server-update-failed"));
+      toast.success(
+        server.enabled
+          ? ar ? "تم تعطيل الخادم" : "Server disabled"
+          : ar ? "تم إعادة تفعيل الخادم" : "Server re-enabled",
+      );
+      await loadServers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "mcp-server-update-failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusy(`delete-${deleteTarget.id}`);
+    try {
+      const query = permanentDelete ? "?permanent=true" : "";
+      const res = await authFetch(`/v1/mcp/servers/${encodeURIComponent(deleteTarget.id)}${query}`, {
         method: "DELETE",
       });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) throw new Error(errorMessage(data, "mcp-server-disable-failed"));
-      toast.success(ar ? "تم تعطيل الخادم" : "Server disabled");
-      setDisableTarget(null);
-      await loadServers();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "mcp-server-disable-failed");
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const setToolPolicy = async (serverId: string, tool: McpTool, enabled: boolean, risk: McpRisk) => {
-    if (!user?.isAdmin) return;
-    setBusy(tool.id);
-    try {
-      const response = await authFetch(
-        `/v1/mcp/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(tool.id)}/policy`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled, risk }),
-        },
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(errorMessage(data, "mcp-server-delete-failed"));
+      toast.success(
+        permanentDelete
+          ? ar ? "تم حذف الخادم نهائياً" : "Server permanently deleted"
+          : ar ? "تم تعطيل الخادم" : "Server disabled",
       );
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) throw new Error(errorMessage(data, "mcp-tool-policy-update-failed"));
-      await loadDetails(serverId);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "mcp-tool-policy-update-failed");
+      if (permanentDelete && selectedServerId === deleteTarget.id) {
+        setSelectedServerId(null);
+      }
+      setDeleteTarget(null);
+      setPermanentDelete(false);
+      await loadServers();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "mcp-server-delete-failed");
     } finally {
       setBusy(null);
     }
   };
 
-  const openInspector = async (server: McpServer) => {
-    setSelectedServerId(server.id);
-    try {
-      await loadDetails(server.id);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "mcp-details-failed");
-    }
-  };
+  const rowPad = densityRowClass(density);
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-5 py-4">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold tracking-tight">
-            {ar ? "سجل خوادم MCP المعتمدة" : "Gateway MCP server registry"}
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {ar
-              ? "تبدأ الأدوات المكتشفة معطّلة. يصنّف المسؤول مخاطر القراءة والكتابة والتدمير؛ وتتطلب الكتابة موافقة المالك والتنفيذ التدميري موافقة لمرة واحدة."
-              : "Discovered tools start disabled. Administrators classify read, write, or destructive risk; write calls require owner approval and destructive calls are one-shot."}
-          </p>
+    <div className="space-y-4">
+      {/* KPI strip — hairline grid, single elevation, tabular numerals */}
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-5">
+        <div className="bg-background px-3.5 py-2.5">
+          <div className="text-[11px] text-muted-foreground">{ar ? "إجمالي الخوادم" : "Total Servers"}</div>
+          <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{stats.total}</div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>{ar ? "جدول الفحص:" : "Ping Schedule:"}</span>
-            <select
-              value={pingIntervalMinutes}
-              onChange={(e) => setPingIntervalMinutes(Number(e.target.value))}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground"
-            >
-              <option value={0}>{ar ? "معطّل" : "Disabled"}</option>
-              <option value={1}>{ar ? "كل دقيقة (1م)" : "Every 1m"}</option>
-              <option value={5}>{ar ? "كل 5 دقائق (5م)" : "Every 5m"}</option>
-              <option value={15}>{ar ? "كل 15 دقيقة (15م)" : "Every 15m"}</option>
-            </select>
+        <div className="bg-background px-3.5 py-2.5">
+          <div className="text-[11px] text-muted-foreground">{ar ? "جاهز" : "Ready"}</div>
+          <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+            {stats.ready}
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>{ar ? "تنبيه التأخير:" : "Alert Threshold:"}</span>
-            <select
-              value={alertThresholdMs}
-              onChange={(e) => setAlertThresholdMs(Number(e.target.value))}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground"
-            >
-              <option value={200}>200ms</option>
-              <option value={350}>350ms</option>
-              <option value={500}>500ms</option>
-              <option value={1000}>1000ms</option>
-            </select>
+        </div>
+        <div className="bg-background px-3.5 py-2.5">
+          <div className="text-[11px] text-muted-foreground">{ar ? "متدهور" : "Degraded"}</div>
+          <div className={`mt-0.5 font-mono text-lg font-semibold tabular-nums ${stats.degraded > 0 ? "text-rose-600 dark:text-rose-400" : ""}`}>
+            {stats.degraded}
+          </div>
+        </div>
+        <div className="bg-background px-3.5 py-2.5">
+          <div className="text-[11px] text-muted-foreground">{ar ? "متوسط التأخير" : "Avg Latency"}</div>
+          <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">
+            {stats.avgLatency !== null ? `${stats.avgLatency}ms` : "—"}
+          </div>
+        </div>
+        <div className="col-span-2 bg-background px-3.5 py-2.5 sm:col-span-1">
+          <div className="text-[11px] text-muted-foreground">{ar ? "أدوات مفعّلة" : "Enabled Tools"}</div>
+          <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{stats.enabledTools}</div>
+        </div>
+      </div>
+
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] max-w-xs flex-1">
+            <Search className="pointer-events-none absolute start-2.5 top-2.5 size-3.5 text-muted-foreground" aria-hidden="true" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={ar ? "بحث بالاسم أو العنوان..." : "Search name or endpoint..."}
+              className="h-9 w-full rounded-md border border-border bg-background ps-8 pe-3 text-xs outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="inline-flex h-9 items-center rounded-md border border-border bg-muted/30 p-0.5 text-[11px]">
+            {(["all", "streamable-http", "sse", "stdio"] as const).map((tr) => (
+              <button
+                key={tr}
+                type="button"
+                onClick={() => setTransportFilter(tr)}
+                className={`h-full rounded px-2.5 font-medium transition-colors whitespace-nowrap ${
+                  transportFilter === tr
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {tr === "all" ? (ar ? "الكل" : "All") : tr === "streamable-http" ? "HTTP" : tr.toUpperCase()}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label={ar ? "تصفية الحالة" : "Filter status"}
+            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs"
+          >
+            <option value="all">{ar ? "كل الحالات" : "All statuses"}</option>
+            <option value="ready">{ar ? "جاهز (ready)" : "ready"}</option>
+            <option value="degraded">{ar ? "متدهور (degraded)" : "degraded"}</option>
+            <option value="registered">{ar ? "مسجّل (registered)" : "registered"}</option>
+            <option value="disabled">{ar ? "معطّل (disabled)" : "disabled"}</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex h-8 items-center rounded-md border border-border bg-muted/30 p-0.5 text-[11px]">
+            {(["compact", "normal", "relaxed"] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => changeDensity(d)}
+                className={`h-full rounded px-2 transition-colors ${
+                  density === d
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {d === "compact" ? (ar ? "مضغوط" : "Compact") : d === "normal" ? (ar ? "عادي" : "Normal") : ar ? "مريح" : "Relaxed"}
+              </button>
+            ))}
           </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="whitespace-nowrap"
-            onClick={() => void loadServers()}
+            className="h-8 text-xs"
+            disabled={busy === "ping-all" || servers.length === 0}
+            onClick={() => void pingAll()}
           >
-            <RefreshCw className="me-1.5 size-3.5" aria-hidden="true" />
-            {ar ? "تحديث" : "Refresh"}
+            <Activity className="size-3.5" aria-hidden="true" />
+            <span>{busy === "ping-all" ? (ar ? "جاري الفحص..." : "Checking...") : ar ? "فحص الكل" : "Ping All"}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={() => setImportOpen(true)}
+          >
+            <FileJson2 className="size-3.5" aria-hidden="true" />
+            <span>{ar ? "استيراد" : "Import"}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            onClick={() => setExportOpen(true)}
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            <span>{ar ? "تصدير" : "Export"}</span>
           </Button>
           <Button
             type="button"
             size="sm"
-            className="whitespace-nowrap"
-            onClick={() => {
-              resetForm();
-              setRegisterOpen(true);
-            }}
+            className="h-8 text-xs"
+            onClick={() => setRegisterOpen(true)}
           >
-            <Plus className="me-1.5 size-3.5" aria-hidden="true" />
-            {ar ? "تسجيل خادم MCP" : "Register MCP server"}
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>{ar ? "تسجيل خادم" : "Register Server"}</span>
           </Button>
         </div>
       </div>
 
-      {loading ? (
-        <div className="grid gap-3 xl:grid-cols-2">
-          {[1, 2, 3, 4].map((i) => (
-            <Card key={i}>
-              <CardContent className="space-y-3 p-4">
-                <div className="space-y-2">
-                  <Skeleton className="h-4 w-48" />
-                  <Skeleton className="h-3 w-64" />
-                  <Skeleton className="h-3 w-32" />
-                </div>
-                <div className="flex items-center gap-2 border-t border-border pt-3">
-                  <Skeleton className="h-8 w-16" />
-                  <Skeleton className="h-8 w-20" />
-                  <Skeleton className="h-8 w-24" />
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      ) : servers.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border bg-card px-5 py-10 text-center space-y-2">
-          <p className="text-sm font-medium text-foreground">
-            {ar ? "لا توجد خوادم MCP مسجلة بعد." : "No MCP servers registered yet."}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {ar
-              ? "سجّل خادماً جديداً أو وافق على خادم مكتشف من تبويب الاكتشاف والفحوصات."
-              : "Register an endpoint manually or approve a local discovery from the Discovery & Health tab."}
-          </p>
-        </div>
-      ) : (
-        <div className="grid gap-3 xl:grid-cols-2">
-          {servers.map((server) => (
-            <Card key={server.id}>
-              <CardContent className="space-y-3 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span
-                        className={`inline-block size-1.5 rounded-full ${serverDotClass(server)}`}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate text-sm font-semibold text-foreground">{server.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {server.status} · {server.transport}
-                      </span>
+      <RateLimitBanner
+        state={rateLimit}
+        onRetry={() => {
+          const fn = lastRateLimitedAction;
+          setRateLimit(null);
+          setLastRateLimitedAction(null);
+          if (fn) fn();
+        }}
+        onDismiss={() => {
+          setRateLimit(null);
+          setLastRateLimitedAction(null);
+        }}
+      />
+
+      {/* High-density Table */}
+      <div className="overflow-x-auto rounded-lg border border-border bg-background">
+        {loading ? (
+          <div className="space-y-2 p-4">
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+            <Skeleton className="h-9 w-full" />
+          </div>
+        ) : filteredServers.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-12 text-center">
+            <p className="text-sm font-medium text-foreground">
+              {servers.length === 0
+                ? ar ? "لا توجد خوادم MCP مسجّلة بعد" : "No MCP servers registered yet"
+                : ar ? "لا توجد خوادم تطابق البحث أو الفلاتر" : "No servers match your filters"}
+            </p>
+            <p className="max-w-md text-xs text-muted-foreground">
+              {servers.length === 0
+                ? ar
+                  ? "سجّل خادماً جديداً يدوياً أو استورد ملف mcp.json من Cursor أو Claude Desktop."
+                  : "Register a new endpoint or import an existing mcp.json from Cursor or Claude Desktop."
+                : ar
+                  ? "جرّب تعديل مصطلح البحث أو إعادة تعيين فلاتر النقل والحالة."
+                  : "Try adjusting your search query or clearing the transport and status filters."}
+            </p>
+            {servers.length === 0 && (
+              <div className="mt-1 flex items-center gap-2">
+                <Button type="button" size="sm" onClick={() => setRegisterOpen(true)}>
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  <span>{ar ? "تسجيل خادم" : "Register Server"}</span>
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                  <FileJson2 className="size-3.5" aria-hidden="true" />
+                  <span>{ar ? "استيراد mcp.json" : "Import mcp.json"}</span>
+                </Button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <table className="w-full min-w-[780px] border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+                <th className="px-3 py-2 text-start">{ar ? "الخادم" : "Server"}</th>
+                <th className="px-3 py-2 text-start">{ar ? "النقل" : "Transport"}</th>
+                <th className="px-3 py-2 text-start">{ar ? "المصادقة" : "Auth"}</th>
+                <th className="px-3 py-2 text-start">{ar ? "الصحة والتأخير" : "Health & Latency"}</th>
+                <th className="px-3 py-2 text-start">{ar ? "الأدوات" : "Tools"}</th>
+                <th className="px-3 py-2 text-start">{ar ? "آخر فحص" : "Last Check"}</th>
+                <th className="px-3 py-2 text-end">{ar ? "إجراءات" : "Actions"}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filteredServers.map((server) => (
+                <tr
+                  key={server.id}
+                  onClick={() => setSelectedServerId(server.id)}
+                  className="cursor-pointer transition-colors hover:bg-muted/30"
+                >
+                  <td className={`px-3 ${rowPad}`}>
+                    <div className="flex items-center gap-2">
+                      <span className={`size-2 shrink-0 rounded-full ${serverStatusDotClass(server)}`} />
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-foreground">{server.name}</div>
+                        <div className="max-w-[260px] truncate font-mono text-[11px] text-muted-foreground" dir="ltr">
+                          {server.endpoint}
+                        </div>
+                      </div>
                     </div>
-                    <p className="mt-1 break-all text-xs font-mono text-muted-foreground" dir="ltr">
-                      {server.transport === "stdio" && server.stdioCommand
-                        ? `${server.stdioCommand}${server.stdioArgs?.length ? ` ${server.stdioArgs.join(" ")}` : ""}`
-                        : server.endpoint}
-                    </p>
-                    <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                      {server.protocolVersion
-                        ? `MCP ${server.protocolVersion}`
-                        : ar
-                          ? "لم يتم التهيئة"
-                          : "Not initialized"}{" "}
-                      ·{" "}
-                      {server.lastDiscoveredAt
-                        ? new Date(server.lastDiscoveredAt).toLocaleString()
-                        : ar
-                          ? "لم يُكتشف بعد"
-                          : "Never discovered"}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <LatencySparkline
-                      samples={server.latencyHistory ?? []}
-                      width={68}
-                      height={20}
-                      showValue={true}
-                    />
-                  </div>
-                </div>
+                  </td>
+                  <td className={`px-3 font-mono text-[11px] text-muted-foreground ${rowPad}`}>
+                    {server.transport}
+                    {server.protocolVersion ? ` · v${server.protocolVersion}` : ""}
+                  </td>
+                  <td className={`px-3 text-[11px] text-muted-foreground ${rowPad}`}>
+                    {authModeSummary(server, ar)}
+                  </td>
+                  <td className={`px-3 ${rowPad}`}>
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-[11px] font-medium capitalize text-foreground">
+                        {server.enabled ? server.status : ar ? "معطّل" : "disabled"}
+                      </span>
+                      <LatencySparkline
+                        samples={server.latencyHistory ?? []}
+                        {...(typeof server.lastLatencyMs === "number" ? { latestMs: server.lastLatencyMs } : {})}
+                        live={server.enabled && server.status === "ready"}
+                        width={52}
+                        height={14}
+                        showValue
+                      />
+                    </div>
+                  </td>
+                  <td className={`px-3 font-mono text-[11px] tabular-nums text-muted-foreground ${rowPad}`}>
+                    {server.enabledToolsCount ?? 0} / {server.discoveredToolsCount ?? 0}
+                  </td>
+                  <td className={`px-3 text-[11px] text-muted-foreground ${rowPad}`}>
+                    <div>{formatRelativeTime(server.lastHealthAt, ar)}</div>
+                    {(server.pingIntervalMinutes ?? 0) > 0 && (
+                      <div className="text-[10px] text-muted-foreground/80">
+                        {ar ? `كل ${server.pingIntervalMinutes}د` : `every ${server.pingIntervalMinutes}m`}
+                      </div>
+                    )}
+                  </td>
+                  <td className={`px-3 text-end ${rowPad}`} onClick={(e) => e.stopPropagation()}>
+                    <div className="inline-flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        title={ar ? "فحص الآن" : "Ping now"}
+                        disabled={busy !== null}
+                        onClick={() => void pingServer(server)}
+                      >
+                        <Activity className="size-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        title={ar ? "اكتشاف الأدوات" : "Refresh tools"}
+                        disabled={!server.enabled || busy !== null}
+                        onClick={() => void refreshServerTools(server)}
+                      >
+                        <RefreshCw className="size-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        title={ar ? "تفاصيل وإعدادات" : "Inspect & Configure"}
+                        onClick={() => setSelectedServerId(server.id)}
+                      >
+                        <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0"
+                        title={server.enabled ? (ar ? "تعطيل" : "Disable") : ar ? "تفعيل" : "Enable"}
+                        disabled={busy !== null}
+                        onClick={() => void toggleEnabled(server)}
+                      >
+                        <Power className={`size-3.5 ${server.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"}`} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                        title={ar ? "حذف أو تعطيل" : "Disable or delete"}
+                        disabled={busy !== null}
+                        onClick={() => {
+                          setPermanentDelete(false);
+                          setDeleteTarget(server);
+                        }}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="whitespace-nowrap"
-                    disabled={
-                      busy === `ping-${server.id}` ||
-                      !server.enabled ||
-                      !["streamable-http", "sse", "stdio"].includes(server.transport)
-                    }
-                    onClick={() => void pingServer(server)}
-                  >
-                    <Activity className={`me-1.5 size-3.5 ${busy === `ping-${server.id}` ? "animate-pulse" : ""}`} aria-hidden="true" />
-                    {ar ? "فحص الاتصال" : "Ping"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="whitespace-nowrap"
-                    disabled={
-                      busy === server.id ||
-                      !server.enabled ||
-                      !["streamable-http", "sse", "stdio"].includes(server.transport)
-                    }
-                    onClick={() => void refresh(server)}
-                  >
-                    <RefreshCw className="me-1.5 size-3.5" aria-hidden="true" />
-                    {ar ? "اكتشاف الأدوات" : "Discover"}
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="whitespace-nowrap"
-                    onClick={() => void openInspector(server)}
-                  >
-                    <SlidersHorizontal className="me-1.5 size-3.5" aria-hidden="true" />
-                    {ar ? "الأدوات والسجل" : "Tools & history"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="ms-auto whitespace-nowrap text-muted-foreground hover:text-destructive"
-                    disabled={busy === server.id || !server.enabled}
-                    onClick={() => setDisableTarget(server)}
-                  >
-                    <Trash2 className="me-1.5 size-3.5" aria-hidden="true" />
-                    {ar ? "تعطيل" : "Disable"}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      {/* Register external MCP server Modal */}
+      {/* Register Server Dialog */}
       <Dialog open={registerOpen} onOpenChange={setRegisterOpen}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{ar ? "تسجيل خادم MCP خارجي" : "Register external MCP server"}</DialogTitle>
+            <DialogTitle className="text-base">{ar ? "تسجيل خادم MCP جديد" : "Register MCP Server"}</DialogTitle>
             <DialogDescription>
               {ar
-                ? "أدخل عنوان Streamable HTTP أو SSE أو أمر stdio محلي. تبقى الأدوات المكتشفة معطّلة حتى اعتمادها."
-                : "Configure a Streamable HTTP, SSE, or local stdio provider. Discovered tools stay disabled until reviewed."}
+                ? "أضف خادماً عبر streamable-http أو sse أو stdio (للمدراء فقط) واربط مصادقته وإعدادات الفحص."
+                : "Register a streamable-http, sse, or admin-only stdio MCP server with optional auth and health schedule."}
             </DialogDescription>
           </DialogHeader>
-
-          <form onSubmit={(event) => void register(event)} className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1.5 text-xs font-medium">
-                <span>{ar ? "اسم الخادم" : "Server name"}</span>
+          <form onSubmit={(e) => void register(e)} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">{ar ? "الاسم" : "Name"}</span>
                 <input
                   required
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder={ar ? "مثال: GitHub Docs" : "GitHub Docs"}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="my-mcp-server"
+                  className="h-8 w-full rounded-md border border-border bg-background px-2.5"
                 />
               </label>
-
-              <label className="space-y-1.5 text-xs font-medium">
-                <span>{ar ? "بروتوكول النقل" : "Transport"}</span>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">{ar ? "نوع النقل" : "Transport"}</span>
                 <select
                   value={transport}
-                  onChange={(event) => setTransport(event.target.value)}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
+                  onChange={(e) => setTransport(e.target.value as typeof transport)}
+                  className="h-8 w-full rounded-md border border-border bg-background px-2"
                 >
-                  <option value="streamable-http">Streamable HTTP</option>
-                  <option value="sse">SSE</option>
-                  <option value="stdio" disabled={!user?.isAdmin}>
-                    {ar ? "Stdio (للمسؤول فقط)" : "Stdio (Admin only)"}
-                  </option>
+                  <option value="streamable-http">streamable-http</option>
+                  <option value="sse">sse</option>
+                  {user?.isAdmin && <option value="stdio">stdio (admin)</option>}
                 </select>
               </label>
             </div>
 
             {transport === "stdio" ? (
-              <div className="space-y-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="space-y-1.5 text-xs font-medium">
-                    <span>{ar ? "أمر التشغيل" : "Executable command"}</span>
-                    <input
-                      required
-                      value={stdioCommand}
-                      onChange={(event) => setStdioCommand(event.target.value)}
-                      placeholder="npx"
-                      className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm font-mono"
-                      dir="ltr"
-                    />
-                  </label>
-                  <label className="space-y-1.5 text-xs font-medium">
-                    <span>{ar ? "مجلد العمل (اختياري)" : "Working directory (optional)"}</span>
-                    <input
-                      value={stdioCwd}
-                      onChange={(event) => setStdioCwd(event.target.value)}
-                      placeholder="/app/workspace"
-                      className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm font-mono"
-                      dir="ltr"
-                    />
-                  </label>
-                </div>
-                <label className="block space-y-1.5 text-xs font-medium">
-                  <span>{ar ? "وسائط الأمر (وسيط واحد في كل سطر)" : "Command arguments (one per line)"}</span>
-                  <textarea
-                    rows={3}
-                    value={stdioArgs}
-                    onChange={(event) => setStdioArgs(event.target.value)}
-                    placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/path"}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs font-mono"
+              <>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-muted-foreground">{ar ? "الأمر" : "Command"}</span>
+                  <input
+                    required
                     dir="ltr"
+                    value={stdioCommand}
+                    onChange={(e) => setStdioCommand(e.target.value)}
+                    placeholder="npx"
+                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono"
                   />
                 </label>
-              </div>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-muted-foreground">{ar ? "المعاملات (سطر لكل معامل)" : "Args (one per line)"}</span>
+                  <textarea
+                    dir="ltr"
+                    rows={2}
+                    value={stdioArgs}
+                    onChange={(e) => setStdioArgs(e.target.value)}
+                    className="w-full rounded-md border border-border bg-background p-2 font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-muted-foreground">{ar ? "مجلد العمل (اختياري)" : "CWD (optional)"}</span>
+                  <input
+                    dir="ltr"
+                    value={stdioCwd}
+                    onChange={(e) => setStdioCwd(e.target.value)}
+                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono"
+                  />
+                </label>
+              </>
             ) : (
-              <label className="block space-y-1.5 text-xs font-medium">
-                <span>{ar ? "عنوان نقطة نهاية MCP" : "MCP endpoint URL"}</span>
-                <input
-                  required
-                  type="url"
-                  value={endpoint}
-                  onChange={(event) => setEndpoint(event.target.value)}
-                  placeholder="https://mcp.example.com/mcp"
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm font-mono"
-                  dir="ltr"
-                />
-              </label>
+              <>
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-muted-foreground">{ar ? "رابط الخادم" : "Endpoint URL"}</span>
+                  <input
+                    required
+                    dir="ltr"
+                    type="url"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(e.target.value)}
+                    placeholder="https://mcp.example.com/mcp"
+                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono"
+                  />
+                </label>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">{ar ? "سر Vault (Bearer)" : "Vault Secret"}</span>
+                    <select
+                      value={credentialRef}
+                      onChange={(e) => setCredentialRef(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-background px-2"
+                    >
+                      <option value="">{ar ? "— بدون —" : "— None —"}</option>
+                      {authOptions.vaultSecrets.map((s) => (
+                        <option key={s.id} value={s.vaultRef}>
+                          {s.vaultRef} ({s.maskedHint})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">{ar ? "حساب OAuth" : "OAuth Account"}</span>
+                    <select
+                      value={oauthAccountId}
+                      onChange={(e) => setOauthAccountId(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-background px-2"
+                    >
+                      <option value="">{ar ? "— بدون —" : "— None —"}</option>
+                      {authOptions.oauthAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.accountLabel} · {a.appId}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-muted-foreground">
+                      {ar ? "رؤوس مخصصة مشفّرة" : "Encrypted Custom Headers"}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setNewHeaders((prev) => [...prev, { id: `h-${Date.now()}`, name: "", value: "" }])}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>{ar ? "إضافة رأس" : "Add header"}</span>
+                    </Button>
+                  </div>
+                  {newHeaders.map((row) => (
+                    <div key={row.id} className="grid grid-cols-12 items-center gap-1.5">
+                      <input
+                        dir="ltr"
+                        placeholder="X-API-Key"
+                        value={row.name}
+                        onChange={(e) =>
+                          setNewHeaders((prev) =>
+                            prev.map((r) => (r.id === row.id ? { ...r, name: e.target.value } : r)),
+                          )
+                        }
+                        className="col-span-5 h-7 rounded border border-border bg-background px-2 font-mono text-[11px]"
+                      />
+                      <input
+                        dir="ltr"
+                        type="password"
+                        placeholder={ar ? "قيمة سرية" : "Secret value"}
+                        value={row.value}
+                        onChange={(e) =>
+                          setNewHeaders((prev) =>
+                            prev.map((r) => (r.id === row.id ? { ...r, value: e.target.value } : r)),
+                          )
+                        }
+                        className="col-span-6 h-7 rounded border border-border bg-background px-2 font-mono text-[11px]"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="col-span-1 h-7 px-0 text-muted-foreground hover:text-destructive"
+                        onClick={() => setNewHeaders((prev) => prev.filter((r) => r.id !== row.id))}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setRegisterOpen(false)}>
+            <div className="grid grid-cols-2 gap-2.5 border-t border-border pt-2.5">
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">{ar ? "فترة الفحص التلقائي" : "Health check interval"}</span>
+                <select
+                  value={pingIntervalMinutes}
+                  onChange={(e) => setPingIntervalMinutes(Number(e.target.value))}
+                  className="h-8 w-full rounded-md border border-border bg-background px-2"
+                >
+                  <option value={0}>{ar ? "يدوي فقط" : "Manual only"}</option>
+                  <option value={1}>{ar ? "كل دقيقة" : "Every 1m"}</option>
+                  <option value={5}>{ar ? "كل 5 دقائق" : "Every 5m"}</option>
+                  <option value={15}>{ar ? "كل 15 دقيقة" : "Every 15m"}</option>
+                  <option value={60}>{ar ? "كل ساعة" : "Every 60m"}</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">{ar ? "حد تنبيه التأخير (ms)" : "Alert threshold (ms)"}</span>
+                <input
+                  type="number"
+                  min={50}
+                  max={60000}
+                  value={alertThresholdMs}
+                  onChange={(e) => setAlertThresholdMs(Number(e.target.value) || 1000)}
+                  className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono tabular-nums"
+                />
+              </label>
+            </div>
+
+            <DialogFooter className="gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setRegisterOpen(false)}>
                 {ar ? "إلغاء" : "Cancel"}
               </Button>
-              <Button
-                type="submit"
-                disabled={
-                  busy === "register" ||
-                  !name.trim() ||
-                  (transport === "stdio" ? !stdioCommand.trim() : !endpoint.trim())
-                }
-              >
-                {busy === "register"
-                  ? ar
-                    ? "جارٍ التسجيل..."
-                    : "Registering..."
-                  : ar
-                    ? "تسجيل الخادم"
-                    : "Register server"}
+              <Button type="submit" size="sm" disabled={busy === "register"}>
+                {busy === "register" ? (ar ? "جاري التسجيل..." : "Registering...") : ar ? "تسجيل الخادم" : "Register"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* Disable confirmation Dialog */}
-      <Dialog open={Boolean(disableTarget)} onOpenChange={(open) => !open && setDisableTarget(null)}>
+      {/* Disable / Permanent Delete Dialog */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{ar ? "تعطيل خادم MCP" : "Disable MCP server"}</DialogTitle>
+            <DialogTitle className="text-base">
+              {permanentDelete
+                ? ar ? "حذف الخادم نهائياً" : "Delete MCP Server Permanently"
+                : ar ? "تعطيل خادم MCP" : "Disable MCP Server"}
+            </DialogTitle>
             <DialogDescription>
-              {ar
-                ? `سيتم إيقاف توجيه الأدوات لـ ${disableTarget?.name ?? ""} في بوابة MCP.`
-                : `Tool routing for ${disableTarget?.name ?? ""} will be disabled across the MCP gateway.`}
+              {deleteTarget
+                ? ar
+                  ? `اختر إجراءً للخادم "${deleteTarget.name}".`
+                  : `Choose an action for "${deleteTarget.name}".`
+                : ""}
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDisableTarget(null)}>
+          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-xs">
+            <input
+              type="checkbox"
+              checked={permanentDelete}
+              onChange={(e) => setPermanentDelete(e.target.checked)}
+              className="accent-destructive"
+            />
+            <span>
+              {ar
+                ? "حذف نهائي (يزيل الخادم وأدواته وسجل فحوصاته بالكامل)"
+                : "Permanent delete (removes server, tools, and health history)"}
+            </span>
+          </label>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>
               {ar ? "إلغاء" : "Cancel"}
             </Button>
             <Button
               type="button"
-              variant="destructive"
-              disabled={busy === disableTarget?.id}
-              onClick={() => void confirmDisable()}
+              variant={permanentDelete ? "destructive" : "default"}
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void confirmDelete()}
             >
-              {ar ? "تأكيد التعطيل" : "Disable server"}
+              {permanentDelete ? (ar ? "حذف نهائياً" : "Delete permanently") : ar ? "تعطيل الخادم" : "Disable server"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Server Tools & Execution History Sheet */}
-      <Sheet open={Boolean(selectedServer)} onOpenChange={(open) => !open && setSelectedServerId(null)}>
-        <SheetContent side="right" className="w-full sm:max-w-2xl overflow-y-auto">
-          {selectedServer && (
-            <>
-              <SheetHeader className="border-b border-border pb-4 pe-10">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <SheetTitle className="flex items-center gap-2 text-base">
-                      <span
-                        className={`inline-block size-2 rounded-full ${serverDotClass(selectedServer)}`}
-                        aria-hidden="true"
-                      />
-                      <span className="truncate">{selectedServer.name}</span>
-                    </SheetTitle>
-                    <SheetDescription className="mt-1 break-all font-mono text-xs" dir="ltr">
-                      {selectedServer.transport === "stdio" && selectedServer.stdioCommand
-                        ? `${selectedServer.stdioCommand}${selectedServer.stdioArgs?.length ? ` ${selectedServer.stdioArgs.join(" ")}` : ""}`
-                        : selectedServer.endpoint}
-                    </SheetDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      busy === selectedServer.id ||
-                      !selectedServer.enabled ||
-                      !["streamable-http", "sse", "stdio"].includes(selectedServer.transport)
-                    }
-                    onClick={() => void refresh(selectedServer)}
-                  >
-                    <RefreshCw className="me-1.5 size-3.5" aria-hidden="true" />
-                    {ar ? "اكتشاف" : "Discover"}
-                  </Button>
-                </div>
-              </SheetHeader>
+      <McpImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={loadServers} />
+      <McpExportDialog open={exportOpen} onOpenChange={setExportOpen} />
 
-              <div className="space-y-6 p-4">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="flex items-center gap-2 text-sm font-semibold">
-                      <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
-                      {ar ? "كتالوج الأدوات وسياسة الوصول" : "Tool catalog & access policy"}
-                    </h4>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {(tools[selectedServer.id] ?? []).length} {ar ? "أداة" : "tools"}
-                    </span>
-                  </div>
-
-                  {detailsLoading && !(tools[selectedServer.id] ?? []).length ? (
-                    <p className="text-xs text-muted-foreground">{ar ? "جارٍ تحميل التفاصيل..." : "Loading tools..."}</p>
-                  ) : (tools[selectedServer.id] ?? []).length === 0 ? (
-                    <p className="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-                      {ar ? "لم يتم اكتشاف أدوات بعد." : "No tools discovered yet."}
-                    </p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {(tools[selectedServer.id] ?? []).map((tool) => (
-                        <div key={tool.id} className="rounded-lg border border-border bg-card p-3 space-y-2">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                                <span className="font-mono">{tool.name}</span>
-                                <span className="text-xs text-muted-foreground tabular-nums">
-                                  {tool.status} · {tool.risk} · v{tool.version}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-xs text-muted-foreground">{tool.description}</p>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                              {tool.enabled ? (
-                                <span className="text-xs text-emerald-600 dark:text-emerald-400">
-                                  {tool.risk === "read"
-                                    ? (ar ? "مفعّلة للقراءة" : "Read enabled")
-                                    : tool.risk === "destructive"
-                                      ? (ar ? "مفعّلة · موافقة لمرة واحدة" : "Enabled · one-shot approval")
-                                      : (ar ? "مفعّلة · تتطلب موافقة المالك" : "Enabled · owner approval required")}
-                                </span>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">{ar ? "معطّلة افتراضياً" : "Disabled by default"}</span>
-                              )}
-                              {user?.isAdmin && !tool.enabled && (
-                                <>
-                                  <select
-                                    aria-label={ar ? `مستوى مخاطر ${tool.name}` : `Risk level for ${tool.name}`}
-                                    className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-                                    value={riskSelections[tool.id] ?? (tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read")}
-                                    onChange={(event) => setRiskSelections((current) => ({ ...current, [tool.id]: event.target.value as McpRisk }))}
-                                  >
-                                    <option value="read">{ar ? "قراءة فقط" : "Read only"}</option>
-                                    <option value="write">{ar ? "كتابة · موافقة المالك" : "Write · owner approval"}</option>
-                                    <option value="destructive">{ar ? "مدمّر · موافقة لمرة واحدة" : "Destructive · one-shot approval"}</option>
-                                  </select>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={busy === tool.id || tool.status !== "available"}
-                                    onClick={() => void setToolPolicy(selectedServer.id, tool, true, riskSelections[tool.id] ?? (tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read"))}
-                                  >
-                                    {ar ? "تفعيل السياسة" : "Enable policy"}
-                                  </Button>
-                                </>
-                              )}
-                              {user?.isAdmin && tool.enabled && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={busy === tool.id}
-                                  onClick={() => void setToolPolicy(selectedServer.id, tool, false, tool.risk === "write" || tool.risk === "destructive" ? tool.risk : "read")}
-                                >
-                                  {ar ? "تعطيل" : "Disable"}
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-
-                          <p className="text-[11px] text-muted-foreground tabular-nums">
-                            {ar ? "الصلاحيات" : "Permissions"}:{" "}
-                            {(tool.permissions ?? []).join(", ") || (ar ? "غير محددة" : "None declared")} ·{" "}
-                            {tool.executionTimeoutMs} ms
-                          </p>
-                          <pre className="max-h-28 overflow-auto rounded bg-muted/60 p-2 text-[10px] font-mono" dir="ltr">
-                            {JSON.stringify(tool.inputSchema, null, 2)}
-                          </pre>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-3 border-t border-border pt-4">
-                  <h4 className="flex items-center gap-2 text-sm font-semibold">
-                    <Activity className="size-4 text-primary" aria-hidden="true" />
-                    {ar ? "سجل التنفيذ" : "Execution history"}
-                  </h4>
-                  {(executions[selectedServer.id] ?? []).length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      {ar ? "لا توجد عمليات تنفيذ بعد." : "No executions recorded yet."}
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-border rounded-lg border border-border">
-                      {(executions[selectedServer.id] ?? []).slice(0, 15).map((entry) => (
-                        <div
-                          key={entry.id}
-                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                        >
-                          <span className="font-mono font-medium">
-                            {tools[selectedServer.id]?.find((t) => t.id === entry.toolId)?.name ?? entry.toolId.slice(0, 8)}
-                          </span>
-                          <div className="flex items-center gap-2 text-muted-foreground tabular-nums">
-                            <span>{entry.status}</span>
-                            <span>·</span>
-                            <span>{entry.durationMs ?? "—"} ms</span>
-                            <span>·</span>
-                            <span>{new Date(entry.startedAt).toLocaleString()}</span>
-                            {entry.errorCode && <span className="text-destructive">· {entry.errorCode}</span>}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
-    </section>
+      <McpServerDrawer
+        server={selectedServer}
+        open={Boolean(selectedServer)}
+        onOpenChange={(o) => !o && setSelectedServerId(null)}
+        authOptions={authOptions}
+        onServerUpdated={loadServers}
+        onRefreshTools={refreshServerTools}
+        onPingServer={pingServer}
+      />
+    </div>
   );
 }

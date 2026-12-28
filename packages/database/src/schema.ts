@@ -1030,6 +1030,13 @@ export const mcpServers = sqliteTable("mcp_servers", {
   stdioCwd: text("stdio_cwd"),
   protocolVersion: text("protocol_version"),
   credentialRef: text("credential_ref"),
+  authMode: text("auth_mode").notNull().default("none"),
+  oauthAccountId: text("oauth_account_id").references(() => appAccounts.id, { onDelete: "set null" }),
+  headersEncryptedJson: text("headers_encrypted_json"),
+  pingIntervalMinutes: integer("ping_interval_minutes").notNull().default(0),
+  alertThresholdMs: integer("alert_threshold_ms").notNull().default(1000),
+  lastLatencyMs: integer("last_latency_ms"),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
   status: text("status").notNull().default("registered"),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
   lastHealthAt: text("last_health_at"),
@@ -1040,6 +1047,20 @@ export const mcpServers = sqliteTable("mcp_servers", {
 }, (table) => [
   index("idx_mcp_servers_user_status").on(table.userUid, table.status, table.enabled),
   uniqueIndex("uq_mcp_servers_user_name").on(table.userUid, table.name),
+]);
+
+export const mcpHealthChecks = sqliteTable("mcp_health_checks", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  serverId: text("server_id").notNull().references(() => mcpServers.id, { onDelete: "cascade" }),
+  status: text("status").notNull(),
+  latencyMs: integer("latency_ms"),
+  protocolVersion: text("protocol_version"),
+  errorCode: text("error_code"),
+  source: text("source").notNull().default("manual"),
+  checkedAt: text("checked_at").notNull(),
+}, (table) => [
+  index("idx_mcp_health_checks_user_server_checked").on(table.userUid, table.serverId, table.checkedAt),
 ]);
 
 export const mcpDiscoveredTools = sqliteTable("mcp_discovered_tools", {

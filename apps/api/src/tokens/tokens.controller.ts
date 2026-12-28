@@ -14,6 +14,7 @@ import type { McpTokenPresetRecord, TrustLevel } from "@myshell/contracts";
 import { filterAllowedMcpScopes, isValidTrustLevel, MCP_SUITE_SCOPES } from "@myshell/security";
 import { CurrentUid, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
+import { resetMcpTokenRateLimit } from "../mcp/mcp-http.handler.js";
 
 const DEFAULT_READ_ONLY_SCOPES = [
   "devices:read",
@@ -34,7 +35,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
     descriptionAr: "فحص الأجهزة والمقاييس والمهام والتنبيهات وفحوصات التوفر دون صلاحيات تعديل.",
     scopes: filterAllowedMcpScopes(DEFAULT_READ_ONLY_SCOPES),
     defaultExpiryDays: 90,
-    defaultRateLimitPerMin: 60,
+    defaultRateLimitPerMin: 180,
   },
   {
     id: "database-inspector",
@@ -44,7 +45,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
     descriptionAr: "عرض اتصالات قواعد البيانات وفحص المخططات وتنفيذ استعلامات SELECT للقراءة فقط.",
     scopes: filterAllowedMcpScopes(["devices:read", "db:read", "history:read"]),
     defaultExpiryDays: 30,
-    defaultRateLimitPerMin: 30,
+    defaultRateLimitPerMin: 90,
   },
   {
     id: "ops-and-files",
@@ -66,7 +67,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
       "approvals:request",
     ]),
     defaultExpiryDays: 30,
-    defaultRateLimitPerMin: 60,
+    defaultRateLimitPerMin: 180,
   },
   {
     id: "backups-tunnels",
@@ -83,7 +84,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
       "approvals:request",
     ]),
     defaultExpiryDays: 30,
-    defaultRateLimitPerMin: 30,
+    defaultRateLimitPerMin: 90,
   },
   {
     id: "full-access-cli",
@@ -109,7 +110,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
       "approvals:request",
     ]),
     defaultExpiryDays: 14,
-    defaultRateLimitPerMin: 120,
+    defaultRateLimitPerMin: 360,
   },
   {
     id: "full-suite",
@@ -119,7 +120,7 @@ export const MCP_TOKEN_PRESETS: McpTokenPresetRecord[] = [
     descriptionAr: "جميع صلاحيات MCP المتاحة مع تطبيق بوابات الموافقة وفق سياسة الجهاز.",
     scopes: [...MCP_SUITE_SCOPES],
     defaultExpiryDays: 7,
-    defaultRateLimitPerMin: 120,
+    defaultRateLimitPerMin: 360,
   },
 ];
 
@@ -179,8 +180,8 @@ export class TokensController {
       expiresAt = new Date(Date.now() + Math.floor(days) * 24 * 60 * 60 * 1000).toISOString();
     }
 
-    const rawRate = body?.rateLimitPerMin === undefined ? preset?.defaultRateLimitPerMin ?? 60 : Number(body.rateLimitPerMin);
-    if (!Number.isFinite(rawRate) || rawRate < 5 || rawRate > 600) {
+    const rawRate = body?.rateLimitPerMin === undefined ? preset?.defaultRateLimitPerMin ?? 180 : Number(body.rateLimitPerMin);
+    if (!Number.isFinite(rawRate) || rawRate < 5 || rawRate > 3000) {
       throw new BadRequestException({ error: "rate-limit-out-of-range" });
     }
     const rateLimitPerMin = Math.floor(rawRate);
@@ -216,6 +217,27 @@ export class TokensController {
     );
     if (!token) throw new NotFoundException({ error: "token-not-found", id });
     return { token };
+  }
+
+  @Patch(":id/rate-limit")
+  async updateTokenRateLimit(
+    @CurrentUid() uid: string,
+    @Param("id") id: string,
+    @Body() body: { rateLimitPerMin?: number },
+  ) {
+    const rawRate = Number(body?.rateLimitPerMin);
+    if (!Number.isFinite(rawRate) || rawRate < 5 || rawRate > 3000) {
+      throw new BadRequestException({ error: "rate-limit-out-of-range", min: 5, max: 3000 });
+    }
+    const rateLimitPerMin = Math.floor(rawRate);
+    const token = await this.store.updateMcpTokenRateLimit(uid, id, rateLimitPerMin);
+    if (!token) throw new NotFoundException({ error: "token-not-found", id });
+    // Clear the active sliding-window bucket so the raised limit takes effect immediately.
+    resetMcpTokenRateLimit(token.id);
+    if (token.prefix) {
+      resetMcpTokenRateLimit(`${uid}:${token.prefix}`);
+    }
+    return { token, bucketReset: true };
   }
 
   @Post(":id/revoke")

@@ -1832,8 +1832,12 @@ function sendJson(res: Response, status: number, payload: unknown): void {
   }).send(JSON.stringify(payload));
 }
 
-function rpcError(id: string | number | null, code: number, message: string) {
-  return { jsonrpc: "2.0", id, error: { code, message } };
+function rpcError(id: string | number | null, code: number, message: string, data?: Record<string, unknown>) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: { code, message, ...(data !== undefined ? { data } : {}) },
+  };
 }
 
 function readBody(req: Request): Promise<unknown> {
@@ -2256,20 +2260,29 @@ async function authenticate(store: McpStore, req: Request): Promise<VerifiedMcpT
 
 const tokenRateBuckets = new Map<string, number[]>();
 const RATE_WINDOW_MS = 60_000;
+const DEFAULT_MCP_RATE_LIMIT = 180;
+const MAX_MCP_RATE_LIMIT = 3000;
 
 function checkTokenRateLimit(
   tokenId: string,
   limitPerMin: number,
   now = Date.now(),
-): { allowed: boolean; remaining: number; retryAfterSeconds: number } {
-  const limit = Math.max(5, Math.min(600, Math.floor(limitPerMin || 60)));
+): { allowed: boolean; remaining: number; retryAfterSeconds: number; resetEpochSeconds: number; resetAt: string } {
+  const limit = Math.max(5, Math.min(MAX_MCP_RATE_LIMIT, Math.floor(limitPerMin || DEFAULT_MCP_RATE_LIMIT)));
   const cutoff = now - RATE_WINDOW_MS;
   const existing = (tokenRateBuckets.get(tokenId) ?? []).filter((ts) => ts > cutoff);
   if (existing.length >= limit) {
     tokenRateBuckets.set(tokenId, existing);
     const oldest = existing[0] ?? now;
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
-    return { allowed: false, remaining: 0, retryAfterSeconds };
+    const resetMs = oldest + RATE_WINDOW_MS;
+    const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - now) / 1000));
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds,
+      resetEpochSeconds: Math.ceil(resetMs / 1000),
+      resetAt: new Date(resetMs).toISOString(),
+    };
   }
   existing.push(now);
   tokenRateBuckets.set(tokenId, existing);
@@ -2280,11 +2293,34 @@ function checkTokenRateLimit(
       else tokenRateBuckets.set(key, fresh);
     }
   }
-  return { allowed: true, remaining: Math.max(0, limit - existing.length), retryAfterSeconds: 0 };
+  const oldest = existing[0] ?? now;
+  const resetMs = oldest + RATE_WINDOW_MS;
+  return {
+    allowed: true,
+    remaining: Math.max(0, limit - existing.length),
+    retryAfterSeconds: 0,
+    resetEpochSeconds: Math.ceil(resetMs / 1000),
+    resetAt: new Date(resetMs).toISOString(),
+  };
 }
 
 export function resetMcpRateLimits(): void {
   tokenRateBuckets.clear();
+}
+
+export function resetMcpTokenRateLimit(tokenId: string): void {
+  tokenRateBuckets.delete(tokenId);
+}
+
+function isRateLimitExemptMcpRequest(req: Request): boolean {
+  if (req.method === "DELETE") return true;
+  if (req.method === "POST" && req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+    const method = (req.body as { method?: unknown }).method;
+    if (method === "notifications/initialized" || method === "notifications/cancelled") {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function createMcpHttpHandler(store: McpStore): RequestHandler {
@@ -2308,15 +2344,33 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         return;
       }
 
-      const tokenLimit = (verified.token as { rateLimitPerMin?: number }).rateLimitPerMin ?? 60;
+      const tokenLimit = (verified.token as { rateLimitPerMin?: number }).rateLimitPerMin ?? DEFAULT_MCP_RATE_LIMIT;
       const tokenId = (verified.token as { id?: string }).id ?? (verified.token.prefix ? `${verified.userUid}:${verified.token.prefix}` : undefined);
-      if (tokenId) {
+      if (tokenId && !isRateLimitExemptMcpRequest(req)) {
         const rate = checkTokenRateLimit(tokenId, tokenLimit);
         res.setHeader("X-RateLimit-Limit", String(tokenLimit));
         res.setHeader("X-RateLimit-Remaining", String(rate.remaining));
+        res.setHeader("X-RateLimit-Reset", String(rate.resetEpochSeconds));
         if (!rate.allowed) {
           res.setHeader("Retry-After", String(rate.retryAfterSeconds));
-          sendJson(res, 429, rpcError(null, -32005, `Rate limit exceeded. Retry in ${rate.retryAfterSeconds}s.`));
+          sendJson(
+            res,
+            429,
+            {
+              ...rpcError(
+                null,
+                -32005,
+                `RATE_LIMITED: Rate limit exceeded (${tokenLimit}/min). Retry in ${rate.retryAfterSeconds}s.`,
+                {
+                  code: "RATE_LIMITED",
+                  retryAfterSeconds: rate.retryAfterSeconds,
+                  limit: tokenLimit,
+                  remaining: 0,
+                  resetAt: rate.resetAt,
+                },
+              ),
+            },
+          );
           return;
         }
       }

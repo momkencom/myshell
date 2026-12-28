@@ -42,9 +42,11 @@ export function TokensTab({
 
   const [tokenName, setTokenName] = React.useState("");
   const [tokenExpiryDays, setTokenExpiryDays] = React.useState<string>("90");
-  const [tokenRateLimit, setTokenRateLimit] = React.useState<string>("60");
+  const [tokenRateLimit, setTokenRateLimit] = React.useState<string>("180");
   const [tokenTrustLevel, setTokenTrustLevel] = React.useState<string>("default");
   const [updatingTokenTrustId, setUpdatingTokenTrustId] = React.useState<string | null>(null);
+  const [rateDrafts, setRateDrafts] = React.useState<Record<string, string>>({});
+  const [updatingRateId, setUpdatingRateId] = React.useState<string | null>(null);
   const [selectedScopes, setSelectedScopes] = React.useState<string[]>(READ_ONLY_PRESET);
   const scopesTouchedRef = React.useRef(false);
   const [revealedToken, setRevealedToken] = React.useState<{ name: string; rawToken: string } | null>(null);
@@ -72,7 +74,7 @@ export function TokensTab({
     setIssuingToken(true);
     try {
       const parsedExpiry = tokenExpiryDays === "never" ? null : Number(tokenExpiryDays);
-      const parsedRate = Math.max(5, Math.min(600, Number(tokenRateLimit) || 60));
+      const parsedRate = Math.max(5, Math.min(3000, Number(tokenRateLimit) || 180));
       const res = await authFetch("/v1/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -131,6 +133,41 @@ export function TokensTab({
       await onReload();
     } finally {
       setUpdatingTokenTrustId(null);
+    }
+  };
+
+  const handleUpdateTokenRateLimit = async (id: string, currentRate: number) => {
+    const raw = Number(rateDrafts[id] ?? currentRate);
+    if (!Number.isFinite(raw) || raw < 5 || raw > 3000) {
+      toast.error(ar ? "أدخل قيمة بين 5 و3000 طلب/دقيقة" : "Enter a value between 5 and 3000 req/min");
+      return;
+    }
+    const nextRate = Math.floor(raw);
+    setUpdatingRateId(id);
+    try {
+      const res = await authFetch(`/v1/tokens/${encodeURIComponent(id)}/rate-limit`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rateLimitPerMin: nextRate }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        toast.error(data.error ?? (ar ? "تعذر تحديث حد الطلبات" : "Failed to update rate limit"));
+        return;
+      }
+      toast.success(
+        ar
+          ? `تم تحديث حد الطلبات إلى ${nextRate}/دقيقة وتصفير العداد`
+          : `Rate limit updated to ${nextRate}/min and window reset`,
+      );
+      setRateDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      await onReload();
+    } finally {
+      setUpdatingRateId(null);
     }
   };
 
@@ -229,13 +266,40 @@ export function TokensTab({
                   <div className="mt-0.5 text-muted-foreground font-mono">
                     <bdi dir="ltr">{tok.prefix}…</bdi> · {tok.status} ·{" "}
                     <span className="tabular-nums">{tok.scopes.length}</span> {ar ? "صلاحيات" : "scopes"} ·{" "}
-                    <span className="tabular-nums">{tok.rateLimitPerMin ?? 60}</span>/min
+                    <span className="tabular-nums">{tok.rateLimitPerMin ?? 180}</span>/min
                     {tok.trustLevel ? ` · L${tok.trustLevel}` : ""}
                     {tok.expiresAt ? ` · ${ar ? "ينتهي" : "exp"} ${new Date(tok.expiresAt).toLocaleDateString()}` : ""}
                   </div>
                 </div>
                 {tok.status === "active" && (
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min={5}
+                        max={3000}
+                        aria-label={ar ? `حد الطلبات للرمز ${tok.name}` : `Rate limit for ${tok.name}`}
+                        value={rateDrafts[tok.id] ?? String(tok.rateLimitPerMin ?? 180)}
+                        onChange={(e) =>
+                          setRateDrafts((prev) => ({ ...prev, [tok.id]: e.target.value }))
+                        }
+                        className="h-8 w-20 rounded-md border border-border bg-background px-2 font-mono text-xs tabular-nums"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 whitespace-nowrap px-2 text-xs"
+                        disabled={
+                          updatingRateId === tok.id ||
+                          (rateDrafts[tok.id] === undefined ||
+                            Number(rateDrafts[tok.id]) === (tok.rateLimitPerMin ?? 180))
+                        }
+                        onClick={() => void handleUpdateTokenRateLimit(tok.id, tok.rateLimitPerMin ?? 180)}
+                      >
+                        {ar ? "تطبيق" : "Save"}
+                      </Button>
+                    </div>
                     <select
                       aria-label={ar ? `مستوى الثقة للرمز ${tok.name}` : `Trust level for ${tok.name}`}
                       disabled={updatingTokenTrustId === tok.id}
@@ -454,11 +518,27 @@ export function TokensTab({
                 <input
                   type="number"
                   min={5}
-                  max={600}
+                  max={3000}
                   value={tokenRateLimit}
                   onChange={(e) => setTokenRateLimit(e.target.value)}
                   className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-xs font-mono tabular-nums"
                 />
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {[120, 240, 600, 1200].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setTokenRateLimit(String(val))}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                        Number(tokenRateLimit) === val
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {val}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium">

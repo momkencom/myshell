@@ -2075,8 +2075,8 @@ export class MyShellStore implements OnModuleInit {
     const rawToken = `${prefix}_${randomPart.slice(6)}`;
     const rateLimitPerMin =
       input.rateLimitPerMin !== undefined && Number.isFinite(input.rateLimitPerMin)
-        ? Math.max(5, Math.min(600, Math.floor(input.rateLimitPerMin)))
-        : 60;
+        ? Math.max(5, Math.min(3000, Math.floor(input.rateLimitPerMin)))
+        : 180;
     const record: McpClientTokenRecord = {
       id: `tok-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 90 + 10)}`,
       name: input.name.trim() || "MCP Client Token",
@@ -2119,6 +2119,29 @@ export class MyShellStore implements OnModuleInit {
         risk: "write",
         decision: "permitted",
         reason: trustLevel === null ? "client-trust-inherit-default" : `client-trust-set-l${trustLevel}`,
+        actor: "workspace-owner",
+        lifecycleState: "completed",
+      });
+    }
+    return updated;
+  }
+
+  async updateMcpTokenRateLimit(
+    userUid: string,
+    id: string,
+    rateLimitPerMin: number,
+  ): Promise<McpClientTokenRecord | undefined> {
+    const clamped = Math.max(5, Math.min(3000, Math.floor(rateLimitPerMin)));
+    const updated = await this.repo.updateMcpTokenRateLimit(userUid, id, clamped);
+    if (updated) {
+      await this.appendAudit(userUid, {
+        deviceId: updated.id,
+        deviceName: updated.name,
+        toolGroup: "security",
+        action: "mcp_client.update_rate_limit",
+        risk: "write",
+        decision: "permitted",
+        reason: `client-rate-limit-set-${clamped}-per-min`,
         actor: "workspace-owner",
         lifecycleState: "completed",
       });

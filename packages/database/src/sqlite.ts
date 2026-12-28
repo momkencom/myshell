@@ -947,6 +947,24 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async updateMcpTokenRateLimit(
+    userUid: string,
+    id: string,
+    rateLimitPerMin: number,
+  ): Promise<McpClientTokenRecord | undefined> {
+    try {
+      const clamped = Math.max(5, Math.min(3000, Math.floor(rateLimitPerMin)));
+      const rows = await db
+        .update(mcpTokens)
+        .set({ rateLimitPerMin: clamped })
+        .where(and(eq(mcpTokens.userUid, userUid), eq(mcpTokens.id, id)))
+        .returning();
+      return rows[0] ? mapTokenRow(rows[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateMcpTokenRateLimit failed", error);
+    }
+  }
+
   async updateMcpTokenTrustLevelByHash(
     userUid: string,
     tokenHash: string,
