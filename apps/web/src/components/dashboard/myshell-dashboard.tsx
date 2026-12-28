@@ -40,7 +40,6 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
-  Store,
   Sun,
   Terminal,
   Users,
@@ -79,7 +78,6 @@ import { OverviewSection } from "./overview-section";
 import { McpConnectionsPage } from "./mcp/mcp-connections-page";
 import { McpServerRegistrySection } from "./mcp-server-registry-section";
 import { ServiceConnectionsSection } from "./service-connections-section";
-import { MarketplaceSection, type MarketplaceTab } from "./marketplace-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -94,7 +92,6 @@ import { STORAGE_KEYS, useLocalStorageState } from "@/lib/local-storage";
 export type NavTab =
   | "overview"
   | "devices"
-  | "marketplace"
   | "telemetry"
   | "deviceDetail"
   | "mcpServers"
@@ -111,7 +108,6 @@ export type NavTab =
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   overview: "/console",
   devices: "/devices",
-  marketplace: "/marketplace",
   telemetry: "/telemetry",
   mcpServers: "/mcp-servers",
   connections: "/connections",
@@ -129,7 +125,6 @@ function resolveTabFromPath(pathname: string): {
   tab: NavTab;
   deviceDetailId?: string;
   deviceSubPage?: DeviceSubPage;
-  marketplaceTab?: MarketplaceTab;
 } {
   if (pathname.startsWith("/devices/")) {
     const segments = pathname.slice("/devices/".length).split("/").filter(Boolean);
@@ -144,13 +139,6 @@ function resolveTabFromPath(pathname: string): {
     }
   }
   if (pathname === "/devices") return { tab: "devices" };
-  if (pathname === "/marketplace" || pathname.startsWith("/marketplace/")) {
-    const sub = pathname.slice("/marketplace".length).replace(/^\/+/, "").split("/")[0];
-    return {
-      tab: "marketplace",
-      marketplaceTab: sub === "mcp-servers" ? "mcp-servers" : "skills",
-    };
-  }
   if (pathname === "/telemetry") return { tab: "telemetry" };
   if (pathname === "/vault") return { tab: "vault" };
   if (pathname === "/schedules") return { tab: "schedules" };
@@ -177,27 +165,16 @@ export function MyShellDashboard() {
     tab: activeTab,
     deviceDetailId,
     deviceSubPage = "overview",
-    marketplaceTab: pathMarketplaceTab = "skills",
   } = React.useMemo(() => resolveTabFromPath(pathname), [pathname]);
   const [queryDeviceId, setQueryDeviceId] = React.useState<string | undefined>(undefined);
-  const [queryMarketplaceTab, setQueryMarketplaceTab] = React.useState<MarketplaceTab | undefined>(undefined);
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
       const id = sp.get("deviceId") || undefined;
-      const tabParam = sp.get("tab");
       setQueryDeviceId(id);
-      setQueryMarketplaceTab(
-        tabParam === "mcp-servers" ? "mcp-servers" : tabParam === "skills" ? "skills" : undefined,
-      );
     }
   }, [pathname]);
-
-  const resolvedMarketplaceTab: MarketplaceTab =
-    pathname === "/marketplace/mcp-servers"
-      ? "mcp-servers"
-      : queryMarketplaceTab ?? pathMarketplaceTab;
 
   const navigateTab = React.useCallback(
     (tab: Exclude<NavTab, "deviceDetail">) => {
@@ -710,7 +687,6 @@ export function MyShellDashboard() {
       items: [
         { id: "overview", label: t.nav.overview, icon: LayoutDashboard },
         { id: "devices", label: t.nav.devices, icon: Laptop },
-        { id: "marketplace", label: locale === "ar" ? "سوق المهارات والخوادم" : "Marketplace", icon: Store },
         { id: "telemetry", label: t.nav.telemetry, icon: Activity },
         { id: "mcpServers", label: locale === "ar" ? "خوادم MCP" : "MCP Servers", icon: Server },
         { id: "connections", label: locale === "ar" ? "اتصالات الخدمات" : "Connections", icon: Plug },
@@ -760,13 +736,6 @@ export function MyShellDashboard() {
   const sectionMeta: Record<NavTab, { title: string; desc: string }> = {
     overview: { title: t.nav.overview, desc: t.subtitle },
     devices: { title: t.sections.fleetTitle, desc: t.sections.fleetDesc },
-    marketplace: {
-      title: locale === "ar" ? "سوق مهارات الذكاء الاصطناعي وخوادم MCP" : "AI Skills & Official MCP Marketplace",
-      desc:
-        locale === "ar"
-          ? "استكشف وثبت مهارات الوكيل (~/.agents/skills) وتحديثاتها عبر npx skills وخوادم MCP الرسمية عبر أسطول أجهزتك."
-          : "Discover, audit, and batch deploy agent skills (~/.agents/skills) and official MCP servers across your fleet.",
-    },
     telemetry: { title: t.sections.telemetryTitle, desc: t.sections.telemetryDesc },
     deviceDetail: {
       title: detailDevice ? detailDevice.name : t.sections.deviceDetailTitle,
@@ -1801,26 +1770,6 @@ export function MyShellDashboard() {
                     onInspectDevice={handleInspectDevice}
                     onOpenPairing={() => setPairingOpen(true)}
                     onDevicesChanged={fetchOverview}
-                  />
-                )}
-                {activeTab === "marketplace" && (
-                  <MarketplaceSection
-                    devices={overview.devices}
-                    initialTab={resolvedMarketplaceTab}
-                    onTabChange={(nextTab) => {
-                      setQueryMarketplaceTab(nextTab);
-                      if (typeof window !== "undefined") {
-                        const targetPath =
-                          nextTab === "mcp-servers"
-                            ? "/marketplace/mcp-servers"
-                            : "/marketplace/skills";
-                        if (window.location.pathname !== targetPath || window.location.search) {
-                          window.history.replaceState(null, "", targetPath);
-                        }
-                      }
-                    }}
-                    onDevicesChanged={fetchOverview}
-                    onNavigateToMcpConnections={() => navigateTab("mcpConnections")}
                   />
                 )}
                 {activeTab === "mcpServers" && <McpServerRegistrySection />}

@@ -95,9 +95,6 @@ export function CommandPalette({
     const list: CommandItem[] = [
       { id: "nav-overview", group: navLabel, label: t.nav.overview, hint: "/console", icon: LayoutDashboard, action: () => router.push("/console") },
       { id: "nav-devices", group: navLabel, label: t.nav.devices, hint: "/devices", icon: Laptop, action: () => router.push("/devices") },
-      { id: "nav-marketplace", group: navLabel, label: isAr ? "سوق المهارات والخوادم" : "Marketplace", hint: "/marketplace", icon: Store, action: () => router.push("/marketplace") },
-      { id: "nav-marketplace-skills", group: navLabel, label: isAr ? "السوق · المهارات (Skills)" : "Marketplace · AI Skills", hint: "/marketplace/skills", icon: Store, action: () => router.push("/marketplace/skills") },
-      { id: "nav-marketplace-mcp", group: navLabel, label: isAr ? "السوق · خوادم MCP الرسمية" : "Marketplace · Official MCP Servers", hint: "/marketplace/mcp-servers", icon: Server, action: () => router.push("/marketplace/mcp-servers") },
       { id: "nav-telemetry", group: navLabel, label: t.nav.telemetry, hint: "/telemetry", icon: Activity, action: () => router.push("/telemetry") },
       { id: "nav-vault", group: navLabel, label: t.nav.vault, hint: "/vault", icon: Lock, action: () => router.push("/vault") },
       { id: "nav-schedules", group: navLabel, label: isAr ? "الجداول المؤكدة" : "Schedules", hint: "/schedules", icon: CalendarClock, action: () => router.push("/schedules") },
