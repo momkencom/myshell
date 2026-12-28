@@ -6,6 +6,8 @@ import { eq } from "drizzle-orm";
 import { DiscoveryController } from "./discovery.controller.js";
 import { buildClientSetupConfigs, buildPluginManifests, buildPluginZipBuffer } from "./openai-plugin-pack.js";
 import { createMcpHttpHandler } from "./mcp-http.handler.js";
+import { chromium } from "playwright";
+import { MYSHELL_UI_RESOURCES } from "./mcp-apps-ui.js";
 import type { MyShellStore } from "../store/myshell.store.js";
 
 const TEST_UID = "user-discovery-test";
@@ -347,5 +349,113 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
       params: { name: "myshell.list_device_task_runs", arguments: {} },
     })) as { result?: { structuredContent?: { taskRuns?: unknown[] } } };
     expect(Array.isArray(callRuns.result?.structuredContent?.taskRuns)).toBe(true);
+  });
+});
+
+
+describe("MCP Apps browser bridge", () => {
+  async function openWidget(uri: string) {
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      (window as Window & { __hostMessages?: unknown[] }).__hostMessages = [];
+      window.postMessage = ((message: unknown) => {
+        (window as Window & { __hostMessages?: unknown[] }).__hostMessages?.push(message);
+      }) as typeof window.postMessage;
+    });
+    const resource = MYSHELL_UI_RESOURCES.find((item) => item.uri === uri);
+    if (!resource) throw new Error(`missing MCP Apps resource: ${uri}`);
+    await page.setContent(resource.html);
+    await page.waitForFunction(() =>
+      ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
+        .some((message) => message.method === "ui/initialize" && typeof message.id === "number"),
+    );
+    return { browser, page };
+  }
+
+  async function respondToInitialize(
+    page: import("playwright").Page,
+    hostCapabilities: Record<string, unknown>,
+  ) {
+    const requestId = await page.evaluate(() => {
+      const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+      return messages.find((message) => message.method === "ui/initialize")?.id;
+    });
+    if (typeof requestId !== "number") throw new Error("ui/initialize request was not sent");
+    await page.evaluate(({ id, capabilities }) => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source: window.parent,
+        data: { jsonrpc: "2.0", id, result: { hostCapabilities: capabilities } },
+      }));
+    }, { id: requestId, capabilities: hostCapabilities });
+  }
+
+  it("initializes with the host, ignores non-host messages, and refreshes rendered data", async () => {
+    const { browser, page } = await openWidget("ui://myshell/device-fleet.html");
+    try {
+      const initializeId = await page.evaluate(() => {
+        const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+        return messages.find((message) => message.method === "ui/initialize")?.id;
+      });
+      if (typeof initializeId !== "number") throw new Error("ui/initialize request was not sent");
+
+      await page.evaluate((id) => {
+        window.dispatchEvent(new MessageEvent("message", {
+          source: null,
+          data: { jsonrpc: "2.0", id, result: { hostCapabilities: { serverTools: {} } } },
+        }));
+      }, initializeId);
+      await page.waitForTimeout(30);
+      expect(await page.evaluate(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "ui/notifications/initialized"),
+      )).toBe(false);
+
+      await respondToInitialize(page, { serverTools: {} });
+      await page.waitForFunction(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "ui/notifications/initialized"),
+      );
+
+      await page.getByRole("button", { name: "Refresh" }).click();
+      await page.waitForFunction(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
+          .some((message) => message.method === "tools/call" && typeof message.id === "number"),
+      );
+      const callId = await page.evaluate(() => {
+        const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+        return messages.find((message) => message.method === "tools/call")?.id;
+      });
+      if (typeof callId !== "number") throw new Error("tools/call request was not sent");
+      await page.evaluate((id) => {
+        window.dispatchEvent(new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            jsonrpc: "2.0",
+            id,
+            result: { structuredContent: { devices: [{ id: "browser-test-device", name: "Browser Test Device", status: "online" }] } },
+          },
+        }));
+      }, callId);
+      await expect(page.getByText("Browser Test Device")).toBeVisible();
+      await expect(page.getByRole("status")).toHaveText("Updated");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("fails closed when the host does not advertise serverTools", async () => {
+    const { browser, page } = await openWidget("ui://myshell/device-fleet.html");
+    try {
+      await respondToInitialize(page, {});
+      await page.getByRole("button", { name: "Refresh" }).click();
+      await expect(page.getByRole("status")).toHaveText("Refresh unavailable or failed");
+      expect(await page.evaluate(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "tools/call"),
+      )).toBe(false);
+    } finally {
+      await browser.close();
+    }
   });
 });
