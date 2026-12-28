@@ -458,7 +458,7 @@ describe("MCP Apps browser bridge", () => {
   }, 30_000);
 
   it("fails closed when the host does not advertise serverTools", async () => {
-    const { browser, page } = await openWidget("ui://myshell/device-fleet.html");
+    const { page } = await openWidget("ui://myshell/device-fleet.html");
     try {
       await respondToInitialize(page, {});
       await page.getByRole("button", { name: "Refresh" }).click();
@@ -469,7 +469,7 @@ describe("MCP Apps browser bridge", () => {
           .some((message) => message.method === "tools/call"),
       )).toBe(false);
     } finally {
-      await browser.close();
+      await page.close();
     }
-  }, 20_000);
+  }, 30_000);
 });
