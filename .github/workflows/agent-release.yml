@@ -1,0 +1,173 @@
+name: Agent Release
+
+on:
+  push:
+    tags:
+      - "v*-go"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish (for example v1.2.0-go)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myshell-agent-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate Go agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent-go/go.mod
+          cache: true
+          cache-dependency-path: apps/agent-go/go.sum
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-go$ ]] || { echo "Invalid agent release tag: $TAG"; exit 1; }
+      - name: Test agent
+        working-directory: apps/agent-go
+        run: go test ./...
+      - name: Race-test agent
+        working-directory: apps/agent-go
+        run: go test -race ./...
+
+  build:
+    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/agent-go/go.mod
+          cache: true
+          cache-dependency-path: apps/agent-go/go.sum
+      - name: Compile agent
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          EXT=""
+          if [[ "$GOOS" == "windows" ]]; then EXT=".exe"; fi
+          mkdir -p dist
+          cd apps/agent-go
+          CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build \
+            -trimpath \
+            -ldflags="-s -w -X main.agentVersion=$VERSION" \
+            -o "../../dist/myshell-agent-$GOOS-$GOARCH$EXT" \
+            ./cmd/myshell-agent
+          cd ../..
+          if [[ "$GOOS" == "windows" ]]; then
+            (cd dist && zip "myshell-agent-$GOOS-$GOARCH.zip" "myshell-agent-$GOOS-$GOARCH$EXT")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: agent-*
+          path: dist
+          merge-multiple: true
+      - name: Package source and generate release metadata
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mkdir -p dist
+          tar -C apps/agent-go -czf dist/myshell-agent-go-src.tar.gz .
+          (
+            cd dist
+            sha256sum myshell-agent-* > SHA256SUMS.txt
+          )
+          RELEASED_AT="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg tag "$TAG" \
+            --arg releasedAt "$RELEASED_AT" \
+            --arg commit "$COMMIT_SHA" \
+            '{
+              latestVersion: $version,
+              tag: $tag,
+              releasedAt: $releasedAt,
+              commit: $commit,
+              sourceTarballAvailable: true,
+              sourceTarballPath: "/install/releases/myshell-agent-go-src.tar.gz",
+              artifacts: [
+                "myshell-agent-linux-amd64",
+                "myshell-agent-linux-arm64",
+                "myshell-agent-windows-amd64.exe",
+                "myshell-agent-darwin-amd64",
+                "myshell-agent-darwin-arm64",
+                "myshell-agent-windows-amd64.zip"
+              ]
+            }' > dist/latest.json
+          echo "Release $TAG for commit $COMMIT_SHA"
+          ls -lh dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "MyShell Agent $TAG" \
+              --generate-notes
+          fi
