@@ -58,6 +58,20 @@ export class McpRegistryController {
       ? this.store.getDecryptedVaultSecretByPath(uid, ref)
       : this.store.getDecryptedVaultSecret(uid, ref);
 
+  private async autoDiscoverRegisteredServer(uid: string, serverId: string) {
+    try {
+      const result = await refreshRemoteMcpServer(uid, serverId, this.resolveCredential);
+      return { ok: true as const, ...result };
+    } catch (error) {
+      // Registration is durable even when the upstream MCP server is temporarily
+      // unavailable; the UI can retry discovery without losing the server config.
+      return {
+        ok: false as const,
+        message: error instanceof Error ? error.message : "mcp-auto-discovery-failed",
+      };
+    }
+  }
+
   @Get()
   list(
     @CurrentUid() uid: string,
@@ -267,7 +281,10 @@ export class McpRegistryController {
           ...(body.pingIntervalMinutes !== undefined ? { pingIntervalMinutes: body.pingIntervalMinutes } : {}),
           ...(body.alertThresholdMs !== undefined ? { alertThresholdMs: body.alertThresholdMs } : {}),
         });
-        return { server };
+        const discovery = server
+          ? await this.autoDiscoverRegisteredServer(uid, server.id)
+          : { ok: false as const, message: "mcp-server-registration-returned-empty" };
+        return { server, discovery };
       } catch (error) {
         throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-server-registration-failed" });
       }
@@ -292,7 +309,10 @@ export class McpRegistryController {
         ...(body.pingIntervalMinutes !== undefined ? { pingIntervalMinutes: body.pingIntervalMinutes } : {}),
         ...(body.alertThresholdMs !== undefined ? { alertThresholdMs: body.alertThresholdMs } : {}),
       });
-      return { server };
+      const discovery = server
+        ? await this.autoDiscoverRegisteredServer(uid, server.id)
+        : { ok: false as const, message: "mcp-server-registration-returned-empty" };
+      return { server, discovery };
     } catch (error) {
       throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-server-registration-failed" });
     }
