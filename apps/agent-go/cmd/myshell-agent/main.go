@@ -60,6 +60,8 @@ func main() {
 		err = cmdRun()
 	case "status":
 		err = cmdStatus()
+	case "policy":
+		err = cmdPolicy(args)
 	case "doctor":
 		err = cmdDoctor()
 	case "service":
@@ -98,6 +100,7 @@ Commands:
   key-verify      Run an Ed25519 public-key challenge verification against the server
   run             Connect outbound WSS relay, run local scheduler, and execute MCP tools
   status          Display stored device credentials, key fingerprint, and policy mode
+  policy          Inspect or locally accept cloud policy (show|accept-cloud|reset-read-only)
   doctor          Verify local config, identity key, metrics, and server connectivity
   service         Manage background service (install|start|stop|restart|status|uninstall)
   token           Update stored agent credential (set)
@@ -660,13 +663,21 @@ func cmdStatus() error {
 		fmt.Println("Status: not enrolled")
 		return nil
 	}
-	policy := config.LoadPolicy()
+	local := config.LoadPolicy()
+	cloud, hasCloud := config.LoadCloudPolicy(creds.DeviceID)
+	effective := config.LoadEffectivePolicy(creds.DeviceID)
 	fmt.Printf("Device ID           : %s\n", creds.DeviceID)
 	fmt.Printf("Server URL          : %s\n", creds.ServerURL)
 	fmt.Printf("Verification Method : %s\n", creds.VerificationMethod)
 	fmt.Printf("Ed25519 Fingerprint : %s\n", creds.PublicKeyFingerprint)
-	fmt.Printf("Policy Mode         : %s (shell=%v)\n", policy.Mode, policy.ShellEnabled)
-	fmt.Printf("Allowed Paths       : %s\n", strings.Join(policy.AllowedPaths, ", "))
+	fmt.Printf("Local Policy        : %s (shell=%v)\n", local.Mode, local.ShellEnabled)
+	if hasCloud {
+		fmt.Printf("Cloud Policy        : %s (shell=%v, revision=%s)\n", cloud.Policy.Mode, cloud.Policy.ShellEnabled, cloud.Revision)
+	} else {
+		fmt.Println("Cloud Policy        : not synchronized")
+	}
+	fmt.Printf("Effective Policy    : %s (shell=%v)\n", effective.Mode, effective.ShellEnabled)
+	fmt.Printf("Allowed Paths       : %s\n", strings.Join(effective.AllowedPaths, ", "))
 	return nil
 }
 
