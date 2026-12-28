@@ -58,6 +58,65 @@ describe("vault-crypto and write-only sqlite guarantees", () => {
     expect(maskSecretValue("token_9944")).toBe("••••••••9944");
   });
 
+  it("cancels pending approvals when a device enters Full policy and during startup reconciliation", async () => {
+    const repo = new MyShellSqliteRepository();
+    const uid = "full-policy-approval-test";
+    const now = new Date().toISOString();
+    await getOrCreateUser(uid, "full-policy@test.local", "Full Policy Test");
+
+    const makeDevice = (id: string, mode: "restricted" | "full") => ({
+      id,
+      name: id,
+      hostname: "test-host",
+      platform: "linux" as const,
+      status: "online" as const,
+      agentVersion: "1.1.2-go",
+      region: "test",
+      lastHeartbeatAt: now,
+      enrolledAt: now,
+      activeSessionsCount: 0,
+      policy: {
+        mode,
+        shellEnabled: true,
+        allowedPaths: ["/srv/work"],
+        blockedCommands: ["rm -rf /"],
+        requireApprovalFor: ["write", "destructive", "privileged"],
+      },
+    });
+
+    const transitioning = makeDevice("dev-full-transition", "restricted");
+    const alreadyFull = makeDevice("dev-full-startup", "full");
+    await repo.insertDevice(uid, transitioning);
+    await repo.insertDevice(uid, alreadyFull);
+
+    const makeApproval = (id: string, deviceId: string) => ({
+      id,
+      createdAt: now,
+      deviceId,
+      deviceName: deviceId,
+      toolName: "filesystem.write",
+      risk: "write" as const,
+      requestedBy: "test-client",
+      status: "pending" as const,
+      reason: "test pending approval",
+    });
+    await repo.insertApprovalRequest(uid, makeApproval("apr-full-transition", transitioning.id));
+    await repo.insertApprovalRequest(uid, makeApproval("apr-full-startup", alreadyFull.id));
+
+    await repo.updateDevicePolicy(uid, transitioning.id, {
+      mode: "full",
+      shellEnabled: true,
+      allowedPaths: ["/srv/work"],
+      blockedCommands: ["rm -rf /"],
+      requireApprovalFor: ["write", "destructive", "privileged"],
+    });
+    await repo.cancelPendingApprovalRequestsForFullPolicyDevices();
+
+    const approvals = await repo.listApprovalRequests(uid);
+    expect(approvals.find((request) => request.id === "apr-full-transition")?.status).toBe("cancelled");
+    expect(approvals.find((request) => request.id === "apr-full-startup")?.status).toBe("cancelled");
+  });
+
   it("keeps Secrets Vault, Service tokens, and Secret Env Vars write-only in repository responses", async () => {
     const repo = new MyShellSqliteRepository();
     const uid = "vault-test-user";
