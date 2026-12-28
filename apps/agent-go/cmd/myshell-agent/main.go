@@ -108,6 +108,17 @@ Commands:
   version         Print agent version and platform`)
 }
 
+func restartAgentServiceAfterCredentialChange() error {
+	restarted, err := service.RestartIfInstalled()
+	if err != nil {
+		return fmt.Errorf("credentials were saved but the installed agent service could not be restarted; run 'myshell service restart': %w", err)
+	}
+	if restarted {
+		fmt.Println("Restarted installed MyShell Agent service with updated credentials.")
+	}
+	return nil
+}
+
 func postPairSetup(creds config.Credentials) {
 	store, err := localdb.OpenDefault()
 	if err != nil {
@@ -238,7 +249,8 @@ func cmdVerifyDevice(args []string) error {
 	fmt.Printf("Device ID : %s\n", creds.DeviceID)
 	fmt.Printf("Method    : %s\n", creds.VerificationMethod)
 	postPairSetup(creds)
-	fmt.Println("Run 'myshell run' in the foreground, or 'myshell service install' to install and start the always-on background agent.")
+	if err := restartAgentServiceAfterCredentialChange(); err != nil { return err }
+	fmt.Println("Credentials saved. The installed agent service is using the updated identity.")
 	return nil
 }
 
@@ -329,6 +341,7 @@ func cmdEnroll(args []string) error {
 	}
 	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
 	postPairSetup(creds)
+	if err := restartAgentServiceAfterCredentialChange(); err != nil { return err }
 	return nil
 }
 
@@ -379,7 +392,7 @@ func cmdRepair(args []string) error {
 	fmt.Printf("Re-paired device %s (%s)\n", creds.DeviceID, res.Device.Name)
 	fmt.Printf("Ed25519 fingerprint: %s\n", creds.PublicKeyFingerprint)
 	postPairSetup(creds)
-	fmt.Println("Run 'myshell service restart' to reconnect with the rotated credential.")
+	if err := restartAgentServiceAfterCredentialChange(); err != nil { return err }
 	return nil
 }
 
@@ -736,6 +749,7 @@ func cmdToken(args []string) error {
 	if err := config.SaveCredentials(creds); err != nil {
 		return err
 	}
+	if err := restartAgentServiceAfterCredentialChange(); err != nil { return err }
 	fmt.Println("Agent token updated.")
 	return nil
 }
