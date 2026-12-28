@@ -195,7 +195,7 @@ describe("remote MCP discovery service", () => {
   it("sends an encrypted API key custom header on every MCP request", async () => {
     const apiKeys: string[] = [];
     fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; headers: Record<string, string> }) => {
-      apiKeys.push(input.headers["x-api-key"] ?? "");
+      apiKeys.push(Object.entries(input.headers).find(([name]) => name.toLowerCase() === "x-api-key")?.[1] ?? "");
       const rpc = JSON.parse(input.body) as { method: string; id?: number };
       if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
       if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
@@ -213,7 +213,7 @@ describe("remote MCP discovery service", () => {
   it("sends Basic Authorization through encrypted custom headers without overriding it with Bearer", async () => {
     const authorization: string[] = [];
     fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; headers: Record<string, string> }) => {
-      authorization.push(input.headers.authorization ?? "");
+      authorization.push(Object.entries(input.headers).find(([name]) => name.toLowerCase() === "authorization")?.[1] ?? "");
       const rpc = JSON.parse(input.body) as { method: string; id?: number };
       if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
       if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
