@@ -437,8 +437,8 @@ describe("MCP Apps browser bridge", () => {
           },
         }));
       }, callId);
-      await expect(page.getByText("Browser Test Device")).toBeVisible();
-      await expect(page.getByRole("status")).toHaveText("Updated");
+      await page.getByText("Browser Test Device").waitFor({ state: "visible" });
+      expect(await page.getByRole("status").innerText()).toBe("Updated");
     } finally {
       await browser.close();
     }
@@ -449,7 +449,8 @@ describe("MCP Apps browser bridge", () => {
     try {
       await respondToInitialize(page, {});
       await page.getByRole("button", { name: "Refresh" }).click();
-      await expect(page.getByRole("status")).toHaveText("Refresh unavailable or failed");
+      await page.waitForFunction(() => document.getElementById("refresh-status")?.textContent === "Refresh unavailable or failed");
+      expect(await page.getByRole("status").innerText()).toBe("Refresh unavailable or failed");
       expect(await page.evaluate(() =>
         ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
           .some((message) => message.method === "tools/call"),
