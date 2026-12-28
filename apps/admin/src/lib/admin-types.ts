@@ -568,6 +568,40 @@ export interface AdminSkillsFeedStatus {
   vercelOidcConfigured: boolean;
 }
 
+export interface AdminMarketplaceTargetDeviceView {
+  id: string;
+  userUid: string;
+  ownerEmail: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  status: string;
+  policyMode: string;
+  liveTunnelConnected: boolean;
+  agentVersion: string;
+  lastHeartbeatAt: string;
+}
+
+export interface AdminSkillTestDeployResult {
+  deviceId: string;
+  deviceName: string;
+  ok: boolean;
+  status: "succeeded" | "fallback-succeeded" | "failed" | "offline";
+  methodUsed?: "npx-skills" | "native";
+  output?: Record<string, unknown>;
+  error?: string;
+  durationMs: number;
+}
+
+export interface AdminSkillTestDeployResponse {
+  ok: boolean;
+  operation: "install" | "update" | "remove" | "check";
+  skillName: string;
+  source?: string;
+  testedAt: string;
+  results: AdminSkillTestDeployResult[];
+}
+
 export interface AdminMarketplaceOverviewResponse {
   summary: {
     catalogTotal: number;
@@ -582,6 +616,7 @@ export interface AdminMarketplaceOverviewResponse {
   catalog: AdminMarketplaceCatalogItemView[];
   officialMcpServers: AdminOfficialMcpServerView[];
   installations: AdminMarketplaceInstallationView[];
+  devices: AdminMarketplaceTargetDeviceView[];
   skillsFeed: AdminSkillsFeedStatus;
 }
 

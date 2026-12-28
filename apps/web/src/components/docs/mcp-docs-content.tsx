@@ -13,7 +13,7 @@ interface McpDocsContentProps {
   summary: McpToolsReferenceData["summary"];
 }
 
-type ClientTab = "chatgpt" | "codex" | "claude" | "gemini" | "generic" | "curl" | "fetch";
+type ClientTab = "chatgpt" | "cursor" | "codex" | "claude" | "gemini" | "gateway" | "generic" | "curl" | "fetch";
 
 export function McpDocsContent({ scopes, summary }: McpDocsContentProps) {
   const { locale } = useLocale();
@@ -78,6 +78,45 @@ startup_timeout_sec = 20`;
           headers: {
             Authorization: "Bearer msh_tok_YOUR_TOKEN",
           },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const cursorConfig = JSON.stringify(
+    {
+      mcpServers: {
+        myshell: {
+          url: endpoint,
+          headers: {
+            Authorization: "Bearer msh_tok_YOUR_TOKEN",
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const gatewayManifestConfig = JSON.stringify(
+    {
+      gatewayFeatures: {
+        blindVaultInjection: {
+          syntax: "{{vault:/prod/api_key}}",
+          behavior: "Decrypted only on target device inside live envelope; scrubbed dynamically from output and logs.",
+        },
+        ephemeralDockerSandbox: {
+          tool: "myshell.sandbox_run",
+          isolation: ["--rm", "--read-only", "--network=none", "--tmpfs /tmp:rw,noexec,nosuid"],
+          vaultEnv: {
+            API_KEY: "vault:/prod/api_key",
+          },
+        },
+        stepUpCommandGrants: {
+          syntax: "sudo systemctl *",
+          scopes: "Allows targeted subcommands for 1 hour without opening arbitrary root shell.",
         },
       },
     },
@@ -423,9 +462,11 @@ console.log(data.result);`;
                   {(
                     [
                       ["chatgpt", "ChatGPT"],
+                      ["cursor", "Cursor"],
                       ["codex", "Codex"],
                       ["claude", "Claude"],
                       ["gemini", "Gemini"],
+                      ["gateway", ar ? "مزايا Gateway" : "Gateway Parity"],
                       ["generic", ar ? "كل العملاء" : "All MCP"],
                       ["curl", "curl"],
                       ["fetch", "Node / fetch"],
@@ -459,6 +500,16 @@ console.log(data.result);`;
                   <CodeBlock title="ChatGPT Apps / Connector · Streamable HTTP" code={chatgptConfig} lang="json" />
                 </div>
               )}
+              {clientTab === "cursor" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "أضف هذا الإعداد داخل ملف .cursor/mcp.json في مشروعك؛ يدعم بروتوكول Streamable HTTP مباشرة."
+                      : "Paste this snippet into your project's .cursor/mcp.json file. Cursor supports Streamable HTTP out of the box."}
+                  </p>
+                  <CodeBlock title=".cursor/mcp.json" code={cursorConfig} lang="json" />
+                </div>
+              )}
               {clientTab === "codex" && (
                 <div className="space-y-3">
                   <p className="text-xs leading-5 text-muted-foreground">
@@ -477,6 +528,16 @@ console.log(data.result);`;
                       : "Paste into Claude Desktop MCP config or add via Claude Code with HTTP transport."}
                   </p>
                   <CodeBlock title="Claude Desktop / Claude Code" code={claudeConfig} lang="json" />
+                </div>
+              )}
+              {clientTab === "gateway" && (
+                <div className="space-y-3">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {ar
+                      ? "مزايا مستوحاة من trygateway.sh: حقن أسرار الخزنة العمياء (Blind Vault Injection)، حاويات Docker الرملية المعزولة (Sandbox Run)، وتصاريح الأوامر المحددة (Command Patterns)."
+                      : "Gateway-grade capabilities: Blind Vault secret injection, ephemeral isolated Docker sandbox execution, and scoped command pattern approvals."}
+                  </p>
+                  <CodeBlock title="Gateway Parity · Sandbox, Blind Vault & Sudo Grants" code={gatewayManifestConfig} lang="json" />
                 </div>
               )}
               {clientTab === "gemini" && (

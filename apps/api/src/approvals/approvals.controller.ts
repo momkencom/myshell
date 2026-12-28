@@ -49,35 +49,44 @@ export class ApprovalsController {
   async approve(
     @CurrentUid() uid: string,
     @Param("id") id: string,
-    @Body() body?: { duration?: ApprovalDuration },
+    @Body() body?: { duration?: ApprovalDuration; commandPattern?: string },
   ) {
     const duration: ApprovalDuration = body?.duration ?? "once";
     if (!VALID_DURATIONS.has(duration)) {
       throw new BadRequestException({ error: "invalid-approval-duration" });
     }
-    const result = await this.store.resolveApproval(uid, id, "approved", duration);
-    if (!result.approval) throw new NotFoundException({ error: "approval-not-found", id });
-    const payload = result.approval.payload;
-    if (payload?.source === "remote_mcp") {
-      if (!payload.remoteMcpServerId || !payload.remoteMcpToolId || !payload.remoteMcpToolVersion || !payload.remoteMcpArguments) {
-        throw new BadRequestException({ error: "remote-mcp-approval-payload-invalid" });
+    const commandPattern =
+      typeof body?.commandPattern === "string" && body.commandPattern.trim().length > 0
+        ? body.commandPattern.trim()
+        : undefined;
+    try {
+      const result = await this.store.resolveApproval(uid, id, "approved", duration, commandPattern);
+      if (!result.approval) throw new NotFoundException({ error: "approval-not-found", id });
+      const payload = result.approval.payload;
+      if (payload?.source === "remote_mcp") {
+        if (!payload.remoteMcpServerId || !payload.remoteMcpToolId || !payload.remoteMcpToolVersion || !payload.remoteMcpArguments) {
+          throw new BadRequestException({ error: "remote-mcp-approval-payload-invalid" });
+        }
+        try {
+          const remoteMcpExecution = await executeApprovedRemoteMcpTool(
+            uid,
+            payload.remoteMcpServerId,
+            payload.remoteMcpToolId,
+            payload.remoteMcpToolVersion,
+            result.approval.risk,
+            payload.remoteMcpArguments,
+            this.resolveCredential,
+          );
+          return { ...result, remoteMcpExecution };
+        } catch (error) {
+          throw new BadRequestException({ error: error instanceof Error ? error.message : "remote-mcp-approved-execution-failed" });
+        }
       }
-      try {
-        const remoteMcpExecution = await executeApprovedRemoteMcpTool(
-          uid,
-          payload.remoteMcpServerId,
-          payload.remoteMcpToolId,
-          payload.remoteMcpToolVersion,
-          result.approval.risk,
-          payload.remoteMcpArguments,
-          this.resolveCredential,
-        );
-        return { ...result, remoteMcpExecution };
-      } catch (error) {
-        throw new BadRequestException({ error: error instanceof Error ? error.message : "remote-mcp-approved-execution-failed" });
-      }
+      return result;
+    } catch (error) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) throw error;
+      throw new BadRequestException({ error: error instanceof Error ? error.message : "approval-failed" });
     }
-    return result;
   }
 
   @Post(":id/reject")

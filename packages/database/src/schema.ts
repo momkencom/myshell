@@ -748,6 +748,7 @@ export const approvalGrants = sqliteTable("approval_grants", {
   toolName: text("tool_name").notNull(),
   risk: text("risk").notNull(),
   duration: text("duration").notNull(),
+  commandPattern: text("command_pattern"),
   grantedBy: text("granted_by").notNull(),
   createdAt: text("created_at").notNull(),
   expiresAt: text("expires_at"),

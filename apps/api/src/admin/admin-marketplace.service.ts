@@ -156,6 +156,20 @@ export interface AdminMarketplaceInstallationView {
   updatedAt: string;
 }
 
+export interface AdminMarketplaceTargetDeviceView {
+  id: string;
+  userUid: string;
+  ownerEmail: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  status: string;
+  policyMode: string;
+  liveTunnelConnected: boolean;
+  agentVersion: string;
+  lastHeartbeatAt: string;
+}
+
 export interface AdminMarketplaceUpsertInput {
   actorUid: string;
   visibility?: "global" | "private";
@@ -1209,4 +1223,76 @@ export function deleteAdminMarketplaceInstallation(id: string, actorUid: string)
   });
 
   return true;
+}
+
+export function listAdminMarketplaceTargetDevices(
+  liveDeviceIds: Set<string>,
+): AdminMarketplaceTargetDeviceView[] {
+  const [deviceRows, userRows] = [
+    db.select().from(devices).orderBy(desc(devices.lastHeartbeatAt)).all(),
+    db.select({ uid: users.uid, email: users.email }).from(users).all(),
+  ];
+  const emailMap = new Map(userRows.map((u) => [u.uid, u.email]));
+
+  return deviceRows
+    .map((dev) => ({
+      id: dev.id,
+      userUid: dev.userUid,
+      ownerEmail: emailMap.get(dev.userUid) ?? dev.userUid,
+      name: dev.name,
+      hostname: dev.hostname,
+      platform: dev.platform,
+      status: dev.status,
+      policyMode: dev.policyMode,
+      liveTunnelConnected: liveDeviceIds.has(dev.id),
+      agentVersion: dev.agentVersion,
+      lastHeartbeatAt: dev.lastHeartbeatAt,
+    }))
+    .sort((a, b) => {
+      const aLive = a.status === "online" && a.liveTunnelConnected ? 1 : 0;
+      const bLive = b.status === "online" && b.liveTunnelConnected ? 1 : 0;
+      return bLive - aLive || a.name.localeCompare(b.name);
+    });
+}
+
+export function groupTargetDevicesByOwner(deviceIds: string[]): {
+  byOwner: Map<string, string[]>;
+  missingIds: string[];
+} {
+  const uniqueIds = [...new Set(deviceIds.map((id) => id.trim()).filter(Boolean))];
+  const allRows = db
+    .select({ id: devices.id, userUid: devices.userUid })
+    .from(devices)
+    .all();
+  const ownerById = new Map(allRows.map((row) => [row.id, row.userUid]));
+  const byOwner = new Map<string, string[]>();
+  const missingIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    const ownerUid = ownerById.get(id);
+    if (!ownerUid) {
+      missingIds.push(id);
+      continue;
+    }
+    const list = byOwner.get(ownerUid) ?? [];
+    list.push(id);
+    byOwner.set(ownerUid, list);
+  }
+
+  return { byOwner, missingIds };
+}
+
+export function recordMarketplaceSkillTestAudit(input: {
+  actorUid: string;
+  operation: string;
+  skillName: string;
+  deviceCount: number;
+  successCount: number;
+}) {
+  recordMarketplaceAdminAudit({
+    actorUid: input.actorUid,
+    action: "marketplace.skill_test_deploy",
+    risk: input.operation === "remove" ? "destructive" : input.operation === "check" ? "read" : "write",
+    reason: `op=${input.operation};skill=${input.skillName || "(check)"};devices=${input.deviceCount};ok=${input.successCount}`,
+  });
 }

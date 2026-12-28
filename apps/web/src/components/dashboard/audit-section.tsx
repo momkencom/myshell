@@ -1,17 +1,18 @@
 "use client";
 
 import * as React from "react";
-import type {
-  ApprovalDuration,
-  ApprovalGrantRecord,
-  ApprovalRequestRecord,
-  AuditDecision,
-  AuditEventRecord,
-  DeviceRecord,
-  JobRecord,
-  OperationRisk,
+import {
+  suggestCommandPattern,
+  type ApprovalDuration,
+  type ApprovalGrantRecord,
+  type ApprovalRequestRecord,
+  type AuditDecision,
+  type AuditEventRecord,
+  type DeviceRecord,
+  type JobRecord,
+  type OperationRisk,
 } from "@myshell/contracts";
-import { Activity, Check, Clock, FileCheck2, Play, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { Activity, Check, Clock, Code2, FileCheck2, Play, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -114,6 +115,7 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
     id: string,
     action: "approve" | "reject",
     duration: ApprovalDuration = "once",
+    commandPattern?: string,
   ) => {
     setBusyId(id);
     try {
@@ -122,7 +124,10 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
         ...(action === "approve"
           ? {
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ duration }),
+              body: JSON.stringify({
+                duration,
+                ...(commandPattern ? { commandPattern } : {}),
+              }),
             }
           : {}),
       });
@@ -135,7 +140,7 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
       }
       toast.success(
         action === "approve"
-          ? `${t.statusLabels.approved} · ${durationLabel(duration)}${data.job ? ` · ${t.statusLabels[data.job.status]}` : ""}`
+          ? `${t.statusLabels.approved} · ${durationLabel(duration)}${commandPattern ? ` · ${commandPattern}` : ""}${data.job ? ` · ${t.statusLabels[data.job.status]}` : ""}`
           : t.statusLabels.rejected,
       );
     } catch {
@@ -303,6 +308,20 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
                             <Check className="size-3.5" aria-hidden="true" />
                             <span>{ar ? "مرة واحدة" : "Allow once"}</span>
                           </Button>
+                          {apr.command && suggestCommandPattern(apr.command) && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyId === apr.id}
+                              onClick={() => void handleResolve(apr.id, "approve", "for_1h", suggestCommandPattern(apr.command))}
+                              className="min-h-[36px] px-2.5 text-xs whitespace-nowrap border-primary/40 text-primary hover:bg-primary/5"
+                              title={ar ? `تصريح ساعة لنمط الأوامر: ${suggestCommandPattern(apr.command)}` : `Grant 1h for pattern: ${suggestCommandPattern(apr.command)}`}
+                            >
+                              <Code2 className="size-3.5" aria-hidden="true" />
+                              <span className="font-mono">{suggestCommandPattern(apr.command)}</span>
+                            </Button>
+                          )}
                           {!(apr.payload?.source === "remote_mcp" && apr.risk === "destructive") && (
                             <>
                               <Button
@@ -511,6 +530,15 @@ export function AuditSection({ events, approvals, jobs, devices, onUpdated }: Au
                       <span className="font-medium">{grant.deviceName}</span>
                       <span className="text-muted-foreground">·</span>
                       <span>{t.risks[grant.risk]}</span>
+                      {grant.commandPattern && (
+                        <>
+                          <span className="text-muted-foreground">·</span>
+                          <span className="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-mono font-medium text-primary">
+                            <span>pattern:</span>
+                            <code>{grant.commandPattern}</code>
+                          </span>
+                        </>
+                      )}
                     </div>
                     <div className="text-[11px] text-muted-foreground tabular-nums">
                       {durationLabel(grant.duration)}

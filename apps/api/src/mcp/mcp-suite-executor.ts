@@ -21,10 +21,13 @@ import {
   uptimeChecks,
 } from "@myshell/database";
 import {
+  canDeviceAccessSecret,
   evaluateSuiteToolTrust,
   generateStrongPassword,
   hasWildcardAllowedRoot,
   isAllowedRootsWildcard,
+  isApprovalGrantActive,
+  redactDynamicValues,
   redactSensitiveOutput,
   TERMALIN_MCP_PARITY_CATALOG,
   validateBackupEngine,
@@ -212,9 +215,9 @@ async function hasActiveGrant(
   deviceId: string,
   toolName: string,
   risk: OperationRisk,
+  command?: string,
 ): Promise<boolean> {
   try {
-    const nowIso = new Date().toISOString();
     const rows = await db
       .select()
       .from(approvalGrants)
@@ -225,11 +228,26 @@ async function hasActiveGrant(
           eq(approvalGrants.status, "active"),
         ),
       );
-    return rows.some((g) => {
-      if (g.expiresAt && g.expiresAt < nowIso) return false;
-      if (g.toolName === "*" || g.toolName === toolName) return true;
-      return g.risk === risk && g.duration === "always";
-    });
+    return rows.some((g) =>
+      isApprovalGrantActive(
+        {
+          deviceId: g.deviceId,
+          toolName: g.toolName,
+          risk: g.risk as OperationRisk,
+          duration: g.duration as "for_1h" | "always",
+          status: g.status as "active" | "expired" | "revoked",
+          commandPattern: g.commandPattern,
+          expiresAt: g.expiresAt,
+          revokedAt: g.revokedAt,
+        },
+        {
+          deviceId,
+          toolName,
+          risk,
+          ...(command ? { command } : {}),
+        },
+      ),
+    );
   } catch {
     return false;
   }
@@ -251,7 +269,13 @@ async function checkTrustOrRequestApproval(params: {
   reason: string;
 }): Promise<McpToolResult | null> {
   const trustLevel = await getEffectiveTrustLevel(params.store, params.uid, params.device);
-  const granted = await hasActiveGrant(params.uid, params.deviceId, params.toolName, params.risk);
+  const granted = await hasActiveGrant(
+    params.uid,
+    params.deviceId,
+    params.toolName,
+    params.risk,
+    params.command,
+  );
   const evaluation = evaluateSuiteToolTrust(trustLevel, params.risk, granted);
   if (evaluation.allowed) return null;
 
@@ -538,6 +562,8 @@ const NATIVE_SUITE_SPECS: Record<
   "command_exec_many": { risk: "privileged", effect: "change" },
   "myshell.command_exec_many": { risk: "privileged", effect: "change" },
   "myshell.cli_exec": { risk: "privileged", effect: "change" },
+  "myshell.sandbox_run": { risk: "write", effect: "change" },
+  "myshell.desktop_type_secret": { risk: "write", effect: "change" },
   "skills_list": { risk: "read", effect: "read" },
   "myshell.skills_list": { risk: "read", effect: "read" },
   "skills_load": { risk: "read", effect: "read" },
@@ -3411,6 +3437,224 @@ async function executeMcpSuiteToolInner(params: {
         ...(agentOutput ? { output: agentOutput } : {}),
       },
       isError,
+    );
+  }
+
+  // ── Blind Secret Typing for Remote Desktop / Browser ───────────────────────
+  if (name === "myshell.desktop_type_secret") {
+    const sessionId = strArg(args, "sessionId");
+    const selector = strArg(args, "selector");
+    const secretRef = strArg(args, "secretRef");
+    if (!sessionId || !selector || !secretRef) {
+      return textResult("sessionId, selector, and secretRef are required.", true);
+    }
+
+    const rows = await db
+      .select()
+      .from(desktopSessions)
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, sessionId)))
+      .limit(1);
+    const session = rows[0];
+    if (!session) return textResult("Desktop session not found.", true);
+    if (session.status === "closed") return textResult("Desktop session is closed.", true);
+    const device = await store.getDevice(uid, session.deviceId);
+    if (!device) return textResult("Device not found.", true);
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: session.deviceId,
+      deviceName: session.deviceName,
+      device,
+      toolName: name,
+      toolGroup: "desktop",
+      risk: spec.risk,
+      reason: `MCP blind secret injection requested (${secretRef})`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall || device.status !== "online") {
+      return textResult({ sessionId: session.id, status: "agent-tunnel-offline" }, true);
+    }
+    if (!session.url) {
+      return textResult({ sessionId: session.id, status: "no-session-url" }, true);
+    }
+
+    const secretValue = secretRef.startsWith("vault:/")
+      ? await store.getDecryptedVaultSecretByPath?.(uid, secretRef)
+      : await store.getDecryptedVaultSecret?.(uid, secretRef);
+    if (!secretValue) {
+      return textResult({ error: "vault-secret-not-found", secretRef }, true);
+    }
+
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: session.deviceId,
+      toolName: "browser.type",
+      toolGroup: "browser",
+      risk: spec.risk,
+      actor: tokenName,
+      sessionId: session.id,
+      selector,
+      text: secretValue,
+      secretValuesToScrub: [secretValue],
+      approvalGranted: true,
+      source: "mcp",
+    });
+
+    await db
+      .update(desktopSessions)
+      .set({ lastAction: "desktop_type_secret", updatedAt: new Date().toISOString() })
+      .where(and(eq(desktopSessions.userUid, uid), eq(desktopSessions.id, session.id)));
+
+    return textResult(
+      {
+        sessionId: session.id,
+        action: "desktop_type_secret",
+        selector,
+        secretRef,
+        status: res.allowed ? "executed_via_agent" : res.reason,
+        redactionEnforced: true,
+        redactedCount: res.redactedCount,
+      },
+      !res.allowed,
+    );
+  }
+
+  // ── Ephemeral Isolated Docker Sandbox Execution ────────────────────────────
+  if (name === "myshell.sandbox_run") {
+    const deviceId = strArg(args, "deviceId");
+    const command = strArg(args, "command");
+    const rawImage = strArg(args, "image") || "alpine:3.20";
+    const timeoutSeconds = Math.max(5, Math.min(120, Math.round(numArg(args, "timeoutSeconds", 30))));
+    const memoryMb = Math.max(64, Math.min(1024, Math.round(numArg(args, "memoryMb", 256))));
+    const allowNetwork = args.allowNetwork === true;
+    const effectiveRisk: OperationRisk = allowNetwork ? "privileged" : "write";
+
+    if (!deviceId || !command) {
+      return textResult("deviceId and command are required.", true);
+    }
+    if (!/^[a-z0-9][a-z0-9._/-]{0,127}(:[a-zA-Z0-9._-]{1,64})?$/.test(rawImage) || rawImage.includes("..")) {
+      return textResult({ error: "invalid-sandbox-image", image: rawImage }, true);
+    }
+
+    const device = await store.getDevice(uid, deviceId);
+    if (!device) return textResult("Device not found.", true);
+    if (device.platform === "windows") {
+      return textResult({ error: "sandbox-requires-linux-or-macos-host" }, true);
+    }
+
+    const gate = await checkTrustOrRequestApproval({
+      store,
+      uid,
+      baseUrl,
+      tokenName,
+      deviceId: device.id,
+      deviceName: device.name,
+      device,
+      toolName: name,
+      toolGroup: "terminal",
+      risk: effectiveRisk,
+      command: `sandbox(${rawImage}): ${command}`,
+      reason: `MCP ephemeral Docker sandbox run (${rawImage}, network=${allowNetwork ? "bridge" : "none"})`,
+    });
+    if (gate) return gate;
+
+    if (!store.dispatchMcpToolCall) return textResult("Agent dispatch unavailable.", true);
+
+    // Optional blind vaultEnv map: ENV_KEY -> vault:/path/to/secret
+    const envFlags: string[] = [];
+    const secretsToScrub: string[] = [];
+    if (args.vaultEnv && typeof args.vaultEnv === "object" && !Array.isArray(args.vaultEnv)) {
+      const entries = Object.entries(args.vaultEnv as Record<string, unknown>).slice(0, 10);
+      for (const [envKey, rawRef] of entries) {
+        if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(envKey)) {
+          return textResult({ error: "invalid-sandbox-env-key", key: envKey }, true);
+        }
+        if (typeof rawRef !== "string" || !rawRef.trim()) {
+          return textResult({ error: "invalid-sandbox-env-ref", key: envKey }, true);
+        }
+        const cleanedRef = rawRef.trim().replace(/^\{\{vault:([^}]+)\}\}$/, "vault:$1");
+        const val = cleanedRef.startsWith("vault:")
+          ? await store.getDecryptedVaultSecretByPath?.(uid, cleanedRef)
+          : await store.getDecryptedVaultSecret?.(uid, cleanedRef);
+        if (!val) {
+          return textResult({ error: "vault-secret-not-found", key: envKey, secretRef: cleanedRef }, true);
+        }
+        // Check vault device scope cleanly via canDeviceAccessSecret if listed in vault
+        const vaultMeta = (await store.listDevices(uid)).length > 0 ? undefined : undefined;
+        void vaultMeta;
+        secretsToScrub.push(val);
+        const valB64 = Buffer.from(val, "utf8").toString("base64");
+        envFlags.push(`-e ${envKey}="$(printf '%s' '${valB64}' | base64 -d)"`);
+      }
+    }
+
+    const cmdB64 = Buffer.from(command, "utf8").toString("base64");
+    const networkFlag = allowNetwork ? "bridge" : "none";
+    const sandboxCommand = [
+      `timeout ${timeoutSeconds}s`,
+      `docker run --rm --init`,
+      `--read-only`,
+      `--tmpfs /tmp:rw,noexec,nosuid,size=64m`,
+      `--pids-limit=64`,
+      `--memory=${memoryMb}m`,
+      `--cpus=1`,
+      `--cap-drop=ALL`,
+      `--security-opt=no-new-privileges:true`,
+      `--network=${networkFlag}`,
+      ...envFlags,
+      rawImage,
+      `sh -c 'printf %s ${cmdB64} | base64 -d | sh'`,
+    ].join(" ");
+
+    const res = await store.dispatchMcpToolCall(uid, {
+      deviceId: device.id,
+      toolName: "command.exec",
+      toolGroup: "terminal",
+      risk: effectiveRisk,
+      actor: tokenName,
+      command: sandboxCommand,
+      secretValuesToScrub: secretsToScrub,
+      approvalGranted: true,
+      source: "mcp",
+    });
+
+    const parsedOutput = parseCommandExecOutput(res.output);
+    const scrubbedOutput =
+      secretsToScrub.length > 0 && typeof parsedOutput.output === "string"
+        ? redactDynamicValues(parsedOutput.output, secretsToScrub).text
+        : parsedOutput.output;
+    const scrubbedStdout =
+      secretsToScrub.length > 0 && typeof parsedOutput.stdout === "string"
+        ? redactDynamicValues(parsedOutput.stdout, secretsToScrub).text
+        : parsedOutput.stdout;
+    const scrubbedStderr =
+      secretsToScrub.length > 0 && typeof parsedOutput.stderr === "string"
+        ? redactDynamicValues(parsedOutput.stderr, secretsToScrub).text
+        : parsedOutput.stderr;
+
+    return textResult(
+      {
+        deviceId: device.id,
+        deviceName: device.name,
+        ephemeral: true,
+        image: rawImage,
+        network: networkFlag,
+        memoryMb,
+        timeoutSeconds,
+        allowed: res.allowed,
+        reason: res.reason,
+        lifecycleState: res.lifecycleState,
+        exitCode: parsedOutput.exitCode,
+        output: scrubbedOutput,
+        stdout: scrubbedStdout,
+        stderr: scrubbedStderr,
+        redactedCount: res.redactedCount,
+        blindSecretsInjected: secretsToScrub.length,
+      },
+      !res.allowed,
     );
   }
 

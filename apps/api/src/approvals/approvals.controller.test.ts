@@ -48,11 +48,23 @@ describe("ApprovalsController remote MCP approval dispatch", () => {
 
     const result = await controller.approve("owner-1", "apr-remote-1", { duration: "once" });
 
-    expect(store.resolveApproval).toHaveBeenCalledWith("owner-1", "apr-remote-1", "approved", "once");
+    expect(store.resolveApproval).toHaveBeenCalledWith("owner-1", "apr-remote-1", "approved", "once", undefined);
     expect(executeApprovedRemoteMcpToolMock).toHaveBeenCalledWith(
       "owner-1", "server-1", "tool-1", "2", "write", { value: "approved value" }, expect.any(Function),
     );
     expect("remoteMcpExecution" in result && result.remoteMcpExecution).toEqual({ executionId: "exec-1", tool: "update_record" });
+  });
+
+  it("passes commandPattern to store when provided", async () => {
+    executeApprovedRemoteMcpToolMock.mockResolvedValue({ executionId: "exec-2", tool: "update_record" });
+    const store = createStore();
+    const controller = new ApprovalsController(store);
+
+    await controller.approve("owner-1", "apr-remote-1", { duration: "for_1h", commandPattern: "sudo systemctl *" });
+
+    expect(store.resolveApproval).toHaveBeenCalledWith(
+      "owner-1", "apr-remote-1", "approved", "for_1h", "sudo systemctl *",
+    );
   });
 
   it("fails closed when a remote approval lacks its schema-version binding", async () => {

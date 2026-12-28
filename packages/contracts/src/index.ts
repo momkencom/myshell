@@ -208,6 +208,7 @@ export interface ApprovalGrantRecord {
   toolName: string;
   risk: OperationRisk;
   duration: Exclude<ApprovalDuration, "once">;
+  commandPattern?: string;
   grantedBy: string;
   createdAt: string;
   expiresAt?: string;
@@ -1027,3 +1028,44 @@ export interface DeviceDiscoveryIngestPayload {
   }>;
 }
 
+const PATTERN_CONTROL_OR_CHAIN_RE = /[\x00-\x1f\x7f;&|`<>()$\n\r]/;
+
+export function validateCommandPattern(
+  rawPattern: string,
+): { ok: true; pattern: string } | { ok: false; reason: string } {
+  const normalized = rawPattern.trim().replace(/\s+/g, " ");
+  if (!normalized) return { ok: false, reason: "command-pattern-empty" };
+  if (normalized.length > 200) return { ok: false, reason: "command-pattern-too-long" };
+  if (PATTERN_CONTROL_OR_CHAIN_RE.test(normalized)) {
+    return { ok: false, reason: "command-pattern-unsafe-characters" };
+  }
+  const tokens = normalized.split(" ");
+  if (tokens[0] === "*" || tokens[0]!.includes("*")) {
+    return { ok: false, reason: "command-pattern-executable-cannot-be-wildcard" };
+  }
+  return { ok: true, pattern: normalized };
+}
+
+export function suggestCommandPattern(command?: string | null): string | undefined {
+  if (!command) return undefined;
+  const trimmed = command.trim().replace(/\s+/g, " ");
+  if (!trimmed || PATTERN_CONTROL_OR_CHAIN_RE.test(trimmed)) return undefined;
+  const tokens = trimmed.split(" ").filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const first = tokens[0]!;
+  if (
+    (first === "sudo" ||
+      first === "docker" ||
+      first === "systemctl" ||
+      first === "git" ||
+      first === "npm" ||
+      first === "kubectl") &&
+    tokens.length >= 2 &&
+    !tokens[1]!.startsWith("-")
+  ) {
+    const candidate = `${first} ${tokens[1]} *`;
+    return validateCommandPattern(candidate).ok ? candidate : undefined;
+  }
+  const candidate = `${first} *`;
+  return validateCommandPattern(candidate).ok ? candidate : undefined;
+}

@@ -259,6 +259,9 @@ function mapApprovalGrantRow(row: typeof approvalGrants.$inferSelect): ApprovalG
     createdAt: row.createdAt,
     status: row.revokedAt ? "revoked" : isExpired ? "expired" : (row.status as "active" | "expired" | "revoked"),
   };
+  if (row.commandPattern !== null && row.commandPattern !== undefined) {
+    rec.commandPattern = row.commandPattern;
+  }
   if (row.expiresAt !== null) rec.expiresAt = row.expiresAt;
   if (row.revokedAt !== null) rec.revokedAt = row.revokedAt;
   return rec;
@@ -3473,6 +3476,7 @@ export class MyShellSqliteRepository {
       toolName: string;
       risk: OperationRisk;
       duration: Exclude<ApprovalDuration, "once">;
+      commandPattern?: string;
       grantedBy: string;
       expiresAt?: string;
     },
@@ -3490,6 +3494,7 @@ export class MyShellSqliteRepository {
           toolName: input.toolName,
           risk: input.risk,
           duration: input.duration,
+          commandPattern: input.commandPattern ?? null,
           grantedBy: input.grantedBy,
           createdAt: now,
           expiresAt: input.expiresAt ?? null,

@@ -198,19 +198,53 @@ export function computeApprovalGrantExpiry(
   return undefined;
 }
 
+import { validateCommandPattern, suggestCommandPattern } from "@myshell/contracts";
+export { validateCommandPattern, suggestCommandPattern };
+
+const PATTERN_CONTROL_OR_CHAIN_RE = /[\x00-\x1f\x7f;&|`<>()$\n\r]/;
+
+export function matchesCommandPattern(pattern: string, command: string): boolean {
+  const checked = validateCommandPattern(pattern);
+  if (!checked.ok) return false;
+  const cmd = command.trim().replace(/\s+/g, " ");
+  if (!cmd || PATTERN_CONTROL_OR_CHAIN_RE.test(cmd)) return false;
+
+  const patternTokens = checked.pattern.split(" ");
+  const cmdTokens = cmd.split(" ");
+
+  for (let i = 0; i < patternTokens.length; i += 1) {
+    const pt = patternTokens[i]!;
+    if (pt === "*" && i === patternTokens.length - 1) {
+      // Trailing `cmd *` matches zero or more remaining arguments on the same command.
+      return true;
+    }
+    const ct = cmdTokens[i];
+    if (ct === undefined) return false;
+    if (pt === "*") continue;
+    if (pt.includes("*")) {
+      const escaped = pt.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      if (!new RegExp(`^${escaped}$`).test(ct)) return false;
+    } else if (pt !== ct) {
+      return false;
+    }
+  }
+  return cmdTokens.length === patternTokens.length;
+}
+
 export interface ApprovalGrantCandidate {
   deviceId: string;
   toolName: string;
   risk: OperationRisk;
   duration: Exclude<GatewayApprovalDuration, "once">;
   status: "active" | "expired" | "revoked";
+  commandPattern?: string | null;
   expiresAt?: string | null;
   revokedAt?: string | null;
 }
 
 export function isApprovalGrantActive(
   grant: ApprovalGrantCandidate,
-  request: { deviceId: string; toolName: string; risk: OperationRisk },
+  request: { deviceId: string; toolName: string; risk: OperationRisk; command?: string },
   nowMs = Date.now(),
 ): boolean {
   if (grant.status !== "active" || grant.revokedAt) return false;
@@ -225,7 +259,13 @@ export function isApprovalGrantActive(
   }
   const toolMatch = grant.toolName === "*" || grant.toolName === request.toolName;
   const riskMatch = grant.risk === request.risk;
-  return toolMatch && riskMatch;
+  if (!toolMatch || !riskMatch) return false;
+
+  if (grant.commandPattern && grant.commandPattern.trim().length > 0) {
+    if (!request.command) return false;
+    return matchesCommandPattern(grant.commandPattern, request.command);
+  }
+  return true;
 }
 
 export function parseIntervalExpressionMs(expression: string): number | null {

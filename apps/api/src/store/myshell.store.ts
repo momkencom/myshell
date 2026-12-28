@@ -45,6 +45,7 @@ import {
   evaluateDevicePolicy,
   executeAgentOperation,
   evaluateScheduleTick,
+  extractVaultPlaceholderRefs,
   inferToolRisk,
   isApprovalGrantActive,
   MCP_SUITE_SCOPES,
@@ -52,9 +53,11 @@ import {
   normalizeVaultPath,
   parseSecretRef,
   parseSseJsonRpcPayloads,
+  redactDynamicValues,
   redactSensitiveOutput,
   signApprovalToken,
   validateAllowedRootsList,
+  validateCommandPattern,
   validateScheduleExpression,
   validateStdioServerConfig,
   type PolicyDecision,
@@ -1229,6 +1232,7 @@ export class MyShellStore implements OnModuleInit {
         deviceId: device.id,
         toolName: request.action ?? (policyInput.command ? "terminal.simulate_exec" : "files.simulate_access"),
         risk: request.risk,
+        ...(policyInput.command ? { command: policyInput.command } : {}),
       }),
     );
     if (matchingGrant && policyInput.approvalGranted === undefined) {
@@ -1307,6 +1311,7 @@ export class MyShellStore implements OnModuleInit {
       createJob?: boolean;
       existingJobId?: string;
       source?: "mcp" | "console" | "internal";
+      secretValuesToScrub?: string[];
     },
   ): Promise<{
     allowed: boolean;
@@ -1370,7 +1375,55 @@ export class MyShellStore implements OnModuleInit {
       lifecycleState: string;
     };
 
+    const effectiveApprovalGranted =
+      input.approvalGranted !== undefined
+        ? input.approvalGranted
+        : (await this.repo.listApprovalGrants(userUid, device.id)).some((grant) =>
+            isApprovalGrantActive(grant, {
+              deviceId: device.id,
+              toolName: input.toolName,
+              risk: input.risk,
+              ...(input.command ? { command: input.command } : {}),
+            }),
+          )
+          ? true
+          : undefined;
+
     if (this.relay.hasLiveAgent(device.id)) {
+      const vaultCheck = await this.resolveBlindVaultPlaceholders(userUid, device, [
+        input.command,
+        input.content,
+        input.url,
+        input.text,
+      ]);
+      if (!vaultCheck.ok) {
+        const denyAudit: Omit<AuditEventRecord, "id" | "timestamp"> = {
+          deviceId: device.id,
+          deviceName: device.name,
+          toolGroup: input.toolGroup,
+          action: input.toolName,
+          risk: input.risk,
+          decision: "denied",
+          reason: vaultCheck.reason,
+          actor: input.actor,
+          lifecycleState: "rejected",
+        };
+        if (input.command) denyAudit.command = input.command;
+        if (input.path) denyAudit.path = input.path;
+        await this.appendAudit(userUid, denyAudit);
+        return {
+          allowed: false,
+          reason: vaultCheck.reason,
+          redactedCount: 0,
+          lifecycleState: "rejected",
+        };
+      }
+
+      const secretsToScrub = [
+        ...vaultCheck.injectedSecrets,
+        ...(input.secretValuesToScrub ?? []),
+      ];
+
       const livePayload: {
         toolName: string;
         toolGroup: string;
@@ -1400,22 +1453,22 @@ export class MyShellStore implements OnModuleInit {
         source,
         policy: device.policy,
       };
-      if (input.command !== undefined) livePayload.command = input.command;
+      if (input.command !== undefined) livePayload.command = vaultCheck.replace(input.command);
       if (input.path !== undefined) livePayload.path = input.path;
       if (input.destination !== undefined) livePayload.destination = input.destination;
-      if (input.content !== undefined) livePayload.content = input.content;
+      if (input.content !== undefined) livePayload.content = vaultCheck.replace(input.content);
       if (input.oldText !== undefined) livePayload.oldText = input.oldText;
       if (input.newText !== undefined) livePayload.newText = input.newText;
       if (input.query !== undefined) livePayload.query = input.query;
       if (input.pattern !== undefined) livePayload.pattern = input.pattern;
       if (input.processId !== undefined) livePayload.processId = input.processId;
-      if (input.url !== undefined) livePayload.url = input.url;
+      if (input.url !== undefined) livePayload.url = vaultCheck.replace(input.url);
       if (input.selector !== undefined) livePayload.selector = input.selector;
-      if (input.text !== undefined) livePayload.text = input.text;
+      if (input.text !== undefined) livePayload.text = vaultCheck.replace(input.text);
       if (input.sessionId !== undefined) livePayload.sessionId = input.sessionId;
       if (input.fullPage !== undefined) livePayload.fullPage = input.fullPage;
-      if (input.approvalGranted !== undefined) livePayload.approvalGranted = input.approvalGranted;
-      if (input.approvalGranted) {
+      if (effectiveApprovalGranted !== undefined) livePayload.approvalGranted = effectiveApprovalGranted;
+      if (effectiveApprovalGranted) {
         const tokenHash = await this.repo.getDeviceCredentialHash(device.id);
         if (tokenHash) {
           livePayload.approvalToken = signApprovalToken(tokenHash, {
@@ -1430,23 +1483,51 @@ export class MyShellStore implements OnModuleInit {
       const envelope = this.relay.createEnvelope(device.id, livePayload);
       const liveRes = await this.relay.dispatchToLiveAgent(envelope);
       if (!liveRes.result) {
+        const scrubbedErr =
+          secretsToScrub.length > 0 && liveRes.error
+            ? redactDynamicValues(liveRes.error, secretsToScrub).text
+            : liveRes.error ?? "live-agent-dispatch-failed";
         return {
           allowed: false,
-          reason: liveRes.error ?? "live-agent-dispatch-failed",
+          reason: scrubbedErr,
           redactedCount: 0,
           lifecycleState: liveRes.lifecycleState,
         };
       }
+      const scrubbedReason =
+        secretsToScrub.length > 0
+          ? redactDynamicValues(liveRes.result.reason, secretsToScrub)
+          : { text: liveRes.result.reason, redactedCount: 0 };
+      const scrubbedOutput =
+        liveRes.result.output !== undefined && secretsToScrub.length > 0
+          ? redactDynamicValues(liveRes.result.output, secretsToScrub)
+          : liveRes.result.output !== undefined
+            ? { text: liveRes.result.output, redactedCount: 0 }
+            : undefined;
       exec = {
         allowed: liveRes.result.allowed,
-        decisionReason: liveRes.result.reason,
-        redactedCount: liveRes.result.redactedCount,
+        decisionReason: scrubbedReason.text,
+        redactedCount:
+          liveRes.result.redactedCount +
+          scrubbedReason.redactedCount +
+          (scrubbedOutput?.redactedCount ?? 0),
         lifecycleState: liveRes.lifecycleState,
       };
-      if (liveRes.result.output !== undefined) exec.output = liveRes.result.output;
+      if (scrubbedOutput !== undefined) exec.output = scrubbedOutput.text;
       if (liveRes.result.imageBase64 !== undefined) exec.imageBase64 = liveRes.result.imageBase64;
       if (liveRes.result.imageMimeType !== undefined) exec.imageMimeType = liveRes.result.imageMimeType;
     } else {
+      const hasVaultPlaceholder = [input.command, input.content, input.url, input.text].some(
+        (val) => typeof val === "string" && extractVaultPlaceholderRefs(val).length > 0,
+      );
+      if (hasVaultPlaceholder) {
+        return {
+          allowed: false,
+          reason: "vault-injection-requires-live-tunnel",
+          redactedCount: 0,
+          lifecycleState: "rejected",
+        };
+      }
       const execReq: Parameters<typeof executeAgentOperation>[0] = {
         platform: device.platform,
         policy: device.policy,
@@ -1456,8 +1537,8 @@ export class MyShellStore implements OnModuleInit {
       };
       if (input.command !== undefined) execReq.command = input.command;
       if (input.path !== undefined) execReq.path = input.path;
-      if (input.approvalGranted !== undefined) {
-        execReq.approvalGranted = input.approvalGranted;
+      if (effectiveApprovalGranted !== undefined) {
+        execReq.approvalGranted = effectiveApprovalGranted;
       }
       const policyCheck = executeAgentOperation(execReq);
       exec = policyCheck.allowed
@@ -1919,9 +2000,18 @@ export class MyShellStore implements OnModuleInit {
     id: string,
     resolution: "approved" | "rejected",
     duration: ApprovalDuration = "once",
+    commandPattern?: string,
   ): Promise<{ approval?: ApprovalRequestRecord; job?: JobRecord; grant?: ApprovalGrantRecord }> {
     const existing = await this.repo.getApprovalRequest(userUid, id);
     if (!existing) return {};
+    let cleanPattern: string | undefined;
+    if (resolution === "approved" && commandPattern && commandPattern.trim().length > 0) {
+      const checked = validateCommandPattern(commandPattern);
+      if (!checked.ok) {
+        throw new Error(checked.reason);
+      }
+      cleanPattern = checked.pattern;
+    }
     const effectiveDuration: ApprovalDuration =
       existing.payload?.source === "remote_mcp" && existing.risk === "destructive" ? "once" : duration;
     const expiresAt =
@@ -1940,6 +2030,7 @@ export class MyShellStore implements OnModuleInit {
         toolName: resolved.toolName,
         risk: resolved.risk,
         duration: effectiveDuration as Exclude<ApprovalDuration, "once">,
+        ...(cleanPattern ? { commandPattern: cleanPattern } : {}),
         grantedBy: "workspace-owner",
         ...(expiresAt ? { expiresAt } : {}),
       });
@@ -1954,7 +2045,7 @@ export class MyShellStore implements OnModuleInit {
       decision: resolution === "approved" ? "permitted" : "denied",
       reason:
         resolution === "approved"
-          ? `owner-approved:${effectiveDuration}`
+          ? `owner-approved:${effectiveDuration}${cleanPattern ? `;pattern=${cleanPattern}` : ""}`
           : "owner-rejected",
       actor: "workspace-owner",
       lifecycleState: resolution === "approved" ? "completed" : "rejected",
@@ -3646,6 +3737,65 @@ export class MyShellStore implements OnModuleInit {
 
   hasLiveAgent(deviceId: string): boolean {
     return this.relay.hasLiveAgent(deviceId);
+  }
+
+  private async resolveBlindVaultPlaceholders(
+    userUid: string,
+    device: DeviceRecord,
+    rawStrings: Array<string | undefined>,
+  ): Promise<
+    | { ok: true; replace: (val: string) => string; injectedSecrets: string[]; refPaths: string[] }
+    | { ok: false; reason: string }
+  > {
+    const refs = new Set<string>();
+    for (const raw of rawStrings) {
+      if (typeof raw !== "string") continue;
+      for (const ref of extractVaultPlaceholderRefs(raw)) {
+        refs.add(ref);
+      }
+    }
+    if (refs.size === 0) {
+      return {
+        ok: true,
+        replace: (val: string) => val,
+        injectedSecrets: [],
+        refPaths: [],
+      };
+    }
+
+    if (device.policy.mode === "read-only") {
+      return { ok: false, reason: "read-only-vault-injection-blocked" };
+    }
+
+    const resolvedMap = new Map<string, string>();
+    const injectedSecrets: string[] = [];
+
+    for (const refPath of refs) {
+      const resolved = await this.repo.resolveVaultSecretByPath(userUid, refPath, {
+        consumeIfOneTime: true,
+      });
+      if (!resolved) {
+        return { ok: false, reason: "vault-secret-not-found" };
+      }
+      const access = canDeviceAccessSecret(resolved.secret, device.id);
+      if (!access.allowed) {
+        return { ok: false, reason: access.reason };
+      }
+      resolvedMap.set(refPath, resolved.value);
+      injectedSecrets.push(resolved.value);
+    }
+
+    return {
+      ok: true,
+      injectedSecrets,
+      refPaths: [...refs],
+      replace: (val: string) =>
+        val.replace(/\{\{vault:(\/?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127})\}\}/g, (full, inner: string) => {
+          const trimmed = inner.trim();
+          const norm = trimmed.startsWith("/") ? `vault:${trimmed}` : `vault:/${trimmed}`;
+          return resolvedMap.get(norm) ?? full;
+        }),
+    };
   }
 
   async getDecryptedVaultSecret(userUid: string, secretId: string): Promise<string | undefined> {

@@ -133,6 +133,8 @@ const CORE_TOOL_META: Record<
   "command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
   "myshell.command_exec_many": { effect: "change", risk: "destructive", idempotent: false, openWorld: false },
   "myshell.cli_exec": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.sandbox_run": { effect: "change", risk: "write", idempotent: false, openWorld: false },
+  "myshell.desktop_type_secret": { effect: "change", risk: "write", idempotent: false, openWorld: false },
   "skills_list": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "myshell.skills_list": { effect: "read", risk: "read", idempotent: true, openWorld: false },
   "skills_load": { effect: "read", risk: "read", idempotent: true, openWorld: false },
@@ -573,6 +575,54 @@ const TOOL_CATALOG: ToolEntry[] = [
           cwd: { type: "string", minLength: 1, maxLength: 512 },
         },
         required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "commands:exec",
+    definition: {
+      name: "myshell.sandbox_run",
+      description:
+        "Execute a script or command inside an ephemeral, isolated Docker container (--rm, read-only rootfs, network disabled by default) on a connected device, with optional blind vaultEnv secret injection.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          deviceId: { type: "string", minLength: 1, maxLength: 128 },
+          command: { type: "string", minLength: 1, maxLength: 4096 },
+          image: { type: "string", minLength: 1, maxLength: 160 },
+          timeoutSeconds: { type: "number", minimum: 5, maximum: 120 },
+          memoryMb: { type: "number", minimum: 64, maximum: 1024 },
+          allowNetwork: { type: "boolean" },
+          vaultEnv: {
+            type: "object",
+            additionalProperties: { type: "string", maxLength: 160 },
+          },
+        },
+        required: ["deviceId", "command"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    scope: "desktop:control",
+    definition: {
+      name: "myshell.desktop_type_secret",
+      description:
+        "Blindly type a Vault secret into a remote desktop/browser input selector without ever exposing the plaintext secret in model context or audit logs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sessionId: { type: "string", minLength: 1, maxLength: 128 },
+          selector: { type: "string", minLength: 1, maxLength: 512 },
+          secretRef: {
+            type: "string",
+            minLength: 1,
+            maxLength: 160,
+            description: "Vault path (vault:/prod/password) or secret ID.",
+          },
+        },
+        required: ["sessionId", "selector", "secretRef"],
         additionalProperties: false,
       },
     },

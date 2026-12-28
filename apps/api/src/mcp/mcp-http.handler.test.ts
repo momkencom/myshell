@@ -534,8 +534,10 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     };
     const tools = listJson.result?.tools ?? [];
     const names = new Set(tools.map((t) => t.name));
-    expect(tools.length).toBe(138);
-    expect(names.size).toBe(138);
+    expect(tools.length).toBe(140);
+    expect(names.size).toBe(140);
+    expect(names.has("myshell.sandbox_run")).toBe(true);
+    expect(names.has("myshell.desktop_type_secret")).toBe(true);
     for (const spec of TERMALIN_MCP_PARITY_CATALOG) {
       expect(names.has(spec.myshellName)).toBe(true);
     }
@@ -1168,7 +1170,9 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
       };
     };
     const tools = listJson.result?.tools ?? [];
-    expect(tools.length).toBe(138);
+    expect(tools.length).toBe(140);
+    const sandboxTool = tools.find((t) => t.name === "myshell.sandbox_run");
+    expect(sandboxTool).toBeDefined();
     const listDevicesTool = tools.find((t) => t.name === "myshell.list_devices");
     const execTool = tools.find((t) => t.name === "myshell.device_exec");
     const execManyTool = tools.find((t) => t.name === "myshell.device_exec_many");

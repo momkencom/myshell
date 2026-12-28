@@ -13,16 +13,21 @@ import {
   Put,
   UseGuards,
 } from "@nestjs/common";
+import type { MarketplaceDeviceSkillResult } from "@myshell/contracts";
 import { AdminSessionGuard, CurrentUid } from "../auth/local-session.guard.js";
 import { SkillsMarketplaceService } from "../marketplace/skills-marketplace.service.js";
+import { MyShellStore } from "../store/myshell.store.js";
 import {
   addAdminMarketplaceTool,
   createAdminMarketplaceItem,
   deleteAdminMarketplaceInstallation,
   deleteAdminMarketplaceItem,
   deleteAdminMarketplaceTool,
+  groupTargetDevicesByOwner,
   listAdminMarketplaceCatalog,
   listAdminMarketplaceInstallations,
+  listAdminMarketplaceTargetDevices,
+  recordMarketplaceSkillTestAudit,
   seedBuiltinOfficialMcpServers,
   updateAdminMarketplaceInstallation,
   updateAdminMarketplaceItem,
@@ -52,14 +57,18 @@ export class AdminMarketplaceController {
   constructor(
     @Inject(SkillsMarketplaceService)
     private readonly skillsMarketplace: SkillsMarketplaceService,
+    @Inject(MyShellStore)
+    private readonly store: MyShellStore,
   ) {}
 
   @Get()
   getOverview() {
+    const liveDeviceIds = new Set(this.store.relay.listConnectedDeviceIds());
     const catalog = listAdminMarketplaceCatalog();
     const officialMcpServers = this.skillsMarketplace.getOfficialMcpServersPreview();
     const installations = listAdminMarketplaceInstallations();
     const skillsFeed = this.skillsMarketplace.getCacheStatus();
+    const devices = listAdminMarketplaceTargetDevices(liveDeviceIds);
 
     return {
       summary: {
@@ -75,6 +84,7 @@ export class AdminMarketplaceController {
       catalog,
       officialMcpServers,
       installations,
+      devices,
       skillsFeed,
     };
   }
@@ -221,6 +231,115 @@ export class AdminMarketplaceController {
     return {
       ok: true,
       ...this.skillsMarketplace.clearCaches(),
+    };
+  }
+
+  @Post("skills/test-deploy")
+  async testSkillDeploy(
+    @CurrentUid() actorUid: string,
+    @Body()
+    body: {
+      operation?: "install" | "update" | "remove" | "check";
+      skillName?: unknown;
+      source?: unknown;
+      sourceUrl?: unknown;
+      description?: unknown;
+      content?: unknown;
+      deviceIds?: unknown;
+      overwrite?: unknown;
+      useCli?: unknown;
+    },
+  ) {
+    const operation =
+      body?.operation === "update" ||
+      body?.operation === "remove" ||
+      body?.operation === "check"
+        ? body.operation
+        : "install";
+
+    const skillName = typeof body?.skillName === "string" ? body.skillName.trim() : "";
+    if (!skillName && operation !== "check") {
+      throw new BadRequestException({ error: "skillName-required" });
+    }
+
+    const deviceIds = Array.isArray(body?.deviceIds)
+      ? body.deviceIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+      : [];
+    if (deviceIds.length === 0) {
+      throw new BadRequestException({ error: "at-least-one-deviceId-required" });
+    }
+
+    const source = typeof body?.source === "string" ? body.source.trim() : undefined;
+    const sourceUrl = typeof body?.sourceUrl === "string" ? body.sourceUrl.trim() : undefined;
+    const description =
+      typeof body?.description === "string" ? body.description.trim() : undefined;
+    const content = typeof body?.content === "string" ? body.content : undefined;
+    const overwrite = body?.overwrite === true;
+    const useCli = body?.useCli !== false;
+
+    const { byOwner, missingIds } = groupTargetDevicesByOwner(deviceIds);
+    const resultsByDevice = new Map<string, MarketplaceDeviceSkillResult>();
+
+    for (const missingId of missingIds) {
+      resultsByDevice.set(missingId, {
+        deviceId: missingId,
+        deviceName: missingId,
+        ok: false,
+        status: "failed",
+        error: "device-not-found",
+        durationMs: 0,
+      });
+    }
+
+    for (const [ownerUid, ownerDeviceIds] of byOwner.entries()) {
+      const batchRes = await this.skillsMarketplace.batchSkillAction(
+        ownerUid,
+        `admin:${actorUid}`,
+        {
+          operation,
+          skillName,
+          ...(source ? { source } : {}),
+          ...(sourceUrl ? { sourceUrl } : {}),
+          ...(description ? { description } : {}),
+          ...(content !== undefined ? { content } : {}),
+          deviceIds: ownerDeviceIds,
+          overwrite,
+          useCli,
+        },
+      );
+      for (const item of batchRes.results) {
+        resultsByDevice.set(item.deviceId, item);
+      }
+    }
+
+    const results = deviceIds.map(
+      (id) =>
+        resultsByDevice.get(id) ?? {
+          deviceId: id,
+          deviceName: id,
+          ok: false,
+          status: "failed",
+          error: "device-not-found",
+          durationMs: 0,
+        },
+    );
+
+    const successCount = results.filter((r) => r.ok).length;
+    recordMarketplaceSkillTestAudit({
+      actorUid,
+      operation,
+      skillName,
+      deviceCount: results.length,
+      successCount,
+    });
+
+    return {
+      ok: true,
+      operation,
+      skillName,
+      ...(source ? { source } : {}),
+      testedAt: new Date().toISOString(),
+      results,
     };
   }
 }

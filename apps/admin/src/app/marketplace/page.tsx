@@ -11,6 +11,7 @@ import {
   HardDriveDownload,
   Layers,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -19,7 +20,7 @@ import {
   Sparkles,
   Star,
   Store,
-  Trash2,
+  Terminal,
 } from "lucide-react";
 import { useAdmin } from "@/components/admin-providers";
 import {
@@ -37,6 +38,7 @@ import {
   type AdminMarketplaceCatalogItemView,
   type AdminMarketplaceInstallationView,
   type AdminMarketplaceOverviewResponse,
+  type AdminSkillTestDeployResponse,
   type MarketplaceRiskLevel,
 } from "@/lib/admin-types";
 import { cn, formatRelativeTime } from "@/lib/utils";
@@ -77,6 +79,20 @@ export default function AdminMarketplacePage() {
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
+  const [testOperation, setTestOperation] = useState<"check" | "install" | "update" | "remove">(
+    "check",
+  );
+  const [testSkillName, setTestSkillName] = useState("docker");
+  const [testSource, setTestSource] = useState("modelcontextprotocol/servers");
+  const [testSourceUrl, setTestSourceUrl] = useState("");
+  const [testContent, setTestContent] = useState(
+    "---\nname: docker\ndescription: Docker Engine Operations verification skill\n---\n\n# Docker\n",
+  );
+  const [testOverwrite, setTestOverwrite] = useState(true);
+  const [testUseCli, setTestUseCli] = useState(true);
+  const [testDeviceIds, setTestDeviceIds] = useState<string[]>([]);
+  const [testResult, setTestResult] = useState<AdminSkillTestDeployResponse | null>(null);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -85,6 +101,14 @@ export default function AdminMarketplacePage() {
       setError(res.error);
     } else {
       setData(res.data);
+      const list = res.data.devices ?? [];
+      setTestDeviceIds((prev) => {
+        const validPrev = prev.filter((id) => list.some((d) => d.id === id));
+        if (validPrev.length > 0) return validPrev;
+        const firstLive = list.find((d) => d.status === "online" && d.liveTunnelConnected);
+        if (firstLive) return [firstLive.id];
+        return list[0] ? [list[0].id] : [];
+      });
     }
     setLoading(false);
   }, []);
@@ -264,6 +288,57 @@ export default function AdminMarketplacePage() {
     await loadData();
   };
 
+  const toggleTestDevice = (deviceId: string) => {
+    setTestDeviceIds((prev) =>
+      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId],
+    );
+  };
+
+  const handleRunSkillDeployTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (testDeviceIds.length === 0) {
+      toast.error(ar ? "اختر جهازاً واحداً على الأقل." : "Select at least one target device.");
+      return;
+    }
+    setBusyKey("test-skill-deploy");
+    const res = await adminFetch<AdminSkillTestDeployResponse>(
+      "/v1/admin/marketplace/skills/test-deploy",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          operation: testOperation,
+          skillName: testSkillName.trim(),
+          ...(testSource.trim() ? { source: testSource.trim() } : {}),
+          ...(testSourceUrl.trim() ? { sourceUrl: testSourceUrl.trim() } : {}),
+          ...(testContent.trim() ? { content: testContent } : {}),
+          deviceIds: testDeviceIds,
+          overwrite: testOverwrite,
+          useCli: testUseCli,
+        }),
+      },
+    );
+    setBusyKey(null);
+    if (!res.ok) {
+      toast.error(res.error);
+      return;
+    }
+    setTestResult(res.data);
+    const okCount = res.data.results.filter((r) => r.ok).length;
+    if (okCount === res.data.results.length) {
+      toast.success(
+        ar
+          ? `نجح اختبار نشر المهارة على ${okCount} جهاز.`
+          : `Skill deploy test succeeded on ${okCount} device(s).`,
+      );
+    } else {
+      toast.warning(
+        ar
+          ? `اكتمل الاختبار: ${okCount} ناجح من أصل ${res.data.results.length}.`
+          : `Test finished: ${okCount} succeeded of ${res.data.results.length}.`,
+      );
+    }
+  };
+
   const openCreateDrawer = () => {
     setDrawerMode("create");
     setSelectedItem(null);
@@ -308,8 +383,9 @@ export default function AdminMarketplacePage() {
     },
     {
       id: "skills-feed",
-      labelEn: "Skills Registry & Cache",
-      labelAr: "سجل المهارات والذاكرة",
+      labelEn: "Skills & Deploy Test",
+      labelAr: "المهارات واختبار النشر",
+      ...(typeof data?.devices?.length === "number" ? { count: data.devices.length } : {}),
     },
   ];
 
@@ -1024,118 +1100,409 @@ export default function AdminMarketplacePage() {
           ) : null}
 
           {tab === "skills-feed" ? (
-            <div className="grid gap-4 lg:grid-cols-2">
-              <SurfaceCard
-                title={ar ? "ذاكرة فهرس skills.sh" : "skills.sh Registry Cache"}
-                description={
-                  ar
-                    ? "تخزين مؤقت للبحث وتفاصيل SKILL.md لمدة 10 دقائق لتقليل الضغط على واجهة skills.sh."
-                    : "In-memory 10-minute cache for skills.sh search queries and SKILL.md security details."
-                }
-                actions={
-                  <button
-                    type="button"
-                    disabled={busyKey === "clear-cache"}
-                    onClick={() => void handleClearSkillsCache()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-60"
-                  >
-                    <RefreshCw
-                      className={cn(
-                        "h-3.5 w-3.5",
-                        busyKey === "clear-cache" && "animate-spin",
-                      )}
-                    />
-                    <span>{ar ? "مسح الذاكرة المؤقتة" : "Clear Registry Cache"}</span>
-                  </button>
-                }
-              >
-                <dl className="divide-y divide-border/60 text-xs">
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="flex items-center gap-2 text-muted-foreground">
-                      <Layers className="h-3.5 w-3.5" />
-                      <span>{ar ? "استعلامات الكتالوج المخزنة" : "Cached Catalog Queries"}</span>
-                    </dt>
-                    <dd className="font-mono font-semibold tabular-nums text-foreground">
-                      {data.skillsFeed.catalogEntries}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="flex items-center gap-2 text-muted-foreground">
-                      <Globe className="h-3.5 w-3.5" />
-                      <span>{ar ? "تفاصيل المهارات المخزنة" : "Cached Skill Details"}</span>
-                    </dt>
-                    <dd className="font-mono font-semibold tabular-nums text-foreground">
-                      {data.skillsFeed.detailEntries}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="text-muted-foreground">
-                      {ar ? "آخر مسح يدوي" : "Last Manual Cache Clear"}
-                    </dt>
-                    <dd className="text-foreground">
-                      {data.skillsFeed.lastClearedAt
-                        ? formatRelativeTime(data.skillsFeed.lastClearedAt, ar)
-                        : ar
-                          ? "لم يُمسح بعد"
-                          : "Never cleared"}
-                    </dd>
-                  </div>
-                </dl>
-              </SurfaceCard>
+            <div className="space-y-4">
+              <div className="grid gap-4 lg:grid-cols-2">
+                <SurfaceCard
+                  title={ar ? "ذاكرة فهرس skills.sh" : "skills.sh Registry Cache"}
+                  description={
+                    ar
+                      ? "تخزين مؤقت للبحث وتفاصيل SKILL.md لمدة 10 دقائق لتقليل الضغط على واجهة skills.sh."
+                      : "In-memory 10-minute cache for skills.sh search queries and SKILL.md security details."
+                  }
+                  actions={
+                    <button
+                      type="button"
+                      disabled={busyKey === "clear-cache"}
+                      onClick={() => void handleClearSkillsCache()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          busyKey === "clear-cache" && "animate-spin",
+                        )}
+                      />
+                      <span>{ar ? "مسح الذاكرة المؤقتة" : "Clear Registry Cache"}</span>
+                    </button>
+                  }
+                >
+                  <dl className="divide-y divide-border/60 text-xs">
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="flex items-center gap-2 text-muted-foreground">
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>{ar ? "استعلامات الكتالوج المخزنة" : "Cached Catalog Queries"}</span>
+                      </dt>
+                      <dd className="font-mono font-semibold tabular-nums text-foreground">
+                        {data.skillsFeed.catalogEntries}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="flex items-center gap-2 text-muted-foreground">
+                        <Globe className="h-3.5 w-3.5" />
+                        <span>{ar ? "تفاصيل المهارات المخزنة" : "Cached Skill Details"}</span>
+                      </dt>
+                      <dd className="font-mono font-semibold tabular-nums text-foreground">
+                        {data.skillsFeed.detailEntries}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="text-muted-foreground">
+                        {ar ? "آخر مسح يدوي" : "Last Manual Cache Clear"}
+                      </dt>
+                      <dd className="text-foreground">
+                        {data.skillsFeed.lastClearedAt
+                          ? formatRelativeTime(data.skillsFeed.lastClearedAt, ar)
+                          : ar
+                            ? "لم يُمسح بعد"
+                            : "Never cleared"}
+                      </dd>
+                    </div>
+                  </dl>
+                </SurfaceCard>
+
+                <SurfaceCard
+                  title={ar ? "اعتماد السجل الخارجي والأمان" : "Upstream Credentials & Safeguards"}
+                  description={
+                    ar
+                      ? "حالة متغيرات الاعتماد الخاصة بمزود skills.sh وضوابط التحقق من الروابط."
+                      : "Credential presence for skills.sh upstream requests and active SSRF/HTTPS enforcement."
+                  }
+                >
+                  <dl className="divide-y divide-border/60 text-xs">
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="font-mono text-muted-foreground">SKILLS_SH_API_TOKEN</dt>
+                      <dd>
+                        <StatusDot
+                          tone={data.skillsFeed.skillsApiTokenConfigured ? "positive" : "neutral"}
+                          label={
+                            data.skillsFeed.skillsApiTokenConfigured
+                              ? ar
+                                ? "مُعدّ"
+                                : "Configured"
+                              : ar
+                                ? "اختياري (عام)"
+                                : "Optional (Public)"
+                          }
+                        />
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="font-mono text-muted-foreground">VERCEL_OIDC_TOKEN</dt>
+                      <dd>
+                        <StatusDot
+                          tone={data.skillsFeed.vercelOidcConfigured ? "positive" : "neutral"}
+                          label={
+                            data.skillsFeed.vercelOidcConfigured
+                              ? ar
+                                ? "مُعدّ"
+                                : "Configured"
+                              : ar
+                                ? "غير مضبوط"
+                                : "Unset"
+                          }
+                        />
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between px-4 py-3">
+                      <dt className="flex items-center gap-2 text-muted-foreground">
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>{ar ? "حماية SSRF و HTTPS للروابط" : "HTTPS & SSRF URL Validation"}</span>
+                      </dt>
+                      <dd className="font-medium text-emerald-700 dark:text-emerald-300">
+                        {ar ? "مفعّلة" : "Enforced"}
+                      </dd>
+                    </div>
+                  </dl>
+                </SurfaceCard>
+              </div>
 
               <SurfaceCard
-                title={ar ? "اعتماد السجل الخارجي والأمان" : "Upstream Credentials & Safeguards"}
+                title={ar ? "اختبار نشر المهارات من المتجر إلى الجهاز" : "Test Skill Deploy to Device"}
                 description={
                   ar
-                    ? "حالة متغيرات الاعتماد الخاصة بمزود skills.sh وضوابط التحقق من الروابط."
-                    : "Credential presence for skills.sh upstream requests and active SSRF/HTTPS enforcement."
+                    ? "تشغيل دورة النشر الحقيقية عبر نفق MCP من المتجر إلى الأجهزة المتصلة والتحقق من استجابة الوكيل."
+                    : "Run live marketplace skill check, install, update, or removal across target fleet devices and inspect agent dispatch output."
+                }
+                actions={
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { name: "docker", source: "modelcontextprotocol/servers" },
+                      { name: "computer-use", source: "anthropics/anthropic-quickstarts" },
+                      { name: "git-workflows", source: "github/copilot-skills" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.name}
+                        type="button"
+                        onClick={() => {
+                          setTestSkillName(preset.name);
+                          setTestSource(preset.source);
+                        }}
+                        className="rounded border border-border bg-card px-2 py-1 font-mono text-[11px] text-foreground hover:bg-accent"
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
                 }
               >
-                <dl className="divide-y divide-border/60 text-xs">
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="font-mono text-muted-foreground">SKILLS_SH_API_TOKEN</dt>
-                    <dd>
-                      <StatusDot
-                        tone={data.skillsFeed.skillsApiTokenConfigured ? "positive" : "neutral"}
-                        label={
-                          data.skillsFeed.skillsApiTokenConfigured
-                            ? ar
-                              ? "مُعدّ"
-                              : "Configured"
-                            : ar
-                              ? "اختياري (عام)"
-                              : "Optional (Public)"
+                <form onSubmit={handleRunSkillDeployTest} className="p-4 space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        {ar ? "العملية" : "Operation"}
+                      </label>
+                      <select
+                        value={testOperation}
+                        onChange={(e) =>
+                          setTestOperation(
+                            e.target.value as "check" | "install" | "update" | "remove",
+                          )
                         }
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-card px-3 text-xs text-foreground focus:border-ring focus:outline-none"
+                      >
+                        <option value="check">check (skills.check · read)</option>
+                        <option value="install">install (skills.install · write)</option>
+                        <option value="update">update (skills.update · write)</option>
+                        <option value="remove">remove (skills.uninstall · destructive)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        {ar ? "اسم المهارة *" : "Skill Name *"}
+                      </label>
+                      <input
+                        type="text"
+                        required={testOperation !== "check"}
+                        dir="ltr"
+                        value={testSkillName}
+                        onChange={(e) => setTestSkillName(e.target.value)}
+                        placeholder="docker"
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-card px-3 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
                       />
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="font-mono text-muted-foreground">VERCEL_OIDC_TOKEN</dt>
-                    <dd>
-                      <StatusDot
-                        tone={data.skillsFeed.vercelOidcConfigured ? "positive" : "neutral"}
-                        label={
-                          data.skillsFeed.vercelOidcConfigured
-                            ? ar
-                              ? "مُعدّ"
-                              : "Configured"
-                            : ar
-                              ? "غير مضبوط"
-                              : "Unset"
-                        }
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        {ar ? "المصدر (owner/repo)" : "Source (owner/repo)"}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={testSource}
+                        onChange={(e) => setTestSource(e.target.value)}
+                        placeholder="modelcontextprotocol/servers"
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-card px-3 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
                       />
-                    </dd>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-foreground">
+                        {ar ? "رابط SKILL.md (اختياري HTTPS)" : "Source HTTPS URL (optional)"}
+                      </label>
+                      <input
+                        type="url"
+                        dir="ltr"
+                        value={testSourceUrl}
+                        onChange={(e) => setTestSourceUrl(e.target.value)}
+                        placeholder="https://raw.githubusercontent.com/..."
+                        className="mt-1 h-9 w-full rounded-md border border-input bg-card px-3 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between px-4 py-3">
-                    <dt className="flex items-center gap-2 text-muted-foreground">
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>{ar ? "حماية SSRF و HTTPS للروابط" : "HTTPS & SSRF URL Validation"}</span>
-                    </dt>
-                    <dd className="font-medium text-emerald-700 dark:text-emerald-300">
-                      {ar ? "مفعّلة" : "Enforced"}
-                    </dd>
+
+                  <div>
+                    <label className="block text-xs font-medium text-foreground">
+                      {ar ? "محتوى SKILL.md للاختبار المباشر" : "Inline SKILL.md Payload (optional)"}
+                    </label>
+                    <textarea
+                      rows={3}
+                      dir="ltr"
+                      value={testContent}
+                      onChange={(e) => setTestContent(e.target.value)}
+                      className="mt-1 w-full rounded-md border border-input bg-card px-3 py-2 font-mono text-xs text-foreground focus:border-ring focus:outline-none"
+                    />
                   </div>
-                </dl>
+
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        {ar
+                          ? `الأجهزة المستهدفة (${testDeviceIds.length} محدد)`
+                          : `Target Devices (${testDeviceIds.length} selected)`}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-4">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={testUseCli}
+                            onChange={(e) => setTestUseCli(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-primary"
+                          />
+                          <span>{ar ? "استخدام npx skills CLI" : "Prefer npx skills CLI"}</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground">
+                          <input
+                            type="checkbox"
+                            checked={testOverwrite}
+                            onChange={(e) => setTestOverwrite(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-primary"
+                          />
+                          <span>{ar ? "استبدال الموجود" : "Overwrite existing"}</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {(data.devices ?? []).length === 0 ? (
+                      <div className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                        {ar
+                          ? "لا توجد أجهزة مسجلة في المنصة بعد."
+                          : "No enrolled devices found in the platform yet."}
+                      </div>
+                    ) : (
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {(data.devices ?? []).map((dev) => {
+                          const checked = testDeviceIds.includes(dev.id);
+                          const ready = dev.status === "online" && dev.liveTunnelConnected;
+                          return (
+                            <label
+                              key={dev.id}
+                              className={cn(
+                                "flex cursor-pointer items-start gap-2.5 rounded-md border p-2.5 text-xs transition-colors",
+                                checked
+                                  ? "border-primary bg-primary/5"
+                                  : "border-border bg-card hover:bg-accent/50",
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleTestDevice(dev.id)}
+                                className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                              />
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-semibold text-foreground">
+                                    {dev.name}
+                                  </span>
+                                  <StatusDot
+                                    tone={ready ? "positive" : "neutral"}
+                                    label={
+                                      ready
+                                        ? ar
+                                          ? "نفق حي"
+                                          : "Live"
+                                        : dev.status === "online"
+                                          ? ar
+                                            ? "بلا نفق"
+                                            : "No WS"
+                                          : dev.status
+                                    }
+                                  />
+                                </div>
+                                <p className="truncate text-[11px] text-muted-foreground">
+                                  {dev.ownerEmail} · {dev.platform} · {dev.policyMode}
+                                </p>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-muted-foreground">
+                      {ar
+                        ? "يستخدم نقطة النهاية /v1/admin/marketplace/skills/test-deploy عبر منسق النفق."
+                        : "Dispatches via /v1/admin/marketplace/skills/test-deploy through the device relay."}
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={busyKey === "test-skill-deploy" || (data.devices ?? []).length === 0}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+                    >
+                      {busyKey === "test-skill-deploy" ? (
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {busyKey === "test-skill-deploy"
+                          ? ar
+                            ? "جارٍ تنفيذ الاختبار..."
+                            : "Running Test..."
+                          : ar
+                            ? "تنفيذ اختبار النشر"
+                            : "Run Skill Deploy Test"}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+
+                {testResult ? (
+                  <div className="border-t border-border/70 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-semibold text-foreground">
+                        <Terminal className="h-3.5 w-3.5 text-primary" />
+                        <span>
+                          {ar ? "نتائج الاختبار" : "Execution Results"} ·{" "}
+                          <span className="font-mono">{testResult.operation}</span> ·{" "}
+                          <span className="font-mono">{testResult.skillName || "(all)"}</span>
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        {formatRelativeTime(testResult.testedAt, ar)}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
+                      {testResult.results.map((item) => (
+                        <div key={item.deviceId} className="p-3 space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-foreground">
+                                {item.deviceName}
+                              </span>
+                              <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                                {item.deviceId}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 tabular-nums">
+                              {item.methodUsed ? (
+                                <span className="font-mono text-[11px] text-muted-foreground">
+                                  {item.methodUsed}
+                                </span>
+                              ) : null}
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                {item.durationMs}ms
+                              </span>
+                              <StatusDot
+                                tone={
+                                  item.ok
+                                    ? "positive"
+                                    : item.status === "offline"
+                                      ? "warning"
+                                      : "danger"
+                                }
+                                label={item.status}
+                              />
+                            </div>
+                          </div>
+                          {item.error ? (
+                            <p dir="ltr" className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                              error: {item.error}
+                            </p>
+                          ) : null}
+                          {item.output ? (
+                            <pre
+                              dir="ltr"
+                              className="max-h-36 overflow-auto rounded bg-background p-2 font-mono text-[11px] text-foreground"
+                            >
+                              {JSON.stringify(item.output, null, 2)}
+                            </pre>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </SurfaceCard>
             </div>
           ) : null}
