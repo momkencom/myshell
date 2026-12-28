@@ -73,3 +73,12 @@ A platform becomes supported only after runtime integration tests on real OS run
 - Deduplicate task IDs; retain completed results for reconciliation.
 - Isolate crashed MCP subprocesses; repeated crashes trigger circuit breaker.
 - Agent update uses staged download, signature verification, atomic swap and rollback.
+
+
+## Explicit cloud-policy elevation
+
+Cloud policy is a restriction layer by default: it can narrow, but never expand, the device's locally stored policy ceiling. This prevents a remote dashboard change or compromised cloud credential from silently granting a broader local execution boundary.
+
+When an owner intentionally changes a device to Full Access in the dashboard, the agent stores that cloud policy but a device administrator must also accept that exact synchronized policy locally. Use `myshell-agent policy show` to compare local, cloud, and effective policy, then run `myshell-agent policy accept-cloud --confirm` on the device. The command verifies that the cached cloud policy belongs to the enrolled device before copying it into the local policy file. This is an explicit local consent action; approval links for individual commands do not replace it.
+
+To restore the restrictive baseline, run `myshell-agent policy reset-read-only --confirm` locally. The service reads the local policy for each execution, so a service restart is not required.
