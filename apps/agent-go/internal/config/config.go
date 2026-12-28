@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	DefaultVersion = "1.1.0-go"
+	DefaultVersion = "1.1.1-go"
 )
 
 type DevicePolicy struct {
