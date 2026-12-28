@@ -4,7 +4,6 @@ import * as React from "react";
 import type { DeviceRecord, PlatformOverviewResponse, TrustLevel } from "@myshell/contracts";
 import {
   Activity,
-  Blocks,
   CalendarClock,
   FileCheck2,
   KeyRound,
@@ -96,7 +95,6 @@ export function OverviewSection({
   ];
 
   const platformShortcuts = [
-    { id: "mcpConnections" as const, label: locale === "ar" ? "اتصالات MCP" : "MCP Connections", icon: Blocks },
     { id: "vault" as const, label: t.nav.vault, icon: Lock },
     { id: "schedules" as const, label: ar ? "الجداول" : "Schedules", icon: CalendarClock },
     { id: "env" as const, label: t.nav.env, icon: SlidersHorizontal },
