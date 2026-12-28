@@ -23,7 +23,7 @@ const HOST = process.env["MCP_TOOLKIT_HOST"] ?? (REQUIRED_TOKEN ? "0.0.0.0" : "1
 
 /** Refuse an unauthenticated HTTP listener on any non-loopback interface. */
 export function assertSafeToolkitHttpBinding(host: string, token: string): void {
-  const normalized = host.trim().toLowerCase().replace(/^\\[|\\]$/g, "");
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
   const octet = "(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
   const isIpv4Loopback = new RegExp("^127\\." + octet + "\\." + octet + "\\." + octet + "$").test(normalized);
   const isLoopback =
