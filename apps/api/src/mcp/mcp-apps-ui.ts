@@ -33,7 +33,7 @@ const SHARED_STYLE = `
   }
   .hdr {
     display: flex; align-items: baseline; justify-content: space-between;
-    gap: 8px; margin-bottom: 10px;
+    gap: 8px; margin-bottom: 10px; flex-wrap: wrap;
   }
   .title { font-size: 14px; font-weight: 600; margin: 0; }
   .muted { color: #64748b; font-size: 11px; }
@@ -52,8 +52,10 @@ const SHARED_STYLE = `
   .btn {
     display: inline-block; margin-top: 10px; padding: 6px 12px;
     border-radius: 6px; border: 1px solid #cbd5e1;
-    color: inherit; text-decoration: none; font-size: 12px; font-weight: 500;
+    color: inherit; background: transparent; cursor: pointer;
+    text-decoration: none; font-size: 12px; font-weight: 500;
   }
+  .btn:disabled { opacity: .6; cursor: wait; }
 `;
 
 const SHARED_BRIDGE = `
