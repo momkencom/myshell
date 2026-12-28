@@ -364,6 +364,64 @@ export function GeneralConfigSection() {
           </table>
         </div>
       </div>
+
+      {data && data.oauthProviders.length > 0 && (
+        <div className="rounded-lg border border-border bg-card">
+          <div className="border-b border-border px-4 py-3">
+            <h3 className="text-xs font-medium text-foreground">
+              {ar ? "حالة موفرّي OAuth" : "OAuth Providers"}
+            </h3>
+            <p className="mt-0.5 text-[11px] text-muted-foreground">
+              {ar
+                ? "يُعرض مصدر التهيئة فقط (متغيرات البيئة أو قاعدة البيانات) دون كشف مفاتيح العميل."
+                : "Displays configuration source only (env or database) without exposing client secrets."}
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-start text-xs">
+              <thead>
+                <tr className="border-b border-border bg-muted/30 text-[11px] font-medium text-muted-foreground">
+                  <th className="px-4 py-2 text-start">{ar ? "الموفر" : "Provider"}</th>
+                  <th className="px-4 py-2 text-start">{ar ? "المعرّف" : "App ID"}</th>
+                  <th className="px-4 py-2 text-start">{ar ? "الحالة" : "Status"}</th>
+                  <th className="px-4 py-2 text-start">{ar ? "المصدر" : "Source"}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {data.oauthProviders.map((provider) => (
+                  <tr key={provider.appId} className="hover:bg-muted/20">
+                    <td className="px-4 py-2 font-medium text-foreground">{provider.name}</td>
+                    <td className="px-4 py-2 font-mono text-[11px] text-muted-foreground" dir="ltr">
+                      {provider.appId}
+                    </td>
+                    <td className="px-4 py-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            provider.configured ? "bg-emerald-500" : "bg-muted-foreground/40"
+                          }`}
+                        />
+                        <span>
+                          {provider.configured
+                            ? ar
+                              ? "مهيّأ"
+                              : "Configured"
+                            : ar
+                              ? "غير مهيّأ"
+                              : "Not configured"}
+                        </span>
+                      </span>
+                    </td>
+                    <td className="px-4 py-2 font-mono text-[11px] text-muted-foreground" dir="ltr">
+                      {provider.source}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
