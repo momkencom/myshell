@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile.server
     environment:
       NODE_ENV: production
+      MYSHELL_LATEST_AGENT_VERSION: 1.1.1-go
+      MYSHELL_AGENT_DIST_DIR: /app/data/agent-releases/dist
       SQLITE_PATH: /app/data/myshell.sqlite
       SESSION_COOKIE_NAME: myshell_session
       APP_URL: ${APP_URL:-https://shell.dev.momken.com}
