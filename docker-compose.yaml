@@ -7,9 +7,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      APP_URL: ${APP_URL:-https://shell.dev.momken.com}
+      APP_URL: https://shell.dev.momken.com
       SESSION_COOKIE_NAME: myshell_session
-      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_URL: ""
       SQLITE_PATH: /app/data/myshell.sqlite
       MYSHELL_VAULT_KEY: ${MYSHELL_VAULT_KEY:-}
       MYSHELL_AGENT_DIST_DIR: /app/data/agent-releases/dist
