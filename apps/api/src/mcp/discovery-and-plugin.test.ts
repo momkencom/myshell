@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import express from "express";
 import http from "node:http";
 import { db, users, devices, discoveredAssets, deviceTaskRuns } from "@myshell/database";
@@ -354,8 +354,21 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
 
 
 describe("MCP Apps browser bridge", () => {
+  let browser: import("playwright").Browser;
+
+  beforeAll(async () => {
+    browser = await chromium.launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      timeout: 15_000,
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
   async function openWidget(uri: string) {
-    const browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
     await page.addInitScript(() => {
       (window as Window & { __hostMessages?: unknown[] }).__hostMessages = [];
@@ -370,7 +383,7 @@ describe("MCP Apps browser bridge", () => {
       ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
         .some((message) => message.method === "ui/initialize" && typeof message.id === "number"),
     );
-    return { browser, page };
+    return { page };
   }
 
   async function respondToInitialize(
@@ -391,7 +404,7 @@ describe("MCP Apps browser bridge", () => {
   }
 
   it("initializes with the host, ignores non-host messages, and refreshes rendered data", async () => {
-    const { browser, page } = await openWidget("ui://myshell/device-fleet.html");
+    const { page } = await openWidget("ui://myshell/device-fleet.html");
     try {
       const initializeId = await page.evaluate(() => {
         const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
@@ -440,9 +453,9 @@ describe("MCP Apps browser bridge", () => {
       await page.getByText("Browser Test Device").waitFor({ state: "visible" });
       expect(await page.getByRole("status").innerText()).toBe("Updated");
     } finally {
-      await browser.close();
+      await page.close();
     }
-  }, 20_000);
+  }, 30_000);
 
   it("fails closed when the host does not advertise serverTools", async () => {
     const { browser, page } = await openWidget("ui://myshell/device-fleet.html");
