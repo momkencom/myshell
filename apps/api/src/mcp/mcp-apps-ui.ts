@@ -137,21 +137,27 @@ const SHARED_BRIDGE = `
     if (message.error) pending.reject(new Error("mcp-app-host-request-failed"));
     else pending.resolve(message.result);
   }, { passive: true });
+  var bridgeFailure = "mcp-app-bridge-unavailable";
   var bridgeReady = (async function() {
     try {
-      await rpcRequest("ui/initialize", {
+      var initializeResult = await rpcRequest("ui/initialize", {
         appInfo: { name: "myshell-widget", version: "0.3.0" },
         appCapabilities: {},
         protocolVersion: "2026-01-26"
       });
       rpcNotify("ui/notifications/initialized", {});
+      if (!initializeResult || !initializeResult.hostCapabilities ||
+          !initializeResult.hostCapabilities.serverTools) {
+        bridgeFailure = "mcp-app-server-tools-unsupported";
+        return false;
+      }
       return true;
     } catch (_) {
       return false;
     }
   })();
   async function callMcpTool(name, args) {
-    if (!(await bridgeReady)) throw new Error("mcp-app-bridge-unavailable");
+    if (!(await bridgeReady)) throw new Error(bridgeFailure);
     return await rpcRequest("tools/call", { name: name, arguments: args || {} });
   }
   function bindRefresh(buttonId, toolName, args) {
