@@ -203,10 +203,17 @@ func TestFilesAndBackupAndSkillsLifecycle(t *testing.T) {
 		t.Fatalf("files.list unexpected: %+v", lRes)
 	}
 
-	// Destructive operation blocked without approval
-	dBlocked := Execute(ExecutionInput{ToolName: "files.delete", Risk: "destructive", Policy: policy, Path: target, ApprovalGranted: false})
-	if dBlocked.Allowed || dBlocked.Reason != "approval-required" {
-		t.Fatalf("expected approval-required, got %+v", dBlocked)
+	// Full policy allows destructive file operations without creating an approval request.
+	fullDeleteTarget := filepath.Join(workspace, "full-delete.txt")
+	if err := os.WriteFile(fullDeleteTarget, []byte("full policy delete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dFull := Execute(ExecutionInput{ToolName: "files.delete", Risk: "destructive", Policy: policy, Path: fullDeleteTarget, ApprovalGranted: false})
+	if !dFull.Allowed {
+		t.Fatalf("Full policy should not require approval for files.delete: %+v", dFull)
+	}
+	if _, err := os.Stat(fullDeleteTarget); !os.IsNotExist(err) {
+		t.Fatalf("Full policy files.delete did not remove the file: %v", err)
 	}
 
 	// Encrypted backup create/verify/prune uses the same MSHBK1+scrypt+AES-GCM format as TypeScript.
@@ -365,6 +372,28 @@ func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
 	}
 	if !requiresApproval(policy, "unknown") {
 		t.Fatal("unknown risk must fail closed")
+	}
+}
+
+func TestFullPolicyDoesNotRequireApproval(t *testing.T) {
+	policy := config.DevicePolicy{
+		Mode: "full",
+		RequireApprovalFor: []string{"write", "destructive", "privileged"},
+	}
+	for _, risk := range []string{"write", "destructive", "privileged"} {
+		if requiresApproval(policy, risk) {
+			t.Fatalf("full policy must not request approval for %s", risk)
+		}
+	}
+}
+
+func TestRestrictedPolicyStillRequiresApproval(t *testing.T) {
+	policy := config.DevicePolicy{
+		Mode: "restricted",
+		RequireApprovalFor: []string{"write", "destructive", "privileged"},
+	}
+	if !requiresApproval(policy, "write") || !requiresApproval(policy, "destructive") || !requiresApproval(policy, "privileged") {
+		t.Fatal("restricted policy must preserve configured approval requirements")
 	}
 }
 

@@ -1,0 +1,40 @@
+services:
+  myshell-platform:
+    image: ${IMAGE_NAME:-myshell-platform:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_URL: https://shell.dev.momken.com
+      SESSION_COOKIE_NAME: myshell_session
+      DATABASE_URL: ""
+      SQLITE_PATH: /app/data/myshell.sqlite
+      MYSHELL_VAULT_KEY: ${MYSHELL_VAULT_KEY:-}
+      MYSHELL_AGENT_DIST_DIR: /app/data/agent-releases/dist
+      MYSHELL_LATEST_AGENT_VERSION: 1.1.2-go
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - myshell_data:/app/data
+    expose:
+      - "3000"
+    shm_size: 1gb
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "scripts/healthcheck.mjs"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 90s
+
+volumes:
+  myshell_data:

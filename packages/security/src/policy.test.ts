@@ -38,7 +38,13 @@ describe("evaluateDevicePolicy", () => {
   it("enforces path boundaries", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work-evil/file" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
   it("allows descendants of the filesystem root when root is explicitly allowlisted", () => expect(evaluateDevicePolicy({ ...base, allowedPaths: ["/"], mode: "full" }, { risk: "read", path: "/var/log/syslog" })).toEqual({ allowed: true, reason: "permitted" }));
   it("rejects traversal outside an allowlisted directory", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "read", path: "/srv/work/../etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" }));
-  it("requires approval for sensitive actions", () => expect(evaluateDevicePolicy({ ...base, mode: "full" }, { risk: "write", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "approval-required" }));
+  it("requires approval for sensitive actions in restricted mode", () => expect(evaluateDevicePolicy({ ...base, mode: "restricted" }, { risk: "write", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "approval-required" }));
+  it("does not request approval in full mode while preserving path and command restrictions", () => {
+    const policy = { ...base, mode: "full" as const, shellEnabled: true };
+    expect(evaluateDevicePolicy(policy, { risk: "privileged", command: "git status", path: "/srv/work/a.txt" })).toEqual({ allowed: true, reason: "permitted" });
+    expect(evaluateDevicePolicy(policy, { risk: "write", path: "/etc/passwd" })).toEqual({ allowed: false, reason: "path-outside-allowlist" });
+    expect(evaluateDevicePolicy(policy, { risk: "destructive", command: "rm -rf /", path: "/srv/work/a.txt" })).toEqual({ allowed: false, reason: "blocked-command" });
+  });
   it("permits approved scoped writes", () => expect(evaluateDevicePolicy({ ...base, mode: "restricted" }, { risk: "write", path: "/srv/work/a.txt", approvalGranted: true })).toEqual({ allowed: true, reason: "permitted" }));
   it("intersects allowedCommands when both local and cloud policies define allowlists", () => {
     const local = { ...base, mode: "restricted" as const, shellEnabled: true, allowedCommands: ["uptime", "git status", "ls"] };

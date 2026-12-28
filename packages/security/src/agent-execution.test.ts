@@ -36,10 +36,22 @@ describe("executeAgentOperation policy guard", () => {
     expect(result.decision.reason).toBe("path-outside-allowlist");
   });
 
-  it("keeps approval requirements enforced", () => {
+  it("does not require approval for write operations in Full mode", () => {
     const result = executeAgentOperation({
       platform: "linux",
       policy,
+      risk: "write",
+      toolName: "files.write",
+      path: "/srv/work/full-policy.txt",
+    });
+    expect(result.allowed).toBe(true);
+    expect(result.decision.reason).toBe("permitted");
+  });
+
+  it("keeps approval requirements enforced", () => {
+    const result = executeAgentOperation({
+      platform: "linux",
+      policy: { ...policy, mode: "restricted" },
       risk: "write",
       toolName: "files.write",
       path: "/srv/work/a.txt",

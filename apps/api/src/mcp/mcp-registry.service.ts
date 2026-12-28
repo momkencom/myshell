@@ -6,6 +6,7 @@ import {
   decryptMcpHeaderEntries,
   decryptSecretValue,
   mcpServers,
+  devices,
   monitoringAlerts,
   approvalGrants,
   refreshDiscoveredMcpTools,
@@ -509,47 +510,56 @@ export async function executeRemoteMcpTool(
   if ((tool.risk === "write" || tool.risk === "destructive") && !options.approvalGranted) {
     const deviceId = tool.deviceId ?? server.deviceId;
     if (!deviceId) throw new Error("mcp-tool-approval-device-required");
-    const approvalToolName = remoteMcpApprovalToolName(serverId, toolId, tool.version);
-    const grants = db.select().from(approvalGrants).where(and(
-      eq(approvalGrants.userUid, userUid),
-      eq(approvalGrants.deviceId, deviceId),
-      eq(approvalGrants.status, "active"),
-      eq(approvalGrants.toolName, approvalToolName),
-    )).all();
-    const hasGrant = grants.some((grant) => {
-      if (grant.risk !== tool.risk) return false;
-      if (!grant.expiresAt) return true;
-      const expiresAt = Date.parse(grant.expiresAt);
-      return Number.isFinite(expiresAt) && expiresAt > Date.now();
-    });
-    if (!hasGrant) {
-      if (!options.approvalStore) throw new Error("mcp-tool-owner-approval-required");
-      const approval = await options.approvalStore.createManualApprovalRequest(userUid, {
-        deviceId,
-        toolName: approvalToolName,
-        risk: tool.risk as OperationRisk,
-        reason: `Remote MCP server ${server.name}: approval required for ${tool.name}.`,
-        requestedBy: options.requestedBy?.trim() || "remote-mcp-client",
-        payload: {
-          source: "remote_mcp",
-          remoteMcpServerId: serverId,
-          remoteMcpToolId: toolId,
-          remoteMcpToolVersion: tool.version,
-          remoteMcpArguments: safeArgs,
-        },
+    const deviceRows = await db
+      .select({ policyMode: devices.policyMode })
+      .from(devices)
+      .where(and(eq(devices.userUid, userUid), eq(devices.id, deviceId)))
+      .limit(1);
+    const fullPolicy = deviceRows[0]?.policyMode === "full";
+
+    if (!fullPolicy) {
+      const approvalToolName = remoteMcpApprovalToolName(serverId, toolId, tool.version);
+      const grants = db.select().from(approvalGrants).where(and(
+        eq(approvalGrants.userUid, userUid),
+        eq(approvalGrants.deviceId, deviceId),
+        eq(approvalGrants.status, "active"),
+        eq(approvalGrants.toolName, approvalToolName),
+      )).all();
+      const hasGrant = grants.some((grant) => {
+        if (grant.risk !== tool.risk) return false;
+        if (!grant.expiresAt) return true;
+        const expiresAt = Date.parse(grant.expiresAt);
+        return Number.isFinite(expiresAt) && expiresAt > Date.now();
       });
-      if (!approval) throw new Error("mcp-tool-approval-device-not-found");
-      const approvalUrl = `${options.approvalBaseUrl ?? ""}/audit?approval=${encodeURIComponent(approval.id)}`;
-      return {
-        requiresApproval: true as const,
-        approvalId: approval.id,
-        approvalUrl,
-        status: approval.status,
-        tool: tool.name,
-        server: server.name,
-        risk: tool.risk,
-        message: "Owner approval is required. The remote tool will run only after the owner approves this exact request.",
-      };
+      if (!hasGrant) {
+        if (!options.approvalStore) throw new Error("mcp-tool-owner-approval-required");
+        const approval = await options.approvalStore.createManualApprovalRequest(userUid, {
+          deviceId,
+          toolName: approvalToolName,
+          risk: tool.risk as OperationRisk,
+          reason: `Remote MCP server ${server.name}: approval required for ${tool.name}.`,
+          requestedBy: options.requestedBy?.trim() || "remote-mcp-client",
+          payload: {
+            source: "remote_mcp",
+            remoteMcpServerId: serverId,
+            remoteMcpToolId: toolId,
+            remoteMcpToolVersion: tool.version,
+            remoteMcpArguments: safeArgs,
+          },
+        });
+        if (!approval) throw new Error("mcp-tool-approval-device-not-found");
+        const approvalUrl = `${options.approvalBaseUrl ?? ""}/audit?approval=${encodeURIComponent(approval.id)}`;
+        return {
+          requiresApproval: true as const,
+          approvalId: approval.id,
+          approvalUrl,
+          status: approval.status,
+          tool: tool.name,
+          server: server.name,
+          risk: tool.risk,
+          message: "Owner approval is required. The remote tool will run only after the owner approves this exact request.",
+        };
+      }
     }
   }
 

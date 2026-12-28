@@ -457,9 +457,66 @@ export class MyShellSqliteRepository {
         })
         .where(and(eq(devices.userUid, userUid), eq(devices.id, id)))
         .returning();
+      if (rows[0] && policy.mode === "full") {
+        await this.cancelPendingApprovalRequestsForDevice(userUid, id);
+      }
       return rows[0] ? mapDeviceRow(rows[0]) : undefined;
     } catch (error) {
       throwDbError("updateDevicePolicy failed", error);
+    }
+  }
+
+  async cancelPendingApprovalRequestsForDevice(userUid: string, deviceId: string): Promise<number> {
+    try {
+      const now = new Date().toISOString();
+      const cancelled = await db
+        .update(approvalRequests)
+        .set({
+          status: "cancelled",
+          resolvedAt: now,
+          reason: "Device policy is Full; approval is no longer required.",
+        })
+        .where(and(
+          eq(approvalRequests.userUid, userUid),
+          eq(approvalRequests.deviceId, deviceId),
+          eq(approvalRequests.status, "pending"),
+        ))
+        .returning({ jobId: approvalRequests.jobId });
+
+      for (const request of cancelled) {
+        if (!request.jobId) continue;
+        await db
+          .update(jobs)
+          .set({
+            status: "cancelled",
+            updatedAt: now,
+            output: "Approval request cancelled because the device policy is full.",
+          })
+          .where(and(
+            eq(jobs.userUid, userUid),
+            eq(jobs.id, request.jobId),
+            eq(jobs.status, "queued"),
+          ));
+      }
+      return cancelled.length;
+    } catch (error) {
+      throwDbError("cancelPendingApprovalRequestsForDevice failed", error);
+    }
+  }
+
+  async cancelPendingApprovalRequestsForFullPolicyDevices(): Promise<number> {
+    try {
+      const fullDevices = await db
+        .select({ userUid: devices.userUid, id: devices.id })
+        .from(devices)
+        .where(eq(devices.policyMode, "full"));
+      let total = 0;
+      for (const device of fullDevices) {
+        total += await this.cancelPendingApprovalRequestsForDevice(device.userUid, device.id);
+      }
+      return total;
+    } catch (error) {
+      throwDbError("cancelPendingApprovalRequestsForFullPolicyDevices failed", error);
     }
   }
 

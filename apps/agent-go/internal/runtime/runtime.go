@@ -226,6 +226,9 @@ func requiresApproval(policy config.DevicePolicy, risk string) bool {
 	if !ok {
 		return true
 	}
+	if policy.Mode == "full" {
+		return false
+	}
 	for _, required := range policy.RequireApprovalFor {
 		requiredRank, known := operationRiskRank[required]
 		if known && requestedRank >= requiredRank {

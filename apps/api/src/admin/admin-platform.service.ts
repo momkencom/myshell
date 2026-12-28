@@ -243,6 +243,39 @@ export async function updateAdminDevicePolicy(input: {
     })
     .where(eq(devices.id, input.deviceId));
 
+  if (input.mode === "full") {
+    const now = new Date().toISOString();
+    const cancelled = await db
+      .update(approvalRequests)
+      .set({
+        status: "cancelled",
+        resolvedAt: now,
+        reason: "Device policy is Full; approval is no longer required.",
+      })
+      .where(and(
+        eq(approvalRequests.userUid, row.userUid),
+        eq(approvalRequests.deviceId, row.id),
+        eq(approvalRequests.status, "pending"),
+      ))
+      .returning({ jobId: approvalRequests.jobId });
+
+    for (const request of cancelled) {
+      if (!request.jobId) continue;
+      await db
+        .update(jobs)
+        .set({
+          status: "cancelled",
+          updatedAt: now,
+          output: "Approval request cancelled because the device policy is full.",
+        })
+        .where(and(
+          eq(jobs.userUid, row.userUid),
+          eq(jobs.id, request.jobId),
+          eq(jobs.status, "queued"),
+        ));
+    }
+  }
+
   await db.insert(auditEvents).values({
     id: `aud-${randomUUID().slice(0, 12)}`,
     userUid: row.userUid,
