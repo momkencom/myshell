@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { setMcpReadOnlyMode } from "@myshell/security";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertSafeToolkitHttpBinding,
   createToolkitServer,
   parseToolkitTransportArg,
   startToolkitStdioServer,
@@ -16,6 +17,19 @@ describe("mcp-toolkit HTTP and stdio transports", () => {
       await closeHttp();
       closeHttp = undefined;
     }
+  });
+
+  it("requires a bearer token for non-loopback HTTP listeners", () => {
+    expect(() => assertSafeToolkitHttpBinding("127.0.0.1", "")).not.toThrow();
+    expect(() => assertSafeToolkitHttpBinding("localhost", "")).not.toThrow();
+    expect(() => assertSafeToolkitHttpBinding("::1", "")).not.toThrow();
+    expect(() => assertSafeToolkitHttpBinding("0.0.0.0", "")).toThrow(
+      "mcp-toolkit-auth-required-for-non-loopback-bind",
+    );
+    expect(() => assertSafeToolkitHttpBinding("::", "")).toThrow(
+      "mcp-toolkit-auth-required-for-non-loopback-bind",
+    );
+    expect(() => assertSafeToolkitHttpBinding("0.0.0.0", "configured-token")).not.toThrow();
   });
 
   it("parses transport CLI arguments and environment defaults", () => {
