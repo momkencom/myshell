@@ -80,7 +80,7 @@ describe("vault-crypto and write-only sqlite guarantees", () => {
         shellEnabled: true,
         allowedPaths: ["/srv/work"],
         blockedCommands: ["rm -rf /"],
-        requireApprovalFor: ["write", "destructive", "privileged"],
+        requireApprovalFor: ["write", "destructive", "privileged"] as ("write" | "destructive" | "privileged")[],
       },
     });
 
