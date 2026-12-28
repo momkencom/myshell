@@ -60,10 +60,30 @@ const SHARED_STYLE = `
 
 const SHARED_BRIDGE = `
   var activeRenderer = null;
+  function normalizeToolOutput(payload) {
+    var data = payload && payload.result && typeof payload.result === 'object' ? payload.result : payload;
+    if (!data || typeof data !== 'object' || data.isError) return null;
+    if (data.structuredContent && typeof data.structuredContent === 'object') return data.structuredContent;
+    if (Array.isArray(data.content)) {
+      var textBlock = data.content.find(function(item) {
+        return item && item.type === 'text' && typeof item.text === 'string';
+      });
+      if (textBlock) {
+        try {
+          var parsed = JSON.parse(textBlock.text);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+        } catch (_) {
+          // Preserve non-JSON text results for graceful fallback rendering.
+        }
+      }
+    }
+    return data;
+  }
   function readData(cb) {
     activeRenderer = cb;
     function deliver(payload) {
-      if (payload && typeof payload === 'object') cb(payload);
+      var normalized = normalizeToolOutput(payload);
+      if (normalized && typeof normalized === 'object') cb(normalized);
     }
     if (window.openai && window.openai.toolOutput) {
       deliver(window.openai.toolOutput);
@@ -77,8 +97,8 @@ const SHARED_BRIDGE = `
       if (ev.source !== window.parent) return;
       var d = ev && ev.data;
       if (!d || typeof d !== 'object') return;
-      if (d.method === 'ui/notifications/tool-result' && d.params && d.params.structuredContent) {
-        deliver(d.params.structuredContent);
+      if (d.method === 'ui/notifications/tool-result' && d.params) {
+        deliver(d.params);
       } else if (d.toolOutput) {
         deliver(d.toolOutput);
       }
@@ -145,24 +165,9 @@ const SHARED_BRIDGE = `
       if (status) status.textContent = "";
       try {
         var response = await callMcpTool(toolName, args);
-        var data = response && response.result ? response.result : response;
-        if (data && data.isError) throw new Error("mcp-tool-call-failed");
-        if (data && data.structuredContent && typeof data.structuredContent === "object") {
-          data = data.structuredContent;
-        } else if (data && Array.isArray(data.content)) {
-          var textBlock = data.content.find(function(item) {
-            return item && item.type === "text" && typeof item.text === "string";
-          });
-          if (textBlock) {
-            try {
-              var parsed = JSON.parse(textBlock.text);
-              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
-            } catch (_) {
-              // Keep the original result when the text block is not JSON.
-            }
-          }
-        }
-        if (typeof activeRenderer === "function") activeRenderer(data || {});
+        var data = normalizeToolOutput(response);
+        if (!data) throw new Error("mcp-tool-call-failed");
+        if (typeof activeRenderer === "function") activeRenderer(data);
         if (status) status.textContent = "Updated";
       } catch (_) {
         if (status) status.textContent = "Refresh unavailable or failed";
