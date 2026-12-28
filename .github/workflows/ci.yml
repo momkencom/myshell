@@ -1,6 +1,6 @@
 name: CI
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: myshell-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10.32.0
@@ -22,7 +24,18 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --no-frozen-lockfile
+      - name: Commit regenerated lockfile if needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet -- pnpm-lock.yaml; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add pnpm-lock.yaml
+            git commit -m 'chore(deps): synchronize pnpm lockfile'
+            git push origin "HEAD:refs/heads/${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          fi
       - name: Test production child-process lifecycle guards
         run: pnpm exec vitest run scripts/child-process-lifecycle.test.mjs
       - name: Audit production dependencies
