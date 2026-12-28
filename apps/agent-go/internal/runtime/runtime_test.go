@@ -368,6 +368,28 @@ func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
 	}
 }
 
+func TestFullPolicyDoesNotRequireApproval(t *testing.T) {
+	policy := config.DevicePolicy{
+		Mode: "full",
+		RequireApprovalFor: []string{"write", "destructive", "privileged"},
+	}
+	for _, risk := range []string{"write", "destructive", "privileged"} {
+		if requiresApproval(policy, risk) {
+			t.Fatalf("full policy must not request approval for %s", risk)
+		}
+	}
+}
+
+func TestRestrictedPolicyStillRequiresApproval(t *testing.T) {
+	policy := config.DevicePolicy{
+		Mode: "restricted",
+		RequireApprovalFor: []string{"write", "destructive", "privileged"},
+	}
+	if !requiresApproval(policy, "write") || !requiresApproval(policy, "destructive") || !requiresApproval(policy, "privileged") {
+		t.Fatal("restricted policy must preserve configured approval requirements")
+	}
+}
+
 func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
