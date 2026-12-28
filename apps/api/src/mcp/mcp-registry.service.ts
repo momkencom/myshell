@@ -513,7 +513,7 @@ export async function executeRemoteMcpTool(
     const deviceRows = await db
       .select({ policyMode: devices.policyMode })
       .from(devices)
-      .where(eq(devices.id, deviceId))
+      .where(and(eq(devices.userUid, userUid), eq(devices.id, deviceId)))
       .limit(1);
     const fullPolicy = deviceRows[0]?.policyMode === "full";
     if (fullPolicy) {
