@@ -6,6 +6,7 @@ import {
   decryptMcpHeaderEntries,
   decryptSecretValue,
   mcpServers,
+  devices,
   monitoringAlerts,
   approvalGrants,
   refreshDiscoveredMcpTools,
@@ -509,6 +510,16 @@ export async function executeRemoteMcpTool(
   if ((tool.risk === "write" || tool.risk === "destructive") && !options.approvalGranted) {
     const deviceId = tool.deviceId ?? server.deviceId;
     if (!deviceId) throw new Error("mcp-tool-approval-device-required");
+    const deviceRows = await db
+      .select({ policyMode: devices.policyMode })
+      .from(devices)
+      .where(eq(devices.id, deviceId))
+      .limit(1);
+    const fullPolicy = deviceRows[0]?.policyMode === "full";
+    if (fullPolicy) {
+      // A Full device policy explicitly opts out of owner approval prompts.
+      // Upstream argument validation, enabled-tool checks, and SSRF protections remain active.
+    } else {
     const approvalToolName = remoteMcpApprovalToolName(serverId, toolId, tool.version);
     const grants = db.select().from(approvalGrants).where(and(
       eq(approvalGrants.userUid, userUid),
@@ -550,6 +561,7 @@ export async function executeRemoteMcpTool(
         risk: tool.risk,
         message: "Owner approval is required. The remote tool will run only after the owner approves this exact request.",
       };
+    }
     }
   }
 
