@@ -57,7 +57,9 @@ const SHARED_STYLE = `
 `;
 
 const SHARED_BRIDGE = `
+  var activeRenderer = null;
   function readData(cb) {
+    activeRenderer = cb;
     function deliver(payload) {
       if (payload && typeof payload === 'object') cb(payload);
     }
@@ -70,6 +72,7 @@ const SHARED_BRIDGE = `
       }
     });
     window.addEventListener('message', function (ev) {
+      if (ev.source !== window.parent) return;
       var d = ev && ev.data;
       if (!d || typeof d !== 'object') return;
       if (d.method === 'ui/notifications/tool-result' && d.params && d.params.structuredContent) {
@@ -85,6 +88,73 @@ const SHARED_BRIDGE = `
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   }
+  var rpcId = 0;
+  var pendingRequests = new Map();
+  function rpcNotify(method, params) {
+    window.parent.postMessage({ jsonrpc: "2.0", method: method, params: params }, "*");
+  }
+  function rpcRequest(method, params) {
+    return new Promise(function(resolve, reject) {
+      var id = ++rpcId;
+      var timeout = setTimeout(function() {
+        pendingRequests.delete(id);
+        reject(new Error("mcp-app-request-timeout"));
+      }, 15000);
+      pendingRequests.set(id, { resolve: resolve, reject: reject, timeout: timeout });
+      window.parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params }, "*");
+    });
+  }
+  window.addEventListener("message", function(event) {
+    if (event.source !== window.parent) return;
+    var message = event.data;
+    if (!message || message.jsonrpc !== "2.0" || message.id === undefined) return;
+    var pending = pendingRequests.get(message.id);
+    if (!pending) return;
+    pendingRequests.delete(message.id);
+    clearTimeout(pending.timeout);
+    if (message.error) pending.reject(new Error("mcp-app-host-request-failed"));
+    else pending.resolve(message.result);
+  }, { passive: true });
+  var bridgeReady = (async function() {
+    try {
+      await rpcRequest("ui/initialize", {
+        appInfo: { name: "myshell-widget", version: "0.3.0" },
+        appCapabilities: {},
+        protocolVersion: "2026-01-26"
+      });
+      rpcNotify("ui/notifications/initialized", {});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  })();
+  async function callMcpTool(name, args) {
+    if (!(await bridgeReady)) throw new Error("mcp-app-bridge-unavailable");
+    return await rpcRequest("tools/call", { name: name, arguments: args || {} });
+  }
+  function bindRefresh(buttonId, toolName, args) {
+    var button = document.getElementById(buttonId);
+    var status = document.getElementById("refresh-status");
+    if (!button) return;
+    button.addEventListener("click", async function() {
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = "Refreshing…";
+      if (status) status.textContent = "";
+      try {
+        var response = await callMcpTool(toolName, args);
+        var data = response && response.structuredContent ? response.structuredContent : response;
+        if (data && data.result && data.result.structuredContent) data = data.result.structuredContent;
+        if (typeof activeRenderer === "function") activeRenderer(data || {});
+        if (status) status.textContent = "Updated";
+      } catch (_) {
+        if (status) status.textContent = "Refresh unavailable or failed";
+      } finally {
+        button.disabled = false;
+        button.textContent = "Refresh";
+      }
+    });
+  }
 `;
 
 export const MYSHELL_UI_RESOURCES: McpUiResourceDefinition[] = [
@@ -93,7 +163,7 @@ export const MYSHELL_UI_RESOURCES: McpUiResourceDefinition[] = [
     name: "MyShell Device Fleet Card",
     description: "Interactive overview card showing connected devices, live status, and resource headroom.",
     mimeType: "text/html;profile=mcp-app",
-    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">MyShell Devices</h1><span id="meta" class="muted mono">Waiting for tool output</span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
+    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">MyShell Devices</h1><span id="meta" class="muted mono">Waiting for tool output</span><button id="refresh" class="btn" type="button">Refresh</button><span id="refresh-status" class="muted" role="status" aria-live="polite"></span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
 readData(function(data){
   var devices = Array.isArray(data.devices) ? data.devices : (data.device ? [data.device] : []);
   var list = document.getElementById('list');
@@ -120,14 +190,16 @@ readData(function(data){
     row.appendChild(right);
     list.appendChild(row);
   });
-});</script></body></html>`,
+});
+bindRefresh("refresh", "myshell.list_devices", {});
+</script></body></html>`,
   },
   {
     uri: "ui://myshell/discovery-review.html",
     name: "MyShell Discovery Review Card",
     description: "Approval-gated inventory card for discovered local MCP servers (HTTP & stdio), skills, and CLI tools.",
     mimeType: "text/html;profile=mcp-app",
-    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">Discovered Local Assets</h1><span id="meta" class="muted mono">Waiting for scan</span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
+    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">Discovered Local Assets</h1><span id="meta" class="muted mono">Waiting for scan</span><button id="refresh" class="btn" type="button">Refresh</button><span id="refresh-status" class="muted" role="status" aria-live="polite"></span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
 readData(function(data){
   var assets = Array.isArray(data.assets) ? data.assets : [];
   var list = document.getElementById('list');
@@ -150,14 +222,16 @@ readData(function(data){
     row.appendChild(el('div', cls, st));
     list.appendChild(row);
   });
-});</script></body></html>`,
+});
+bindRefresh("refresh", "myshell.list_discovered_assets", {});
+</script></body></html>`,
   },
   {
     uri: "ui://myshell/health-checks.html",
     name: "MyShell Scheduled Health Checks Card",
     description: "Compact diagnostics card displaying recent local agent check runs and findings.",
     mimeType: "text/html;profile=mcp-app",
-    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">Scheduled Health Checks</h1><span id="meta" class="muted mono">Waiting for results</span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
+    html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${SHARED_STYLE}</style></head><body><div class="card"><div class="hdr"><h1 class="title">Scheduled Health Checks</h1><span id="meta" class="muted mono">Waiting for results</span><button id="refresh" class="btn" type="button">Refresh</button><span id="refresh-status" class="muted" role="status" aria-live="polite"></span></div><div id="list"></div></div><script>${SHARED_BRIDGE}
 readData(function(data){
   var runs = Array.isArray(data.taskRuns) ? data.taskRuns : [];
   var list = document.getElementById('list');
@@ -179,7 +253,9 @@ readData(function(data){
     row.appendChild(el('div', cls + ' mono', st + (r.durationMs ? (' · ' + r.durationMs + 'ms') : '')));
     list.appendChild(row);
   });
-});</script></body></html>`,
+});
+bindRefresh("refresh", "myshell.list_device_task_runs", {});
+</script></body></html>`,
   },
 ];
 
