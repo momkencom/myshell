@@ -30,6 +30,12 @@ func SaveCloudPolicy(deviceID, revision string, policy DevicePolicy) error {
 	if !allowedPolicyModes[policy.Mode] {
 		return errors.New("invalid-cloud-policy-mode")
 	}
+	// A full policy that disables the shell is internally contradictory: the
+	// full mode is the explicit execution-capable policy tier. Reject it before
+	// persistence so invalid cloud state is never acknowledged as applied.
+	if policy.Mode == "full" && !policy.ShellEnabled {
+		return errors.New("invalid-cloud-policy-shell-state")
+	}
 	if len(policy.AllowedPaths) > 256 || len(policy.BlockedCommands) > 512 ||
 		len(policy.AllowedCommands) > 512 || len(policy.RequireApprovalFor) > 64 {
 		return errors.New("cloud-policy-list-limit-exceeded")

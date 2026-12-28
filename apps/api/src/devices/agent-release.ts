@@ -54,7 +54,8 @@ export function getAgentGoDir(): string {
 }
 
 export function getAgentDistDir(): string {
-  return path.join(getAgentGoDir(), "dist");
+  const configuredDir = process.env["MYSHELL_AGENT_DIST_DIR"]?.trim();
+  return configuredDir ? path.resolve(configuredDir) : path.join(getAgentGoDir(), "dist");
 }
 
 /**
@@ -122,7 +123,7 @@ export function getLatestAgentReleaseInfo(serverUrl = "https://shell.momken.com"
     : "https://shell.momken.com";
   const latestVersion = resolveLatestAgentVersion();
   const agentGoDir = getAgentGoDir();
-  const distDir = path.join(agentGoDir, "dist");
+  const distDir = getAgentDistDir();
   const checksumMap = parseChecksumMap(distDir);
 
   let latestMtime = 0;

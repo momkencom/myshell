@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"strings"
 )
 
 func TestMergePolicyNeverExceedsLocalCeiling(t *testing.T) {
@@ -108,5 +109,19 @@ func TestMergePolicyAcceptsRestrictedCloudMode(t *testing.T) {
 	)
 	if got.Mode != "restricted" || !got.ShellEnabled {
 		t.Fatalf("expected restricted cloud policy to be applied below full local ceiling: %+v", got)
+	}
+}
+
+func TestSaveCloudPolicyRejectsFullModeWithShellDisabled(t *testing.T) {
+	t.Setenv("MYSHELL_AGENT_HOME", t.TempDir())
+	err := SaveCloudPolicy("device-1", strings.Repeat("a", 64), DevicePolicy{
+		Mode: "full", ShellEnabled: false,
+		AllowedPaths: []string{"/"},
+	})
+	if err == nil || err.Error() != "invalid-cloud-policy-shell-state" {
+		t.Fatalf("expected contradictory full policy to be rejected, got %v", err)
+	}
+	if _, ok := LoadCloudPolicy("device-1"); ok {
+		t.Fatal("invalid full policy must not be persisted")
 	}
 }

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -35,5 +37,41 @@ func TestBuildWindowsTaskCreateArgsUsesLogonTask(t *testing.T) {
 	}
 	if args[len(args)-2] != "/TR" || !strings.Contains(args[len(args)-1], `-File "C:\Users\example\AppData\Roaming\myshell-agent\service.ps1"`) {
 		t.Fatalf("task action does not point at the wrapper: %#v", args)
+	}
+}
+
+func TestRestartIfInstalledSkipsMissingService(t *testing.T) {
+	restarted := false
+	installed, err := restartIfInstalled("/missing/service", func(string) error {
+		return os.ErrNotExist
+	}, func() error {
+		restarted = true
+		return nil
+	})
+	if err != nil || installed || restarted {
+		t.Fatalf("missing service result: installed=%v restarted=%v err=%v", installed, restarted, err)
+	}
+}
+
+func TestRestartIfInstalledRestartsExistingService(t *testing.T) {
+	restarted := false
+	installed, err := restartIfInstalled("/etc/systemd/system/myshell-agent.service", func(string) error {
+		return nil
+	}, func() error {
+		restarted = true
+		return nil
+	})
+	if err != nil || !installed || !restarted {
+		t.Fatalf("existing service result: installed=%v restarted=%v err=%v", installed, restarted, err)
+	}
+}
+
+func TestRestartIfInstalledPropagatesErrors(t *testing.T) {
+	wantErr := errors.New("restart failed")
+	installed, err := restartIfInstalled("/etc/systemd/system/myshell-agent.service", func(string) error {
+		return nil
+	}, func() error { return wantErr })
+	if !installed || !errors.Is(err, wantErr) {
+		t.Fatalf("restart failure result: installed=%v err=%v", installed, err)
 	}
 }
