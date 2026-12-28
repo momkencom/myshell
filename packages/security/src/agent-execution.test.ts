@@ -39,7 +39,7 @@ describe("executeAgentOperation policy guard", () => {
   it("keeps approval requirements enforced", () => {
     const result = executeAgentOperation({
       platform: "linux",
-      policy,
+      policy: { ...policy, mode: "restricted" },
       risk: "write",
       toolName: "files.write",
       path: "/srv/work/a.txt",
