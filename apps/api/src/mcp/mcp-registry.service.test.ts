@@ -8,6 +8,7 @@ import { executeRemoteMcpTool, executeApprovedRemoteMcpTool, executeRemoteReadOn
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
+  process.env["MYSHELL_VAULT_KEY"] ??= "test-mcp-vault-key-for-encrypted-header-regressions";
   fetchDirectServiceMock.mockReset();
   db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
 });
