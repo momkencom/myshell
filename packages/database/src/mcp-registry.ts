@@ -301,9 +301,6 @@ function toSafeServerView(
     masked: entry.masked || "••••",
     configured: true,
   }));
-  const credentialRefPath = row.credentialRef && row.credentialRef.startsWith("vault:/")
-    ? row.credentialRef
-    : null;
   return {
     id: row.id,
     name: row.name,
@@ -317,7 +314,6 @@ function toSafeServerView(
     protocolVersion: row.protocolVersion,
     authMode: row.authMode as McpAuthMode,
     hasCredentialRef: Boolean(row.credentialRef),
-    credentialRefPath,
     oauthAccountId: row.oauthAccountId,
     oauthAccountLabel: extras?.oauthAccountLabel ?? null,
     headerNames: headers.map((h) => h.name),
@@ -339,7 +335,9 @@ function toSafeServerView(
   };
 }
 
-export type McpServerView = ReturnType<typeof toSafeServerView>;
+export type McpServerView = ReturnType<typeof toSafeServerView> & {
+  credentialRefPath?: string | null | undefined;
+};
 
 function enrichServerViews(userUid: string, rows: Array<typeof mcpServers.$inferSelect>): McpServerView[] {
   if (rows.length === 0) return [];

@@ -160,7 +160,9 @@ export function McpServerDrawer({
     setEditStdioCmd(server.stdioCommand ?? "");
     setEditStdioArgs((server.stdioArgs ?? []).join("\n"));
     setEditStdioCwd(server.stdioCwd ?? "");
-    setEditCredentialRef(server.credentialRefPath ?? "");
+    setEditCredentialRef(
+      server.credentialRefPath ?? (server.hasCredentialRef ? "__keep__" : ""),
+    );
     setEditOauthAccountId(server.oauthAccountId ?? "");
     setPingInterval(server.pingIntervalMinutes ?? 0);
     setAlertThreshold(server.alertThresholdMs ?? 1000);
@@ -351,12 +353,14 @@ export function McpServerDrawer({
           ...(h.value.trim() ? { value: h.value.trim() } : {}),
           keepExisting: h.keepExisting && !h.value.trim(),
         }));
+      const keepingExistingCredential = editCredentialRef === "__keep__";
+      const hasCredential = keepingExistingCredential || Boolean(editCredentialRef.trim());
       const authMode: McpAuthMode =
-        [Boolean(editCredentialRef.trim()), Boolean(editOauthAccountId), headersPayload.length > 0].filter(Boolean).length > 1
+        [hasCredential, Boolean(editOauthAccountId), headersPayload.length > 0].filter(Boolean).length > 1
           ? "mixed"
           : editOauthAccountId
             ? "oauth-account"
-            : editCredentialRef.trim()
+            : hasCredential
               ? "vault-bearer"
               : headersPayload.length > 0
                 ? "custom-headers"
@@ -365,7 +369,7 @@ export function McpServerDrawer({
       const payload: Record<string, unknown> = {
         name: editName.trim(),
         authMode,
-        credentialRef: editCredentialRef.trim() || null,
+        ...(keepingExistingCredential ? {} : { credentialRef: editCredentialRef.trim() || null }),
         oauthAccountId: editOauthAccountId || null,
         headers: headersPayload,
         replaceHeaders: true,
@@ -943,6 +947,11 @@ export function McpServerDrawer({
                             className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
                           >
                             <option value="">{ar ? "— بدون —" : "— None —"}</option>
+                            {server.hasCredentialRef && !server.credentialRefPath && (
+                              <option value="__keep__">
+                                {ar ? "— الإبقاء على السر الحالي —" : "— Keep existing vault secret —"}
+                              </option>
+                            )}
                             {authOptions.vaultSecrets.map((s) => (
                               <option key={s.id} value={s.vaultRef}>
                                 {s.vaultRef} ({s.maskedHint})

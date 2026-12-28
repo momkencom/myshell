@@ -245,7 +245,12 @@ export class HostDeviceService implements OnModuleDestroy {
       ];
       for (const candidate of candidates) {
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return { command: candidate, args: ["run"] };
+          try {
+            fs.accessSync(candidate, fs.constants.X_OK);
+            return { command: candidate, args: ["run"] };
+          } catch {
+            // Skip non-executable candidate binaries so fallback launch paths can be tried.
+          }
         }
       }
       const goModule = path.join(repoRoot, "apps", "agent-go", "go.mod");

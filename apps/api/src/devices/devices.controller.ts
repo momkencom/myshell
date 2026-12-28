@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   Headers,
+  HttpCode,
   HttpException,
   HttpStatus,
   Inject,
@@ -537,6 +538,7 @@ export class DevicesController {
   }
 
   @Post("agents/policy/applied")
+  @HttpCode(HttpStatus.OK)
   async acknowledgeAgentPolicy(
     @Headers("authorization") authHeader: string | undefined,
     @Body() body: { deviceId?: string; revision?: string },

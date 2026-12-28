@@ -7,6 +7,7 @@ import {
   Get,
   HttpException,
   HttpStatus,
+  Inject,
   NotFoundException,
   Param,
   Patch,
@@ -50,7 +51,7 @@ const VALID_AUTH_MODES = new Set<McpAuthMode>(["none", "vault-bearer", "oauth-ac
 @UseGuards(LocalSessionGuard)
 @Controller("v1/mcp/servers")
 export class McpRegistryController {
-  constructor(private readonly store: MyShellStore) {}
+  constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
 
   private resolveCredential = async (uid: string, ref: string) =>
     ref.startsWith("vault:/")

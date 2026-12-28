@@ -91,7 +91,7 @@ func syncCloudPolicy(ctx context.Context, creds config.Credentials, acknowledged
 		return "", fmt.Errorf("policy-ack-failed: %w", err)
 	}
 	defer ackResp.Body.Close()
-	if ackResp.StatusCode != http.StatusOK {
+	if ackResp.StatusCode != http.StatusOK && ackResp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("policy-ack-http-%d", ackResp.StatusCode)
 	}
 	return payload.Revision, nil
