@@ -166,3 +166,45 @@ describe("MCP registry enhancements", () => {
     expect(err.message).toContain("RATE_LIMITED");
   });
 });
+
+
+describe("remote MCP tool discovery normalization", () => {
+  it("skips malformed tool entries and keeps valid tools discoverable", async () => {
+    const { normalizeRemoteMcpToolDefinitions } = await import("./mcp-tool-discovery.js");
+    const result = normalizeRemoteMcpToolDefinitions([
+      null,
+      { name: "bad schema", inputSchema: {} },
+      { name: "missing-schema" },
+      { name: "valid.search", description: "Search docs", inputSchema: { type: "object", properties: {} } },
+      { name: "valid.search", inputSchema: { type: "object" } },
+      { name: "also-valid", inputSchema: {} },
+    ]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tools.map((tool) => tool.name)).toEqual(["valid.search", "also-valid"]);
+    expect(result.skippedCount).toBe(4);
+  });
+
+  it("rejects non-array responses and enforces the provider tool-count limit", async () => {
+    const { normalizeRemoteMcpToolDefinitions } = await import("./mcp-tool-discovery.js");
+    expect(normalizeRemoteMcpToolDefinitions({ tools: [] }).ok).toBe(false);
+    expect(normalizeRemoteMcpToolDefinitions([{}, {}], 1)).toMatchObject({
+      ok: false,
+      error: "mcp-tool-count-limit-exceeded",
+    });
+  });
+
+  it("bounds provider-controlled names, descriptions, and schemas", async () => {
+    const { normalizeRemoteMcpToolDefinitions } = await import("./mcp-tool-discovery.js");
+    const result = normalizeRemoteMcpToolDefinitions([{
+      name: "bounded",
+      description: "x".repeat(3_000),
+      inputSchema: { type: "object", description: "x".repeat(20_000) },
+    }]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tools[0]?.description).toHaveLength(2_000);
+    expect(result.tools[0]?.inputSchema).toEqual({});
+    expect(result.skippedCount).toBe(0);
+  });
+});

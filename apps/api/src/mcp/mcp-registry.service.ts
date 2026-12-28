@@ -29,6 +29,7 @@ import {
 } from "@myshell/security";
 import { runStdioMcpSession } from "./mcp-stdio-client.js";
 import type { ApprovalRequestRecord, OperationRisk } from "@myshell/contracts";
+import { normalizeRemoteMcpToolDefinitions } from "./mcp-tool-discovery.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_TOOLS = 1000;
@@ -287,25 +288,9 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string, 
       if (listRes?.error) {
         throw new Error(`mcp-provider-error-${String(listRes.error.code ?? "unknown")}:${String(listRes.error.message ?? "unknown")}`);
       }
-      const toolsRaw = listRes?.result?.tools;
-      if (!Array.isArray(toolsRaw)) throw new Error("mcp-tools-list-invalid");
-      const discovered: DiscoveredMcpTool[] = [];
-      for (const raw of toolsRaw) {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("mcp-tool-definition-invalid");
-        const tool = raw as Record<string, unknown>;
-        if (typeof tool.name !== "string" || !tool.inputSchema || typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema)) {
-          throw new Error("mcp-tool-definition-invalid");
-        }
-        discovered.push({
-          name: tool.name,
-          description: typeof tool.description === "string" ? tool.description : "",
-          inputSchema: tool.inputSchema as Record<string, unknown>,
-          ...(tool.outputSchema && typeof tool.outputSchema === "object" && !Array.isArray(tool.outputSchema)
-            ? { outputSchema: tool.outputSchema as Record<string, unknown> }
-            : {}),
-        });
-        if (discovered.length > MAX_TOOLS) throw new Error("mcp-tool-count-limit-exceeded");
-      }
+      const normalized = normalizeRemoteMcpToolDefinitions(listRes?.result?.tools, MAX_TOOLS);
+      if (!normalized.ok) throw new Error(normalized.error);
+      const discovered = normalized.tools;
       const tools = refreshDiscoveredMcpTools(userUid, serverId, discovered);
       setMcpServerStatus(userUid, serverId, "ready", stdioRes.protocolVersion);
       return {
@@ -351,24 +336,10 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string, 
         bearerToken,
         customHeaders,
       );
-      const tools = response.result?.tools;
-      if (!Array.isArray(tools)) throw new Error("mcp-tools-list-invalid");
-      for (const raw of tools) {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("mcp-tool-definition-invalid");
-        const tool = raw as Record<string, unknown>;
-        if (typeof tool.name !== "string" || !tool.inputSchema || typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema)) {
-          throw new Error("mcp-tool-definition-invalid");
-        }
-        discovered.push({
-          name: tool.name,
-          description: typeof tool.description === "string" ? tool.description : "",
-          inputSchema: tool.inputSchema as Record<string, unknown>,
-          ...(tool.outputSchema && typeof tool.outputSchema === "object" && !Array.isArray(tool.outputSchema)
-            ? { outputSchema: tool.outputSchema as Record<string, unknown> }
-            : {}),
-        });
-        if (discovered.length > MAX_TOOLS) throw new Error("mcp-tool-count-limit-exceeded");
-      }
+      const normalized = normalizeRemoteMcpToolDefinitions(response.result?.tools, MAX_TOOLS);
+      if (!normalized.ok) throw new Error(normalized.error);
+      discovered.push(...normalized.tools);
+      if (discovered.length > MAX_TOOLS) throw new Error("mcp-tool-count-limit-exceeded");
       cursor = typeof response.result?.nextCursor === "string" ? response.result.nextCursor : undefined;
       page += 1;
       if (cursor && page >= MAX_PAGES) throw new Error("mcp-tool-pagination-limit-exceeded");
