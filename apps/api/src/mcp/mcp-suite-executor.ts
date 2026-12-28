@@ -271,7 +271,7 @@ async function checkTrustOrRequestApproval(params: {
   const device = params.device ?? await params.store.getDevice(params.uid, params.deviceId);
   // Full device policy is the owner's explicit no-approval tier. The Agent still
   // enforces blocked commands, path boundaries, shell state, and local ceilings.
-  if (device?.policy.mode === "full") return null;
+  if (device?.policy?.mode === "full") return null;
 
   const trustLevel = await getEffectiveTrustLevel(params.store, params.uid, device);
   const granted = await hasActiveGrant(
