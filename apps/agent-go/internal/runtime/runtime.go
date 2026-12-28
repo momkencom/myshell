@@ -222,6 +222,9 @@ func ResolveConfinedPath(requested string, allowedRoots []string) (string, error
 var operationRiskRank = map[string]int{"read": 0, "write": 1, "destructive": 2, "privileged": 3}
 
 func requiresApproval(policy config.DevicePolicy, risk string) bool {
+	if policy.Mode == "full" {
+		return false
+	}
 	requestedRank, ok := operationRiskRank[risk]
 	if !ok {
 		return true
