@@ -165,11 +165,14 @@ describe("HostDeviceService", () => {
       expect(enrolled.liveTunnelConnected).toBe(true);
 
       const deadline = Date.now() + 2_000;
-      while (!fs.existsSync(marker) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
+      let goAgentHome = "";
+      while (!goAgentHome.trim() && Date.now() < deadline) {
+        if (fs.existsSync(marker)) goAgentHome = fs.readFileSync(marker, "utf8");
+        if (!goAgentHome.trim()) await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      expect(fs.existsSync(marker)).toBe(true);
-      const goAgentHome = fs.readFileSync(marker, "utf8");
+      expect(goAgentHome.trim()).not.toBe("");
+      goAgentHome = goAgentHome.trim();
+      expect(fs.existsSync(path.join(goAgentHome, "credentials.json"))).toBe(true);
       const goCreds = JSON.parse(fs.readFileSync(path.join(goAgentHome, "credentials.json"), "utf8")) as {
         serverUrl: string;
         deviceId: string;
