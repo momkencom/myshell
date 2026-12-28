@@ -371,12 +371,12 @@ jobs:
     steps:
       - name: Trigger Coolify deployment
         env:
-          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_DEV_WEBHOOK_URL }}
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ -z "${COOLIFY_WEBHOOK_URL:-}" ]]; then
-            echo "Missing GitHub Actions secret: COOLIFY_DEV_WEBHOOK_URL" >&2
+            echo "Missing GitHub Actions secret: COOLIFY_WEBHOOK_URL" >&2
             exit 1
           fi
           case "$COOLIFY_WEBHOOK_URL" in
