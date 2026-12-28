@@ -76,6 +76,8 @@ jobs:
           SQL_PASSWORD: ci-only-placeholder-not-used-by-validation
       - name: Validate Coolify deployment configuration
         run: docker compose -f coolify.yaml config --quiet
+      - name: Validate MyShell Development Docker Compose configuration
+        run: docker compose -f docker-compose.yaml config --quiet
       - name: Build production server image
         run: docker build --file Dockerfile.server --tag myshell-ci:${{ github.sha }} .
       - name: Smoke test container, authentication and SQLite persistence
