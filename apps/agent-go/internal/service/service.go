@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -271,4 +272,36 @@ func Control(action string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported-service-os:%s", runtime.GOOS)
 	}
+}
+
+
+// RestartIfInstalled restarts the background agent after credentials are rotated.
+// It is a no-op when the agent is running only in the foreground or no service
+// has been installed yet.
+func RestartIfInstalled() (bool, error) {
+	target, _, err := unitPath()
+	if err != nil {
+		return false, err
+	}
+	return restartIfInstalled(target, func(path string) error {
+		_, err := os.Stat(path)
+		return err
+	}, func() error {
+		_, err := Control("restart")
+		return err
+	})
+}
+
+func restartIfInstalled(target string, stat func(string) error, restart func() error) (bool, error) {
+	err := stat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := restart(); err != nil {
+		return true, err
+	}
+	return true, nil
 }
