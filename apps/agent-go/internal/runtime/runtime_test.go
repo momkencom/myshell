@@ -369,7 +369,6 @@ func TestApprovalRequirementAppliesToHigherRiskLevels(t *testing.T) {
 }
 
 func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
-	t.Setenv("MYSHELL_ALLOW_LOCAL_PROXY", "true")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s, want POST", r.Method)
@@ -397,23 +396,63 @@ func TestProxyRequestHonorsMethodHeadersAndBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := proxyRequest(server.URL, string(payload))
+	res := proxyRequest(server.URL, string(payload), true)
 	if !res.Allowed || !strings.Contains(res.Output, `"status":201`) || !strings.Contains(res.Output, "created") {
 		t.Fatalf("proxy request failed: %+v", res)
 	}
 }
 
 func TestProxyRequestBlocksLocalAndMetadataByDefault(t *testing.T) {
-	t.Setenv("MYSHELL_ALLOW_LOCAL_PROXY", "false")
 	for _, target := range []string{
 		"http://127.0.0.1:8080/health",
 		"http://169.254.169.254/latest/meta-data/",
 		"http://metadata.google.internal/",
 		"http://[::ffff:169.254.169.254]/",
 	} {
-		res := proxyRequest(target, `{"method":"GET"}`)
+		res := proxyRequest(target, `{"method":"GET"}`, false)
 		if res.Allowed || res.Reason != "ssrf-blocked-host" {
 			t.Fatalf("expected SSRF block for %q, got %+v", target, res)
+		}
+	}
+}
+
+func TestExecuteAllowsLoopbackProxyOnlyForInternalTunnelSource(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("loopback-ok"))
+	}))
+	defer server.Close()
+
+	input := ExecutionInput{
+		ToolName: "proxy.http_request",
+		ToolGroup: "proxy",
+		Risk: "read",
+		Policy: config.DevicePolicy{Mode: "full"},
+		URL: server.URL,
+		Content: `{"method":"GET"}`,
+		Source: "internal",
+	}
+	allowed := Execute(input)
+	if !allowed.Allowed || !strings.Contains(allowed.Output, "loopback-ok") {
+		t.Fatalf("internal device-tunnel proxy request should reach loopback: %+v", allowed)
+	}
+
+	input.Source = "mcp"
+	denied := Execute(input)
+	if denied.Allowed || denied.Reason != "ssrf-blocked-host" {
+		t.Fatalf("non-internal proxy request must remain blocked: %+v", denied)
+	}
+}
+
+func TestProxyRequestLoopbackModeRejectsNonLoopbackAndMetadata(t *testing.T) {
+	for _, target := range []string{
+		"http://example.com/mcp",
+		"http://10.0.0.5:8000/mcp",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://metadata.google.internal/",
+	} {
+		res := proxyRequest(target, `{"method":"GET"}`, true)
+		if res.Allowed || res.Reason != "ssrf-blocked-host" {
+			t.Fatalf("loopback tunnel mode must reject %q, got %+v", target, res)
 		}
 	}
 }

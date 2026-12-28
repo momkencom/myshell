@@ -3622,6 +3622,7 @@ export class MyShellStore implements OnModuleInit {
           toolGroup: "proxy",
           risk: method === "GET" || method === "HEAD" || method === "OPTIONS" ? "read" : method === "DELETE" ? "destructive" : "write",
           actor: input.actor,
+          source: "internal",
           url: targetUrl,
           content: JSON.stringify({ method, headers, body: bodyString }),
         });
