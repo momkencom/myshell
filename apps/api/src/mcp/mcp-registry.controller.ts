@@ -281,7 +281,9 @@ export class McpRegistryController {
           ...(body.pingIntervalMinutes !== undefined ? { pingIntervalMinutes: body.pingIntervalMinutes } : {}),
           ...(body.alertThresholdMs !== undefined ? { alertThresholdMs: body.alertThresholdMs } : {}),
         });
-        const discovery = await this.autoDiscoverRegisteredServer(uid, server.id);
+        const discovery = server
+          ? await this.autoDiscoverRegisteredServer(uid, server.id)
+          : { ok: false as const, message: "mcp-server-registration-returned-empty" };
         return { server, discovery };
       } catch (error) {
         throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-server-registration-failed" });
@@ -307,7 +309,9 @@ export class McpRegistryController {
         ...(body.pingIntervalMinutes !== undefined ? { pingIntervalMinutes: body.pingIntervalMinutes } : {}),
         ...(body.alertThresholdMs !== undefined ? { alertThresholdMs: body.alertThresholdMs } : {}),
       });
-      const discovery = await this.autoDiscoverRegisteredServer(uid, server.id);
+      const discovery = server
+        ? await this.autoDiscoverRegisteredServer(uid, server.id)
+        : { ok: false as const, message: "mcp-server-registration-returned-empty" };
       return { server, discovery };
     } catch (error) {
       throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-server-registration-failed" });
