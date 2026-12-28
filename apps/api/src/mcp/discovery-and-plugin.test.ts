@@ -290,6 +290,8 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     expect(readWidget.result?.contents?.[0]?.text).toContain('tools/call');
     expect(readWidget.result?.contents?.[0]?.text).toContain('id="refresh"');
     expect(readWidget.result?.contents?.[0]?.text).toContain("bindRefresh");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("normalizeToolOutput(payload)");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("deliver(d.params)");
     expect(readWidget.result?.contents?.[0]?.text).toContain('data.isError');
     expect(readWidget.result?.contents?.[0]?.text).toContain('Array.isArray(data.content)');
     expect(readWidget.result?.contents?.[0]?.text).toContain('JSON.parse(textBlock.text)');
