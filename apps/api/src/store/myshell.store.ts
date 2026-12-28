@@ -165,6 +165,8 @@ export class MyShellStore implements OnModuleInit {
   async onModuleInit(): Promise<void> {
     // Expire stale persisted tunnels first; never resurrect closed/expired rows.
     await expireStaleTunnels(this.relay);
+    // Clean up approval requests left pending before a device entered full policy.
+    await this.repo.cancelPendingApprovalRequestsForFullPolicyDevices();
 
     const now = new Date().toISOString();
     const rows = await db.select().from(activeTunnels);
