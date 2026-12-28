@@ -41,8 +41,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { authFetch, useLocale } from "@/components/providers";
 import { SemanticStatus } from "./status-label";
+import { TriggersDeliveryPanel } from "./triggers-delivery-panel";
 
 interface SchedulesSectionProps {
   devices: DeviceRecord[];
@@ -65,7 +67,7 @@ function formatDateTime(iso: string | undefined, locale: "ar" | "en"): string {
 }
 
 export function SchedulesSection({ devices, onUpdated }: SchedulesSectionProps) {
-  const { t, locale } = useLocale();
+  const { t, locale, dir } = useLocale();
   const ar = locale === "ar";
   const searchParams = useSearchParams();
   const highlightedId = searchParams.get("confirm");
@@ -251,7 +253,26 @@ export function SchedulesSection({ devices, onUpdated }: SchedulesSectionProps) 
     }
   };
 
+  const [activeView, setActiveView] = React.useState<"schedules" | "triggers">("schedules");
+
   return (
+    <Tabs dir={dir} value={activeView} onValueChange={(v) => setActiveView(v as "schedules" | "triggers")} className="space-y-5">
+      <div className="border-b border-border pb-px overflow-x-auto">
+        <TabsList variant="line" className="h-10 w-full justify-start gap-2 sm:w-fit">
+          <TabsTrigger value="schedules" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
+            <span>{ar ? "الجداول المجدولة" : "Scheduled Jobs"}</span>
+          </TabsTrigger>
+          <TabsTrigger value="triggers" className="min-h-[36px] px-3 whitespace-nowrap shrink-0">
+            <span>{ar ? "محفّزات الأحداث (Webhooks)" : "Event Triggers"}</span>
+          </TabsTrigger>
+        </TabsList>
+      </div>
+
+      <TabsContent value="triggers">
+        <TriggersDeliveryPanel devices={devices} />
+      </TabsContent>
+
+      <TabsContent value="schedules">
     <section className="space-y-5">
       {/* Human confirmation policy banner */}
       <div className="flex flex-col gap-3 rounded-xl border bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
@@ -719,5 +740,7 @@ export function SchedulesSection({ devices, onUpdated }: SchedulesSectionProps) 
         </DialogContent>
       </Dialog>
     </section>
+      </TabsContent>
+    </Tabs>
   );
 }

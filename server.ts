@@ -19,7 +19,7 @@ import { WebSocketServer } from "ws";
 import type { LiveAgentResponsePayload, TunnelStreamFrame } from "./packages/relay/src/index.js";
 import { processDueBackupJobs } from "./apps/api/src/mcp/backup-runner.js";
 import { closeAllTunnelBrokers, expireStaleTunnels } from "./apps/api/src/mcp/tunnel-broker.js";
-import { HostDeviceService, mountNestApi, MyShellStore } from "./apps/api/src/server.js";
+import { HostDeviceService, mountNestApi, MyShellStore, TriggersService } from "./apps/api/src/server.js";
 import {
   consumeAppOAuthState,
   OAUTH_CALLBACK_PATH,
@@ -205,6 +205,7 @@ async function bootstrap() {
   const nestApp = await mountNestApi(apiApp);
   const store = nestApp.get(MyShellStore);
   const hostDeviceService = nestApp.get(HostDeviceService);
+  const triggersService = nestApp.get(TriggersService);
   process.on("exit", () => {
     hostDeviceService.stopLocalClient();
     void closeAllTunnelBrokers();
@@ -395,10 +396,11 @@ async function bootstrap() {
           ? req.body
           : "";
       try {
-        const result =
-          typeof (store as any).handleInboundAppWebhook === "function"
-            ? await (store as any).handleInboundAppWebhook(triggerId, rawBody, req.headers)
-            : { status: 200, body: { ok: true } };
+        const result = await triggersService.handleInboundWebhook(
+          triggerId,
+          rawBody,
+          req.headers as Record<string, string | string[] | undefined>,
+        );
         res.status(result.status).json(result.body);
       } catch (err) {
         console.error("Webhook handler error:", err);
@@ -689,6 +691,9 @@ async function bootstrap() {
       });
       void expireStaleTunnels(store.relay).catch((err) => {
         console.warn("Tunnel expiry tick skipped:", err);
+      });
+      void triggersService.processDueRetries().catch((err) => {
+        console.warn("Trigger retry tick skipped:", err);
       });
     }, 30_000);
     scheduleTimer.unref();

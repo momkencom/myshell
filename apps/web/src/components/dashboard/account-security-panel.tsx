@@ -30,6 +30,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { WorkspaceRbacPanel } from "./workspace-rbac-panel";
 
 interface PasskeyItem {
   id: string;
@@ -882,6 +883,8 @@ export function AccountSecurityPanel() {
           )}
         </CardContent>
       </Card>
+
+      <WorkspaceRbacPanel />
 
       <Card>
         <CardHeader className="pb-3">

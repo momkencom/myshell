@@ -43,6 +43,7 @@ import type {
   SecretRequestStatus,
   SecretScope,
   SecretVaultRecord,
+  TriggerTargetType,
   SecretVaultVersionRecord,
   ServiceAuthType,
   ServiceConnectionKind,
@@ -2579,12 +2580,18 @@ export class MyShellSqliteRepository {
       name: row.name,
       secretMasked: row.secretMasked,
       enabled: Boolean(row.enabled),
+      targetType: (row.targetType as TriggerTargetType) || "none",
+      eventFilter:
+        row.eventFilterJson && typeof row.eventFilterJson === "object" ? row.eventFilterJson : {},
+      retryMax: Number(row.retryMax) || 3,
       triggerCount: row.triggerCount,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
     if (row.accountId !== null) rec.accountId = row.accountId;
     if (row.targetActionId !== null) rec.targetActionId = row.targetActionId;
+    if (row.targetUrl !== null) rec.targetUrl = row.targetUrl;
+    if (row.targetDeviceId !== null) rec.targetDeviceId = row.targetDeviceId;
     if (row.lastTriggeredAt !== null) rec.lastTriggeredAt = row.lastTriggeredAt;
     return rec;
   }

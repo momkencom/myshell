@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
-import type { OperationRisk, ScheduleKind, SecretScope, TrustLevel } from "@myshell/contracts";
+import type {
+  McpGatewayRecord,
+  OperationRisk,
+  ScheduleKind,
+  SecretScope,
+  TrustLevel,
+} from "@myshell/contracts";
 import {
   executeToolkitTool,
   STANDALONE_TOOLKIT_TOOL_DEFINITIONS,
@@ -14,13 +20,24 @@ import {
 import type { MyShellStore } from "../store/myshell.store.js";
 import {
   getDiscoveredMcpToolForExecution,
+  getMcpGatewayBySlug,
   listDeviceTaskRuns,
   listDiscoveredAssets,
   listEnabledRemoteReadOnlyMcpTools,
   listEnabledRemoteWriteMcpTools,
+  listMcpServers,
+  recordMcpGatewayLog,
 } from "@myshell/database";
+import { searchCatalogTools } from "@myshell/security";
+import { consumeUserQuota } from "../services/subscriptions.js";
+import { runGatewayFirewall } from "./gateway-firewall.service.js";
 import { executeRemoteMcpTool } from "./mcp-registry.service.js";
 import { executeMcpSuiteTool, type McpSuiteStore } from "./mcp-suite-executor.js";
+import {
+  ROUTER_META_TOOLS,
+  ROUTER_META_TOOL_NAMES,
+  runSafeWorkbenchTransform,
+} from "./mcp-router-tools.js";
 import {
   getUiResourceMeta,
   MYSHELL_UI_RESOURCES,
@@ -79,6 +96,7 @@ type McpStore = Pick<MyShellStore, "verifyMcpToken" | "listDevices" | "getDevice
       | "createManualApprovalRequest"
       | "listSchedules"
       | "createSchedule"
+      | "invokeServiceConnection"
       | "relay"
       | "getDecryptedVaultSecret"
       | "getDecryptedVaultSecretByPath"
@@ -2381,10 +2399,12 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         return;
       }
       const pathname = (req.originalUrl || req.url).split("?")[0]?.replace(/\/$/, "") || "/";
-      if (pathname !== "/mcp") {
+      const pathMatch = /^\/mcp(?:\/gw\/([a-z0-9][a-z0-9_-]{1,63}))?$/.exec(pathname);
+      if (!pathMatch) {
         sendJson(res, 404, { error: "not-found" });
         return;
       }
+      const gatewaySlug = pathMatch[1];
 
       const verified = await authenticate(store, req);
       if (!verified) {
@@ -2396,9 +2416,35 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
 
       const tokenLimit = (verified.token as { rateLimitPerMin?: number }).rateLimitPerMin ?? DEFAULT_MCP_RATE_LIMIT;
       const tokenId = (verified.token as { id?: string }).id ?? (verified.token.prefix ? `${verified.userUid}:${verified.token.prefix}` : undefined);
-      if (tokenId && !isRateLimitExemptMcpRequest(req)) {
-        const rate = checkTokenRateLimit(tokenId, tokenLimit);
-        res.setHeader("X-RateLimit-Limit", String(tokenLimit));
+
+      let activeGateway: McpGatewayRecord | null = null;
+      if (gatewaySlug) {
+        activeGateway = getMcpGatewayBySlug(verified.userUid, gatewaySlug);
+        if (!activeGateway) {
+          sendJson(res, 404, rpcError(null, -32000, `Virtual gateway "${gatewaySlug}" not found.`));
+          return;
+        }
+        if (!activeGateway.enabled) {
+          sendJson(res, 403, rpcError(null, -32000, `Virtual gateway "${gatewaySlug}" is disabled.`));
+          return;
+        }
+        if (
+          activeGateway.allowedTokenIds.length > 0 &&
+          (!tokenId || !activeGateway.allowedTokenIds.includes(tokenId))
+        ) {
+          sendJson(res, 403, rpcError(null, -32003, `Token is not authorized for gateway "${gatewaySlug}".`));
+          return;
+        }
+      }
+
+      const effectiveLimit = activeGateway
+        ? Math.min(tokenLimit, activeGateway.rateLimitPerMin)
+        : tokenLimit;
+      const rateBucketKey = activeGateway && tokenId ? `gw:${activeGateway.id}:${tokenId}` : tokenId;
+
+      if (rateBucketKey && !isRateLimitExemptMcpRequest(req)) {
+        const rate = checkTokenRateLimit(rateBucketKey, effectiveLimit);
+        res.setHeader("X-RateLimit-Limit", String(effectiveLimit));
         res.setHeader("X-RateLimit-Remaining", String(rate.remaining));
         res.setHeader("X-RateLimit-Reset", String(rate.resetEpochSeconds));
         if (!rate.allowed) {
@@ -2410,11 +2456,11 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
               ...rpcError(
                 null,
                 -32005,
-                `RATE_LIMITED: Rate limit exceeded (${tokenLimit}/min). Retry in ${rate.retryAfterSeconds}s.`,
+                `RATE_LIMITED: Rate limit exceeded (${effectiveLimit}/min). Retry in ${rate.retryAfterSeconds}s.`,
                 {
                   code: "RATE_LIMITED",
                   retryAfterSeconds: rate.retryAfterSeconds,
-                  limit: tokenLimit,
+                  limit: effectiveLimit,
                   remaining: 0,
                   resetAt: rate.resetAt,
                 },
@@ -2597,10 +2643,29 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
       }
 
       const grantedScopes = new Set(verified.token.scopes);
-      if (method === "tools/list") {
-        const tools = TOOL_CATALOG.filter(
-          (entry) => grantedScopes.has(entry.scope) && isMcpToolEnabledInCurrentMode(entry),
+      const tokenName = (verified.token as { name?: string }).name ?? "mcp-client";
+      const tokenPrefix = (verified.token as { prefix?: string }).prefix;
+      const clientAgent = req.get("user-agent")?.slice(0, 80) || "mcp-client";
+
+      const isBuiltInToolIncludedInGateway = (entry: ToolEntry): boolean => {
+        if (!activeGateway || activeGateway.includeBuiltInGroups.length === 0) return true;
+        if (activeGateway.includeBuiltInGroups.includes("all") || activeGateway.includeBuiltInGroups.includes("*")) {
+          return true;
+        }
+        const scopeGroup = entry.scope.split(":")[0] ?? "";
+        return activeGateway.includeBuiltInGroups.some(
+          (g) => g === entry.scope || g === scopeGroup || entry.definition.name.startsWith(`myshell.${g}`),
+        );
+      };
+
+      const collectEligibleFullTools = () => {
+        const list = TOOL_CATALOG.filter(
+          (entry) =>
+            grantedScopes.has(entry.scope) &&
+            isMcpToolEnabledInCurrentMode(entry) &&
+            isBuiltInToolIncludedInGateway(entry),
         ).map((entry) => entry.definition);
+
         if (grantedScopes.has("connections:read")) {
           const remoteTools = listEnabledRemoteReadOnlyMcpTools(verified.userUid).map(({ tool, server }) => ({
             name: `myshell.remote_mcp.${server.id}.${tool.id}`,
@@ -2608,7 +2673,8 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
             inputSchema: tool.inputSchema,
             annotations: buildToolAnnotations(tool.name, { effect: "read", risk: "read", idempotent: false, openWorld: true }),
           }));
-          tools.push(...remoteTools);
+          list.push(...remoteTools);
+
           if (grantedScopes.has("connections:execute")) {
             const remoteWriteTools = listEnabledRemoteWriteMcpTools(verified.userUid).map(({ tool, server }) => ({
               name: `myshell.remote_mcp.${server.id}.${tool.id}`,
@@ -2616,9 +2682,55 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
               inputSchema: tool.inputSchema,
               annotations: buildToolAnnotations(tool.name, { effect: "change", risk: tool.risk as OperationRisk, idempotent: false, openWorld: true }),
             }));
-            tools.push(...remoteWriteTools);
+            list.push(...remoteWriteTools);
+          }
+
+          if (activeGateway?.servers && activeGateway.servers.length > 0) {
+            for (const binding of activeGateway.servers) {
+              if (!binding.enabled) continue;
+              const blockedSet = new Set(binding.blockedTools);
+              const allowedSet = new Set(binding.allowedTools);
+              const toolNames =
+                binding.discoveredTools.length > 0
+                  ? binding.discoveredTools.map((t) => ({
+                      name: t.name,
+                      description: t.description ?? `Bound service tool ${t.name}`,
+                      inputSchema: t.inputSchema ?? { type: "object", additionalProperties: true },
+                      risk: (t.risk as OperationRisk) || "write",
+                    }))
+                  : binding.allowedTools.map((t) => ({
+                      name: t,
+                      description: `Bound service tool ${t}`,
+                      inputSchema: { type: "object", additionalProperties: true },
+                      risk: "write" as OperationRisk,
+                    }));
+
+              for (const bt of toolNames) {
+                if (blockedSet.has(bt.name)) continue;
+                if (allowedSet.size > 0 && !allowedSet.has(bt.name)) continue;
+                if (bt.risk !== "read" && !grantedScopes.has("connections:execute")) continue;
+                list.push({
+                  name: `${binding.toolPrefix}.${bt.name}`,
+                  description: `${binding.serviceName ?? binding.toolPrefix}: ${bt.description}`.slice(0, 4000),
+                  inputSchema: bt.inputSchema,
+                  annotations: buildToolAnnotations(bt.name, {
+                    effect: bt.risk === "read" ? "read" : "change",
+                    risk: bt.risk,
+                    openWorld: true,
+                  }),
+                });
+              }
+            }
           }
         }
+        return list;
+      };
+
+      if (method === "tools/list") {
+        const useMetaTools =
+          activeGateway?.routingMode === "meta-tools" ||
+          req.get("x-myshell-tool-router")?.toLowerCase() === "meta-tools";
+        const tools = useMetaTools ? [...ROUTER_META_TOOLS] : collectEligibleFullTools();
         if (tools.length === 0) {
           sendJson(res, 403, rpcError(id, -32003, "Insufficient scope. Required: devices:read or another MyShell MCP scope."));
           return;
@@ -2631,64 +2743,422 @@ export function createMcpHttpHandler(store: McpStore): RequestHandler {
         const params = isRecord(rpc.params) ? rpc.params : {};
         const name = typeof params.name === "string" ? params.name : "";
         const args = isRecord(params.arguments) ? params.arguments : {};
-        const remoteMatch = /^myshell\.remote_mcp\.([0-9a-f-]{36})\.([0-9a-f-]{36})$/i.exec(name);
-        if (remoteMatch) {
-          const remoteRecord = getDiscoveredMcpToolForExecution(verified.userUid, remoteMatch[1]!, remoteMatch[2]!);
-          if (!remoteRecord) {
-            sendJson(res, 200, { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: "mcp-tool-not-found" }] } });
+        const origin = requestOrigin(req);
+        const callStartedAt = Date.now();
+
+        // Enforce workspace monthly quota across /mcp and /mcp/gw/:slug
+        try {
+          const quota = consumeUserQuota(verified.userUid, 1);
+          res.setHeader("X-Quota-Limit", String(quota.usage.monthlyQuota));
+          res.setHeader("X-Quota-Remaining", String(Math.max(0, quota.usage.monthlyQuota - quota.usage.currentCalls)));
+          if (!quota.allowed) {
+            try {
+              recordMcpGatewayLog(verified.userUid, {
+                gatewayId: activeGateway?.id ?? "default",
+                gatewaySlug: activeGateway?.slug ?? "default",
+                gatewayName: activeGateway?.name ?? "Default Workspace MCP",
+                ...(tokenId ? { tokenId } : {}),
+                tokenName,
+                ...(tokenPrefix ? { tokenPrefix } : {}),
+                clientAgent,
+                rpcMethod: "tools/call",
+                upstreamType: "quota",
+                upstreamName: "subscription-quota",
+                toolName: name,
+                originalToolName: name,
+                risk: "read",
+                decision: "block",
+                policyReason: "monthly-quota-exceeded",
+                status: "blocked",
+                httpStatus: 429,
+                latencyMs: Date.now() - callStartedAt,
+                redactedCount: 0,
+                argsPreview: JSON.stringify(args).slice(0, 500),
+                resultPreview: "Monthly quota exceeded",
+              });
+            } catch {
+              // Non-fatal logging guard
+            }
+            sendJson(
+              res,
+              429,
+              rpcError(
+                id,
+                -32005,
+                `QUOTA_EXCEEDED: Monthly tool quota (${quota.usage.monthlyQuota}) exhausted.`,
+                { code: "QUOTA_EXCEEDED", quota: quota.usage },
+              ),
+            );
             return;
           }
-          const isReadOnly = remoteRecord.tool.risk === "read";
-          if (!grantedScopes.has("connections:read") || (!isReadOnly && !grantedScopes.has("connections:execute"))) {
-            sendJson(res, 403, rpcError(id, -32003, isReadOnly
-              ? "Insufficient scope. Required: connections:read."
-              : "Insufficient scope. Required: connections:read and connections:execute."));
-            return;
-          }
+        } catch {
+          // If synthetic test user lacks DB row, don't fail closed on quota init error
+        }
+
+        const safeLogCall = (entry: {
+          upstreamType: string;
+          upstreamId?: string;
+          upstreamName: string;
+          originalToolName: string;
+          risk?: OperationRisk;
+          decision: string;
+          policyReason: string;
+          status: string;
+          httpStatus: number;
+          redactedCount?: number;
+          resultPreview?: string;
+        }) => {
           try {
-            const result = await executeRemoteMcpTool(verified.userUid, remoteMatch[1]!, remoteMatch[2]!, args, async (uid, ref) =>
-              ref.startsWith("vault:/")
-                ? store.getDecryptedVaultSecretByPath?.(uid, ref)
-                : store.getDecryptedVaultSecret?.(uid, ref), {
+            recordMcpGatewayLog(verified.userUid, {
+              gatewayId: activeGateway?.id ?? "default",
+              gatewaySlug: activeGateway?.slug ?? "default",
+              gatewayName: activeGateway?.name ?? "Default Workspace MCP",
+              ...(tokenId ? { tokenId } : {}),
+              tokenName,
+              ...(tokenPrefix ? { tokenPrefix } : {}),
+              clientAgent,
+              rpcMethod: "tools/call",
+              upstreamType: entry.upstreamType,
+              ...(entry.upstreamId ? { upstreamId: entry.upstreamId } : {}),
+              upstreamName: entry.upstreamName,
+              toolName: name,
+              originalToolName: entry.originalToolName,
+              risk: entry.risk ?? "read",
+              decision: entry.decision,
+              policyReason: entry.policyReason,
+              status: entry.status,
+              httpStatus: entry.httpStatus,
+              latencyMs: Date.now() - callStartedAt,
+              redactedCount: entry.redactedCount ?? 0,
+              argsPreview: JSON.stringify(args).slice(0, 500),
+              resultPreview: (entry.resultPreview ?? "").slice(0, 500),
+            });
+          } catch {
+            // Do not break RPC responses on telemetry failure
+          }
+        };
+
+        const dispatchSingleTool = async (
+          toolName: string,
+          toolArgs: Record<string, unknown>,
+          allowBatchRecursion = true,
+        ): Promise<{ rpcPayload?: Record<string, unknown>; result?: Record<string, unknown>; httpStatus?: number }> => {
+          if (ROUTER_META_TOOL_NAMES.has(toolName)) {
+            if (toolName === "myshell.router_search") {
+              const q = typeof toolArgs["query"] === "string" ? toolArgs["query"] : "";
+              const limit = typeof toolArgs["limit"] === "number" ? toolArgs["limit"] : 12;
+              const catalog = collectEligibleFullTools();
+              const matches = searchCatalogTools(catalog, q, limit).map((m) => ({
+                name: m.tool.name,
+                description: m.tool.description,
+                score: m.score,
+                inputSchema: m.tool.inputSchema,
+              }));
+              const resObj = textResult({ query: q, totalEligible: catalog.length, matches });
+              return { result: resObj };
+            }
+
+            if (toolName === "myshell.router_workbench") {
+              const out = runSafeWorkbenchTransform(toolArgs);
+              return { result: textResult(out) };
+            }
+
+            if (toolName === "myshell.router_auth") {
+              const filter = typeof toolArgs["filter"] === "string" ? toolArgs["filter"].toLowerCase().trim() : "";
+              const services = store.listServiceConnections
+                ? await store.listServiceConnections(verified.userUid)
+                : [];
+              let servers: ReturnType<typeof listMcpServers> = [];
+              try {
+                servers = listMcpServers(verified.userUid);
+              } catch {
+                servers = [];
+              }
+              const items = [
+                ...services.map((s) => ({
+                  kind: "service",
+                  id: s.id,
+                  name: s.name,
+                  transport: s.transport,
+                  authType: s.authType,
+                  hasToken: s.hasToken,
+                  status: s.status,
+                })),
+                ...servers.map((s) => ({
+                  kind: "mcp-server",
+                  id: s.id,
+                  name: s.name,
+                  transport: s.transport,
+                  authType: s.authMode,
+                  enabled: s.enabled,
+                  status: s.status,
+                })),
+              ].filter((item) => !filter || item.name.toLowerCase().includes(filter));
+              return { result: textResult({ connections: items, total: items.length }) };
+            }
+
+            if (toolName === "myshell.router_batch") {
+              if (!allowBatchRecursion) {
+                return { result: textResult("Nested myshell.router_batch calls are disallowed.", true) };
+              }
+              const calls = Array.isArray(toolArgs["calls"]) ? toolArgs["calls"].slice(0, 25) : [];
+              if (calls.length === 0) {
+                return { result: textResult("calls array must contain at least 1 tool call.", true) };
+              }
+              const results = await Promise.all(
+                calls.map(async (item, index) => {
+                  if (!isRecord(item) || typeof item["name"] !== "string") {
+                    return { index, ok: false, error: "invalid-batch-item" };
+                  }
+                  const subName = item["name"];
+                  const subArgs = isRecord(item["arguments"]) ? item["arguments"] : {};
+                  const subOut = await dispatchSingleTool(subName, subArgs, false);
+                  if (subOut.rpcPayload?.["error"]) {
+                    return { index, name: subName, ok: false, error: subOut.rpcPayload["error"] };
+                  }
+                  return {
+                    index,
+                    name: subName,
+                    ok: !subOut.result?.["isError"],
+                    result: subOut.result,
+                  };
+                }),
+              );
+              return { result: textResult({ count: results.length, results }) };
+            }
+          }
+
+          // Inbound Hybrid Firewall check (rules + DLP + injection)
+          const inboundFw = await runGatewayFirewall({
+            userUid: verified.userUid,
+            gateway: activeGateway,
+            toolName,
+            direction: "inbound",
+            args: toolArgs,
+          });
+          if (inboundFw.decision === "block") {
+            return {
+              httpStatus: 403,
+              result: textResult(`FIREWALL_BLOCKED (${inboundFw.stage}): ${inboundFw.reason}`, true),
+            };
+          }
+          if (inboundFw.decision === "ask") {
+            return {
+              result: textResult(`FIREWALL_APPROVAL_REQUIRED (${inboundFw.stage}): ${inboundFw.reason}`, true),
+            };
+          }
+
+          // Bound gateway service tool (`<prefix>.<toolName>`)
+          if (activeGateway?.servers && activeGateway.servers.length > 0 && store.invokeServiceConnection) {
+            const matchedBinding = activeGateway.servers.find(
+              (b) => b.enabled && toolName.startsWith(`${b.toolPrefix}.`),
+            );
+            if (matchedBinding) {
+              const rawSvcTool = toolName.slice(matchedBinding.toolPrefix.length + 1);
+              if (matchedBinding.blockedTools.includes(rawSvcTool)) {
+                return { result: textResult(`Tool '${rawSvcTool}' is blocked by gateway policy.`, true) };
+              }
+              if (
+                matchedBinding.allowedTools.length > 0 &&
+                !matchedBinding.allowedTools.includes(rawSvcTool)
+              ) {
+                return { result: textResult(`Tool '${rawSvcTool}' is not allowlisted on this gateway.`, true) };
+              }
+              if (!grantedScopes.has("connections:read") || !grantedScopes.has("connections:execute")) {
+                return {
+                  httpStatus: 403,
+                  rpcPayload: rpcError(id, -32003, "Insufficient scope for bound service tool."),
+                };
+              }
+              const invoked = await store.invokeServiceConnection(verified.userUid, matchedBinding.serviceId, {
+                actor: tokenName,
+                mcpToolName: rawSvcTool,
+                mcpArguments: toolArgs,
+              });
+              if (!invoked.allowed) {
+                return { result: textResult(invoked.reason, true) };
+              }
+              const rawOut = invoked.output ?? "";
+              const outboundFw = await runGatewayFirewall({
+                userUid: verified.userUid,
+                gateway: activeGateway,
+                toolName,
+                direction: "outbound",
+                payloadText: rawOut,
+              });
+              if (outboundFw.decision === "block") {
+                return { result: textResult(`FIREWALL_OUTPUT_BLOCKED: ${outboundFw.reason}`, true) };
+              }
+              return {
+                result: textResult(
+                  outboundFw.decision === "sanitize" && outboundFw.sanitizedText !== undefined
+                    ? outboundFw.sanitizedText
+                    : rawOut,
+                ),
+              };
+            }
+          }
+
+          // Remote MCP tool
+          const remoteMatch = /^myshell\.remote_mcp\.([0-9a-f-]{36})\.([0-9a-f-]{36})$/i.exec(toolName);
+          if (remoteMatch) {
+            const remoteRecord = getDiscoveredMcpToolForExecution(verified.userUid, remoteMatch[1]!, remoteMatch[2]!);
+            if (!remoteRecord) {
+              return { result: textResult("mcp-tool-not-found", true) };
+            }
+            const isReadOnly = remoteRecord.tool.risk === "read";
+            if (!grantedScopes.has("connections:read") || (!isReadOnly && !grantedScopes.has("connections:execute"))) {
+              return {
+                httpStatus: 403,
+                rpcPayload: rpcError(
+                  id,
+                  -32003,
+                  isReadOnly
+                    ? "Insufficient scope. Required: connections:read."
+                    : "Insufficient scope. Required: connections:read and connections:execute.",
+                ),
+              };
+            }
+            try {
+              const result = await executeRemoteMcpTool(
+                verified.userUid,
+                remoteMatch[1]!,
+                remoteMatch[2]!,
+                toolArgs,
+                async (uid, ref) =>
+                  ref.startsWith("vault:/")
+                    ? store.getDecryptedVaultSecretByPath?.(uid, ref)
+                    : store.getDecryptedVaultSecret?.(uid, ref),
+                {
                   ...(store.createManualApprovalRequest
                     ? { approvalStore: { createManualApprovalRequest: store.createManualApprovalRequest.bind(store) } }
                     : {}),
                   ...(process.env["APP_URL"]?.trim() ? { approvalBaseUrl: process.env["APP_URL"].trim() } : {}),
-                  requestedBy: (verified.token as { name?: string }).name ?? "mcp-client",
-                });
-            sendJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result } });
-          } catch (error) {
-            const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
-            sendJson(res, 200, { jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: message }] } });
+                  requestedBy: tokenName,
+                },
+              );
+              const serialized = JSON.stringify(result);
+              const outboundFw = await runGatewayFirewall({
+                userUid: verified.userUid,
+                gateway: activeGateway,
+                toolName,
+                direction: "outbound",
+                payloadText: serialized,
+              });
+              if (outboundFw.decision === "block") {
+                return { result: textResult(`FIREWALL_OUTPUT_BLOCKED: ${outboundFw.reason}`, true) };
+              }
+              if (outboundFw.decision === "sanitize" && outboundFw.sanitizedText !== undefined) {
+                return {
+                  result: {
+                    content: [{ type: "text", text: outboundFw.sanitizedText }],
+                  },
+                };
+              }
+              return {
+                result: {
+                  content: [{ type: "text", text: serialized }],
+                  structuredContent: result,
+                },
+              };
+            } catch (error) {
+              const message = error instanceof Error ? error.message : "mcp-tool-execution-failed";
+              return { result: textResult(message, true) };
+            }
           }
+
+          // Built-in / Suite / Toolkit tool
+          const entry = TOOL_MAP.get(toolName);
+          if (!entry) {
+            return { rpcPayload: rpcError(id, -32601, "Unknown tool.") };
+          }
+          if (!isBuiltInToolIncludedInGateway(entry)) {
+            return {
+              httpStatus: 403,
+              rpcPayload: rpcError(id, -32003, `Tool '${toolName}' is not enabled on virtual gateway '${activeGateway?.slug}'.`),
+            };
+          }
+          if (!isMcpToolEnabledInCurrentMode(entry)) {
+            return { rpcPayload: rpcError(id, -32601, `Tool '${toolName}' is switched off in --readonly mode.`) };
+          }
+          if (!grantedScopes.has(entry.scope)) {
+            return {
+              httpStatus: 403,
+              rpcPayload: rpcError(id, -32003, `Insufficient scope. Required: ${entry.scope}.`),
+            };
+          }
+          const clientTrustLevel = (verified.token as { trustLevel?: TrustLevel | null }).trustLevel;
+          const rawResult = await executeTool(
+            store,
+            verified.userUid,
+            origin,
+            tokenName,
+            toolName,
+            toolArgs,
+            clientTrustLevel,
+          );
+
+          const textChunk = rawResult?.content?.[0]?.text;
+          if (typeof textChunk === "string" && textChunk.length > 0) {
+            const outboundFw = await runGatewayFirewall({
+              userUid: verified.userUid,
+              gateway: activeGateway,
+              toolName,
+              direction: "outbound",
+              payloadText: textChunk,
+            });
+            if (outboundFw.decision === "block") {
+              return { result: textResult(`FIREWALL_OUTPUT_BLOCKED: ${outboundFw.reason}`, true) };
+            }
+            if (
+              outboundFw.decision === "sanitize" &&
+              outboundFw.sanitizedText !== undefined &&
+              (outboundFw.redactedCount > 0 || outboundFw.injectionFindings.length > 0)
+            ) {
+              return {
+                result: {
+                  ...rawResult,
+                  content: [{ type: "text", text: outboundFw.sanitizedText }],
+                },
+              };
+            }
+          }
+
+          return { result: rawResult as Record<string, unknown> };
+        };
+
+        const dispatched = await dispatchSingleTool(name, args);
+        if (dispatched.rpcPayload) {
+          const code = dispatched.httpStatus ?? 200;
+          safeLogCall({
+            upstreamType: "mcp",
+            upstreamName: "gateway",
+            originalToolName: name,
+            decision: code === 403 ? "block" : "error",
+            policyReason: String((dispatched.rpcPayload["error"] as { message?: string } | undefined)?.message ?? "rpc-error"),
+            status: code === 403 ? "blocked" : "error",
+            httpStatus: code,
+          });
+          sendJson(res, code, dispatched.rpcPayload);
           return;
         }
-        const entry = TOOL_MAP.get(name);
-        if (!entry) {
-          sendJson(res, 200, rpcError(id, -32601, "Unknown tool."));
-          return;
-        }
-        if (!isMcpToolEnabledInCurrentMode(entry)) {
-          sendJson(res, 200, rpcError(id, -32601, `Tool '${name}' is switched off in --readonly mode.`));
-          return;
-        }
-        if (!grantedScopes.has(entry.scope)) {
-          sendJson(res, 403, rpcError(id, -32003, `Insufficient scope. Required: ${entry.scope}.`));
-          return;
-        }
-        const origin = requestOrigin(req);
-        const tokenName = (verified.token as { name?: string }).name ?? "mcp-client";
-        const clientTrustLevel = (verified.token as { trustLevel?: TrustLevel | null }).trustLevel;
-        const result = await executeTool(
-          store,
-          verified.userUid,
-          origin,
-          tokenName,
-          name,
-          args,
-          clientTrustLevel,
-        );
-        sendJson(res, 200, { jsonrpc: "2.0", id, result });
+
+        const isError = Boolean(dispatched.result?.["isError"]);
+        const firstText = Array.isArray(dispatched.result?.["content"])
+          ? String(((dispatched.result?.["content"] as Array<{ text?: unknown }>)[0]?.text) ?? "")
+          : "";
+        const blockedByFw = firstText.startsWith("FIREWALL_BLOCKED") || firstText.startsWith("FIREWALL_OUTPUT_BLOCKED");
+        safeLogCall({
+          upstreamType: ROUTER_META_TOOL_NAMES.has(name) ? "router" : "built-in",
+          upstreamName: activeGateway ? `gw:${activeGateway.slug}` : "myshell",
+          originalToolName: name,
+          decision: blockedByFw ? "block" : "allow",
+          policyReason: blockedByFw ? firstText.slice(0, 120) : "permitted",
+          status: blockedByFw ? "blocked" : isError ? "error" : "ok",
+          httpStatus: blockedByFw ? 403 : 200,
+          resultPreview: firstText.slice(0, 500),
+        });
+        sendJson(res, 200, { jsonrpc: "2.0", id, result: dispatched.result });
         return;
       }
 

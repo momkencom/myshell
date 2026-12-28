@@ -17,4 +17,5 @@ export {
 export * from "./mcp-registry.js";
 export * from "./device-verification.js";
 export * from "./discovered-assets.js";
+export * from "./gateway-repository.js";
 

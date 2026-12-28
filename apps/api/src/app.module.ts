@@ -33,6 +33,10 @@ import { DiscoveryController } from "./mcp/discovery.controller.js";
 import { PluginPackController } from "./mcp/plugin-pack.controller.js";
 import { MarketplaceController } from "./marketplace/marketplace.controller.js";
 import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.service.js";
+import { GatewayController } from "./mcp/gateway.controller.js";
+import { TriggersController } from "./triggers/triggers.controller.js";
+import { TriggersService } from "./triggers/triggers.service.js";
+import { WorkspaceRbacController } from "./workspace/workspace-rbac.controller.js";
 
 @Module({
   controllers: [
@@ -61,6 +65,9 @@ import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.servi
     DiscoveryController,
     PluginPackController,
     MarketplaceController,
+    GatewayController,
+    TriggersController,
+    WorkspaceRbacController,
   ],
   providers: [
     MyShellStore,
@@ -71,7 +78,8 @@ import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.servi
     MonitoringSchedulerService,
     McpHealthSchedulerService,
     SkillsMarketplaceService,
+    TriggersService,
   ],
-  exports: [MyShellStore, LocalSessionGuard, HostDeviceService, SkillsMarketplaceService],
+  exports: [MyShellStore, LocalSessionGuard, HostDeviceService, SkillsMarketplaceService, TriggersService],
 })
 export class AppModule {}

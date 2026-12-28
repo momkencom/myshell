@@ -655,6 +655,9 @@ export interface AppAccountRecord {
   updatedAt: string;
 }
 
+export type TriggerTargetType = "none" | "webhook" | "device_job" | "mcp_tool";
+export type TriggerDeliveryStatus = "pending" | "delivered" | "retrying" | "failed" | "filtered";
+
 export interface AppWebhookTriggerRecord {
   id: string;
   appId: string;
@@ -664,10 +667,32 @@ export interface AppWebhookTriggerRecord {
   secretMasked: string;
   enabled: boolean;
   targetActionId?: string;
+  targetType: TriggerTargetType;
+  targetUrl?: string;
+  targetDeviceId?: string;
+  eventFilter: Record<string, unknown>;
+  retryMax: number;
   triggerCount: number;
   lastTriggeredAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TriggerDeliveryRecord {
+  id: string;
+  triggerId: string;
+  eventId: string;
+  eventType: string;
+  status: TriggerDeliveryStatus;
+  attemptCount: number;
+  httpStatus?: number;
+  latencyMs: number;
+  payloadPreview: string;
+  responsePreview: string;
+  errorMessage?: string;
+  nextRetryAt?: string;
+  createdAt: string;
+  deliveredAt?: string;
 }
 
 export type AppExecutionSource = "ui" | "mcp" | "webhook";
@@ -1069,3 +1094,185 @@ export function suggestCommandPattern(command?: string | null): string | undefin
   const candidate = `${first} *`;
   return validateCommandPattern(candidate).ok ? candidate : undefined;
 }
+
+export type GatewayRoutingMode = "full" | "meta-tools";
+export type GatewayInjectionMode = "sanitize" | "warn" | "block";
+export type GatewayAuthMode = "oauth-or-bearer" | "bearer-only" | "oauth-only";
+export type GatewayDefaultDecision = "allow" | "ask" | "block";
+
+export interface McpGatewayServerBindingRecord {
+  id: string;
+  gatewayId: string;
+  serviceId: string;
+  serviceName?: string;
+  toolPrefix: string;
+  enabled: boolean;
+  discoveredTools: Array<{
+    name: string;
+    description?: string;
+    inputSchema?: Record<string, unknown>;
+    risk?: OperationRisk;
+  }>;
+  allowedTools: string[];
+  blockedTools: string[];
+  requireApprovalTools: string[];
+  maxRisk: OperationRisk;
+  lastSyncedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpGatewayRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  authMode: GatewayAuthMode;
+  defaultDecision: GatewayDefaultDecision;
+  maxRisk: OperationRisk;
+  requireApprovalFor: OperationRisk[];
+  rateLimitPerMin: number;
+  allowedTokenIds: string[];
+  includeBuiltInGroups: string[];
+  includeAppIds: string[];
+  routingMode: GatewayRoutingMode;
+  aiFirewallEnabled: boolean;
+  injectionMode: GatewayInjectionMode;
+  toolRouterConfig: Record<string, unknown>;
+  servers?: McpGatewayServerBindingRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpGatewayLogRecord {
+  id: string;
+  gatewayId: string;
+  gatewaySlug: string;
+  gatewayName: string;
+  tokenId?: string;
+  tokenName: string;
+  tokenPrefix?: string;
+  clientAgent: string;
+  rpcMethod: string;
+  upstreamType: string;
+  upstreamId?: string;
+  upstreamName: string;
+  toolName: string;
+  originalToolName: string;
+  risk: OperationRisk;
+  decision: string;
+  policyReason: string;
+  status: string;
+  httpStatus: number;
+  latencyMs: number;
+  redactedCount: number;
+  argsPreview: string;
+  resultPreview: string;
+  createdAt: string;
+}
+
+export type FirewallStage = "deterministic" | "ai";
+export type FirewallDirection = "inbound" | "outbound" | "both";
+export type FirewallAction = "allow" | "ask" | "block" | "sanitize";
+export type FirewallMatchCategory =
+  | "rbac"
+  | "args"
+  | "pii_dlp"
+  | "prompt_injection"
+  | "ai_policy"
+  | "none";
+
+export interface McpFirewallRuleRecord {
+  id: string;
+  gatewayId?: string;
+  name: string;
+  priority: number;
+  enabled: boolean;
+  stage: FirewallStage;
+  direction: FirewallDirection;
+  action: FirewallAction;
+  toolPattern: string;
+  argRules: Record<string, unknown>;
+  regexPattern?: string;
+  naturalLanguagePolicy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpFirewallEventRecord {
+  id: string;
+  gatewayId?: string;
+  ruleId?: string;
+  ruleName: string;
+  toolName: string;
+  direction: FirewallDirection;
+  decision: FirewallAction;
+  matchedCategory: FirewallMatchCategory;
+  redactedCount: number;
+  details: string;
+  createdAt: string;
+}
+
+export interface FirewallSimulationResult {
+  decision: FirewallAction;
+  stage: FirewallStage;
+  matchedRuleId?: string;
+  matchedRuleName?: string;
+  matchedCategory: FirewallMatchCategory;
+  reason: string;
+  redactedCount: number;
+  sanitizedText?: string;
+  injectionFindings: string[];
+  dlpFindings: string[];
+  aiEvaluated: boolean;
+}
+
+export interface GatewayAnalyticsResponse {
+  windowHours: number;
+  totalCalls: number;
+  errorCalls: number;
+  errorRatePercent: number;
+  blockedCalls: number;
+  redactionsTotal: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  byGateway: Array<{
+    gatewayId: string;
+    gatewaySlug: string;
+    gatewayName: string;
+    calls: number;
+    errors: number;
+    blocked: number;
+    p95LatencyMs: number;
+  }>;
+  byTool: Array<{
+    toolName: string;
+    calls: number;
+    errors: number;
+    avgLatencyMs: number;
+  }>;
+  timeline: Array<{
+    bucket: string;
+    calls: number;
+    errors: number;
+    blocked: number;
+  }>;
+}
+
+export type WorkspaceMemberRole = "owner" | "operator" | "auditor" | "viewer";
+export type WorkspaceMemberStatus = "active" | "suspended";
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  ownerUid: string;
+  memberUid?: string;
+  memberEmail: string;
+  role: WorkspaceMemberRole;
+  allowedGatewayIds: string[];
+  status: WorkspaceMemberStatus;
+  invitedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+

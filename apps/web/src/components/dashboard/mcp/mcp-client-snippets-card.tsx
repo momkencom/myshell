@@ -1,10 +1,18 @@
 "use client";
 
 import * as React from "react";
+import type { McpGatewayRecord } from "@myshell/contracts";
 import { Check, Copy, Download, ExternalLink, FileCode2, Globe, Sparkles, Terminal } from "lucide-react";
 import { toast } from "sonner";
-import { useLocale } from "@/components/providers";
+import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type SnippetKind = "chatgpt" | "codex" | "claude" | "gemini" | "http" | "stdio";
@@ -15,6 +23,9 @@ export function McpClientSnippetsCard() {
 
   const [snippetTab, setSnippetTab] = React.useState<SnippetKind>("chatgpt");
   const [snippetReadOnly, setSnippetReadOnly] = React.useState(false);
+  const [gateways, setGateways] = React.useState<McpGatewayRecord[]>([]);
+  const [selectedGatewayId, setSelectedGatewayId] = React.useState<string>("default");
+  const [metaToolsHeader, setMetaToolsHeader] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const [origin, setOrigin] = React.useState("https://shell.momken.com");
 
@@ -22,9 +33,36 @@ export function McpClientSnippetsCard() {
     if (typeof window !== "undefined" && window.location.origin) {
       setOrigin(window.location.origin);
     }
+    let mounted = true;
+    void (async () => {
+      try {
+        const res = await authFetch("/v1/mcp/gateways", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { gateways?: McpGatewayRecord[] };
+        if (mounted && Array.isArray(data.gateways)) {
+          setGateways(data.gateways);
+        }
+      } catch {
+        // Non-fatal; default endpoint still works
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const mcpUrl = `${origin}/mcp`;
+  const selectedGateway = React.useMemo(
+    () => gateways.find((g) => g.id === selectedGatewayId) ?? null,
+    [gateways, selectedGatewayId],
+  );
+
+  const effectiveMetaTools = selectedGateway
+    ? selectedGateway.routingMode === "meta-tools" || metaToolsHeader
+    : metaToolsHeader;
+
+  const mcpUrl = selectedGateway
+    ? `${origin}/mcp/gw/${selectedGateway.slug}`
+    : `${origin}/mcp`;
 
   const snippets: Record<SnippetKind, { title: string; hint: string; code: string }> = React.useMemo(
     () => ({
@@ -32,12 +70,15 @@ export function McpClientSnippetsCard() {
         title: "ChatGPT Apps / Connectors",
         hint: ar
           ? "في ChatGPT: الإعدادات ← Apps & Connectors ← إنشاء موصل. تعرض واجهات ui:// التفاعلية تلقائياً داخل المحادثة."
-          : "In ChatGPT Settings -> Apps & Connectors -> Create Connector, enter /mcp and your Bearer token for live ui:// widgets.",
+          : "In ChatGPT Settings -> Apps & Connectors -> Create Connector, enter this endpoint URL and your Bearer token for live ui:// widgets.",
         code: JSON.stringify(
           {
-            name: "MyShell",
+            name: selectedGateway ? `MyShell (${selectedGateway.name})` : "MyShell",
             server_url: mcpUrl,
             auth_header: "Authorization: Bearer <YOUR_MYSHELL_MCP_TOKEN>",
+            ...(effectiveMetaTools
+              ? { extra_headers: { "X-MyShell-Tool-Router": "meta-tools" } }
+              : {}),
             protocol_version: "2025-11-25",
           },
           null,
@@ -49,7 +90,15 @@ export function McpClientSnippetsCard() {
         hint: ar
           ? "أضف الإعداد التالي إلى ~/.codex/config.toml مع ضبط المتغير MYSHELL_MCP_TOKEN."
           : "Add to ~/.codex/config.toml and export MYSHELL_MCP_TOKEN, or extract the downloadable plugin ZIP.",
-        code: `[mcp_servers.myshell]\nurl = "${mcpUrl}"\nbearer_token_env_var = "MYSHELL_MCP_TOKEN"\nstartup_timeout_sec = 20`,
+        code: [
+          `[mcp_servers.${selectedGateway ? `myshell_${selectedGateway.slug.replace(/[^a-z0-9_]/gi, "_")}` : "myshell"}]`,
+          `url = "${mcpUrl}"`,
+          `bearer_token_env_var = "MYSHELL_MCP_TOKEN"`,
+          ...(effectiveMetaTools
+            ? [`http_headers = { "X-MyShell-Tool-Router" = "meta-tools" }`]
+            : []),
+          `startup_timeout_sec = 20`,
+        ].join("\n"),
       },
       claude: {
         title: "Claude Desktop & Claude Code",
@@ -64,6 +113,7 @@ export function McpClientSnippetsCard() {
                 url: mcpUrl,
                 headers: {
                   Authorization: "Bearer <YOUR_MYSHELL_MCP_TOKEN>",
+                  ...(effectiveMetaTools ? { "X-MyShell-Tool-Router": "meta-tools" } : {}),
                 },
               },
             },
@@ -85,6 +135,7 @@ export function McpClientSnippetsCard() {
                 headers: {
                   Authorization: "Bearer <YOUR_MYSHELL_MCP_TOKEN>",
                   Accept: "application/json, text/event-stream",
+                  ...(effectiveMetaTools ? { "X-MyShell-Tool-Router": "meta-tools" } : {}),
                 },
               },
             },
@@ -96,7 +147,7 @@ export function McpClientSnippetsCard() {
       http: {
         title: "Streamable HTTP (All MCP Clients)",
         hint: ar
-          ? "يعمل مع أي عميل متوافق مع بروتوكول MCP عبر نقطة /mcp."
+          ? "يعمل مع أي عميل متوافق مع بروتوكول MCP عبر نقطة /mcp أو /mcp/gw/:slug."
           : "Works with Cursor, VS Code, Windsurf, and any standard MCP Streamable HTTP client.",
         code: JSON.stringify(
           {
@@ -108,6 +159,7 @@ export function McpClientSnippetsCard() {
                   Authorization: "Bearer <YOUR_MYSHELL_MCP_TOKEN>",
                   Accept: "application/json, text/event-stream",
                   "MCP-Protocol-Version": "2025-11-25",
+                  ...(effectiveMetaTools ? { "X-MyShell-Tool-Router": "meta-tools" } : {}),
                 },
               },
             },
@@ -140,7 +192,7 @@ export function McpClientSnippetsCard() {
         ),
       },
     }),
-    [ar, mcpUrl, snippetReadOnly],
+    [ar, effectiveMetaTools, mcpUrl, selectedGateway, snippetReadOnly],
   );
 
   const current = snippets[snippetTab];
@@ -186,8 +238,34 @@ export function McpClientSnippetsCard() {
             <p className="mt-1 text-xs text-muted-foreground">{current.hint}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Select value={selectedGatewayId} onValueChange={setSelectedGatewayId}>
+              <SelectTrigger aria-label={ar ? "نقطة البوابة" : "Gateway endpoint"} className="h-8 w-[210px] text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default">
+                  {ar ? "البوابة الافتراضية (/mcp)" : "Default Workspace (/mcp)"}
+                </SelectItem>
+                {gateways.map((gw) => (
+                  <SelectItem key={gw.id} value={gw.id}>
+                    {gw.name} (/mcp/gw/{gw.slug})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {snippetTab !== "stdio" && (
+              <label className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-muted-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={effectiveMetaTools}
+                  disabled={selectedGateway?.routingMode === "meta-tools"}
+                  onChange={(e) => setMetaToolsHeader(e.target.checked)}
+                />
+                <span>{ar ? "وضع Router (4 أدوات)" : "Meta-Tools Router"}</span>
+              </label>
+            )}
             {snippetTab === "stdio" && (
-              <label className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-muted-foreground">
+              <label className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
                   checked={snippetReadOnly}
@@ -196,9 +274,9 @@ export function McpClientSnippetsCard() {
                 <span className="font-mono">--readonly</span>
               </label>
             )}
-            <Button type="button" variant="outline" size="sm" onClick={() => void handleCopy()}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void handleCopy()} className="whitespace-nowrap">
               {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              {copied ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الإعداد" : "Copy snippet")}
+              <span>{copied ? (ar ? "تم النسخ" : "Copied") : (ar ? "نسخ الإعداد" : "Copy snippet")}</span>
             </Button>
           </div>
         </div>
@@ -221,9 +299,9 @@ export function McpClientSnippetsCard() {
         </Tabs>
 
         <div className="overflow-hidden rounded-lg border border-border bg-muted/35">
-          <div className="flex items-center justify-between border-b border-border px-3.5 py-2 text-[11px] font-medium text-muted-foreground">
-            <span className="font-mono" dir="ltr">{current.title}</span>
-            <span className="font-mono tabular-nums" dir="ltr">{mcpUrl}</span>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2 text-[11px] font-medium text-muted-foreground">
+            <span className="font-mono truncate" dir="ltr">{current.title}</span>
+            <span className="font-mono tabular-nums truncate" dir="ltr">{mcpUrl}</span>
           </div>
           <pre className="max-h-64 overflow-x-auto p-3.5 text-xs font-mono leading-relaxed" dir="ltr">
             {current.code}

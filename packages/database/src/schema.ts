@@ -390,6 +390,11 @@ export const appWebhookTriggers = sqliteTable("app_webhook_triggers", {
   secretMasked: text("secret_masked").notNull(),
   enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
   targetActionId: text("target_action_id"),
+  targetType: text("target_type").notNull().default("none"),
+  targetUrl: text("target_url"),
+  targetDeviceId: text("target_device_id"),
+  eventFilterJson: text("event_filter_json", { mode: "json" }).$type<Record<string, unknown>>().notNull().$defaultFn(() => ({})),
+  retryMax: integer("retry_max").notNull().default(3),
   triggerCount: integer("trigger_count").notNull().default(0),
   lastTriggeredAt: text("last_triggered_at"),
   createdAt: text("created_at").notNull(),
@@ -511,6 +516,10 @@ export const mcpGateways = sqliteTable("mcp_gateways", {
   allowedTokenIdsJson: text("allowed_token_ids_json", { mode: "json" }).$type<string[]>().notNull(),
   includeBuiltInGroupsJson: text("include_built_in_groups_json", { mode: "json" }).$type<string[]>().notNull(),
   includeAppIdsJson: text("include_app_ids_json", { mode: "json" }).$type<string[]>().notNull(),
+  routingMode: text("routing_mode").notNull().default("full"),
+  aiFirewallEnabled: integer("ai_firewall_enabled", { mode: "boolean" }).notNull().default(false),
+  injectionMode: text("injection_mode").notNull().default("sanitize"),
+  toolRouterConfigJson: text("tool_router_config_json", { mode: "json" }).$type<Record<string, unknown>>().notNull().$defaultFn(() => ({})),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (table) => [
@@ -1217,4 +1226,82 @@ export const deviceTaskRuns = sqliteTable("device_task_runs", {
 }, (table) => [
   index("idx_device_task_runs_user_device").on(table.userUid, table.deviceId, table.finishedAt),
 ]);
+
+export const mcpFirewallRules = sqliteTable("mcp_firewall_rules", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  gatewayId: text("gateway_id"),
+  name: text("name").notNull(),
+  priority: integer("priority").notNull().default(100),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  stage: text("stage").notNull().default("deterministic"),
+  direction: text("direction").notNull().default("both"),
+  action: text("action").notNull().default("block"),
+  toolPattern: text("tool_pattern").notNull().default("*"),
+  argRulesJson: text("arg_rules_json", { mode: "json" }).$type<Record<string, unknown>>().notNull().$defaultFn(() => ({})),
+  regexPattern: text("regex_pattern"),
+  naturalLanguagePolicy: text("natural_language_policy"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_mcp_firewall_rules_user_uid").on(table.userUid, table.enabled, table.priority),
+  index("idx_mcp_firewall_rules_gateway").on(table.gatewayId),
+]);
+
+export const mcpFirewallEvents = sqliteTable("mcp_firewall_events", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  gatewayId: text("gateway_id"),
+  ruleId: text("rule_id"),
+  ruleName: text("rule_name").notNull(),
+  toolName: text("tool_name").notNull(),
+  direction: text("direction").notNull(),
+  decision: text("decision").notNull(),
+  matchedCategory: text("matched_category").notNull(),
+  redactedCount: integer("redacted_count").notNull().default(0),
+  details: text("details").notNull().default(""),
+  createdAt: text("created_at").notNull(),
+}, (table) => [
+  index("idx_mcp_firewall_events_user_created").on(table.userUid, table.createdAt),
+  index("idx_mcp_firewall_events_gateway").on(table.gatewayId, table.createdAt),
+]);
+
+export const mcpTriggerDeliveries = sqliteTable("mcp_trigger_deliveries", {
+  id: text("id").primaryKey(),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  triggerId: text("trigger_id").notNull().references(() => appWebhookTriggers.id, { onDelete: "cascade" }),
+  eventId: text("event_id").notNull(),
+  eventType: text("event_type").notNull(),
+  status: text("status").notNull().default("pending"),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  httpStatus: integer("http_status"),
+  latencyMs: integer("latency_ms").notNull().default(0),
+  payloadPreview: text("payload_preview").notNull().default(""),
+  responsePreview: text("response_preview").notNull().default(""),
+  errorMessage: text("error_message"),
+  nextRetryAt: text("next_retry_at"),
+  createdAt: text("created_at").notNull(),
+  deliveredAt: text("delivered_at"),
+}, (table) => [
+  index("idx_mcp_trigger_deliveries_user").on(table.userUid, table.createdAt),
+  index("idx_mcp_trigger_deliveries_trigger").on(table.triggerId, table.createdAt),
+  uniqueIndex("uidx_mcp_trigger_deliveries_event").on(table.triggerId, table.eventId),
+]);
+
+export const workspaceMembers = sqliteTable("workspace_members", {
+  id: text("id").primaryKey(),
+  ownerUid: text("owner_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  memberUid: text("member_uid"),
+  memberEmail: text("member_email").notNull(),
+  role: text("role").notNull().default("viewer"),
+  allowedGatewayIdsJson: text("allowed_gateway_ids_json", { mode: "json" }).$type<string[]>().notNull().$defaultFn(() => []),
+  status: text("status").notNull().default("active"),
+  invitedBy: text("invited_by").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  uniqueIndex("uidx_workspace_members_owner_email").on(table.ownerUid, table.memberEmail),
+  index("idx_workspace_members_member_uid").on(table.memberUid, table.status),
+]);
+
 

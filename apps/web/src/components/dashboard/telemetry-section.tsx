@@ -17,6 +17,7 @@ import { authFetch, useLocale } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LatencySparkline, latencyTone, PulsingLiveDot } from "./latency-sparkline";
+import { GatewayObservabilityPanel } from "./gateway-observability-panel";
 
 interface TelemetrySectionProps {
   devices: DeviceRecord[];
@@ -424,6 +425,8 @@ export function TelemetrySection({ devices, onUpdated, onOpenPairing }: Telemetr
           })}
         </div>
       )}
+
+      <GatewayObservabilityPanel />
     </section>
   );
 }
