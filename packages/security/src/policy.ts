@@ -291,7 +291,7 @@ export function evaluateDevicePolicy(policy: DevicePolicy, request: PolicyReques
       return { allowed: false, reason: "path-outside-allowlist" };
     }
   }
-  if (policy.requireApprovalFor.includes(request.risk) && request.approvalGranted !== true) return { allowed: false, reason: "approval-required" };
+  if (policy.mode !== "full" && policy.requireApprovalFor.includes(request.risk) && request.approvalGranted !== true) return { allowed: false, reason: "approval-required" };
   return { allowed: true, reason: "permitted" };
 }
 /** Infer a conservative operation risk from a tool's public name. */
