@@ -803,6 +803,60 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async cancelPendingApprovalRequestsForDevice(userUid: string, deviceId: string): Promise<number> {
+    try {
+      const now = new Date().toISOString();
+      const cancelled = await db
+        .update(approvalRequests)
+        .set({
+          status: "cancelled",
+          resolvedAt: now,
+          reason: "cancelled-by-full-policy",
+        })
+        .where(and(
+          eq(approvalRequests.userUid, userUid),
+          eq(approvalRequests.deviceId, deviceId),
+          eq(approvalRequests.status, "pending"),
+        ))
+        .returning({ jobId: approvalRequests.jobId });
+
+      for (const request of cancelled) {
+        if (!request.jobId) continue;
+        await db
+          .update(jobs)
+          .set({
+            status: "cancelled",
+            updatedAt: now,
+            output: "Approval request cancelled because the device policy is full.",
+          })
+          .where(and(
+            eq(jobs.userUid, userUid),
+            eq(jobs.id, request.jobId),
+            eq(jobs.status, "queued"),
+          ));
+      }
+      return cancelled.length;
+    } catch (error) {
+      throwDbError("cancelPendingApprovalRequestsForDevice failed", error);
+    }
+  }
+
+  async cancelPendingApprovalRequestsForFullPolicyDevices(): Promise<number> {
+    try {
+      const fullDevices = await db
+        .select({ userUid: devices.userUid, id: devices.id })
+        .from(devices)
+        .where(eq(devices.policyMode, "full"));
+      let total = 0;
+      for (const device of fullDevices) {
+        total += await this.cancelPendingApprovalRequestsForDevice(device.userUid, device.id);
+      }
+      return total;
+    } catch (error) {
+      throwDbError("cancelPendingApprovalRequestsForFullPolicyDevices failed", error);
+    }
+  }
+
   async listApprovalRequests(userUid: string, status?: string): Promise<ApprovalRequestRecord[]> {
     try {
       const conditions = [eq(approvalRequests.userUid, userUid)];
