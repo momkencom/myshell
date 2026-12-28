@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
+  HardDrive,
   KeyRound,
   Laptop,
   Lock,
@@ -18,6 +19,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale, useAuth } from "@/components/providers";
+import {
+  STORAGE_CHANGE_EVENT,
+  STORAGE_KEYS,
+  clearMyShellPreferences,
+  listMyShellStorageEntries,
+  removeStorageKey,
+  type StorageEntrySummary,
+} from "@/lib/local-storage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -97,6 +106,21 @@ export function AccountSecurityPanel() {
   const [devCode, setDevCode] = React.useState<string | null>(null);
   const [copiedCode, setCopiedCode] = React.useState(false);
   const [showPasswords, setShowPasswords] = React.useState(false);
+  const [storageEntries, setStorageEntries] = React.useState<StorageEntrySummary[]>([]);
+
+  const refreshStorageEntries = React.useCallback(() => {
+    setStorageEntries(listMyShellStorageEntries());
+  }, []);
+
+  React.useEffect(() => {
+    refreshStorageEntries();
+    window.addEventListener("storage", refreshStorageEntries);
+    window.addEventListener(STORAGE_CHANGE_EVENT, refreshStorageEntries);
+    return () => {
+      window.removeEventListener("storage", refreshStorageEntries);
+      window.removeEventListener(STORAGE_CHANGE_EVENT, refreshStorageEntries);
+    };
+  }, [refreshStorageEntries]);
 
   const resetPasswordForm = () => {
     setCurrentPassword("");
@@ -856,6 +880,107 @@ export function AccountSecurityPanel() {
               })}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-1">
+              <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                <HardDrive className="size-4 text-primary shrink-0" aria-hidden="true" />
+                <span>{isAr ? "تخزين المتصفح وتفضيلات الواجهة" : "Browser Local Storage & Preferences"}</span>
+              </CardTitle>
+              <CardDescription className="text-xs">
+                {isAr
+                  ? "يخزّن المتصفح تفضيلات الواجهة غير الحساسة محلياً فقط (تبقى رموز الجلسة والمفاتيح السرية خارج localStorage)."
+                  : "Stores non-sensitive UI preferences locally in your browser only. Auth tokens and session credentials stay out of localStorage."}
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const removed = removeStorageKey(STORAGE_KEYS.onboardingDismissed);
+                  refreshStorageEntries();
+                  toast.success(
+                    removed
+                      ? isAr
+                        ? "تمت إعادة إظهار قائمة البدء."
+                        : "Onboarding checklist restored."
+                      : isAr
+                        ? "قائمة البدء غير مخفية حالياً."
+                        : "Onboarding checklist is already visible.",
+                  );
+                }}
+                className="h-8 gap-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                <span>{isAr ? "إظهار قائمة البدء" : "Show Onboarding"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const cleared = clearMyShellPreferences({ preserveLocaleAndTheme: true });
+                  refreshStorageEntries();
+                  toast.success(
+                    isAr
+                      ? `تمت إعادة ضبط ${cleared} من تفضيلات التخطيط والفلاتر.`
+                      : `Reset ${cleared} layout and filter preference${cleared === 1 ? "" : "s"}.`,
+                  );
+                }}
+                className="h-8 gap-1.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <span>{isAr ? "إعادة ضبط التخطيط" : "Reset Layout & Filters"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const cleared = clearMyShellPreferences();
+                  refreshStorageEntries();
+                  toast.success(
+                    isAr
+                      ? `تم مسح ${cleared} من تفضيلات المتصفح.`
+                      : `Cleared ${cleared} browser preference${cleared === 1 ? "" : "s"}.`,
+                  );
+                }}
+                className="h-8 gap-1.5 text-xs text-destructive hover:text-destructive whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+                <span>{isAr ? "مسح الكل" : "Clear All UI Preferences"}</span>
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="divide-y rounded-lg border">
+            {storageEntries.map((entry) => (
+              <div key={entry.key} className="flex items-center justify-between gap-3 p-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      {isAr ? entry.labelAr : entry.labelEn}
+                    </span>
+                    <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                      {entry.key}
+                    </span>
+                  </div>
+                  <p dir="ltr" className="truncate font-mono text-[11px] text-muted-foreground">
+                    {entry.value !== null ? entry.value : isAr ? "غير مضبوط (الافتراضي)" : "Not set (default)"}
+                  </p>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {entry.bytes > 0 ? `${entry.bytes} B` : "—"}
+                </span>
+              </div>
+            ))}
+          </div>
         </CardContent>
       </Card>
     </div>

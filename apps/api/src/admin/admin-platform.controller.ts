@@ -22,6 +22,7 @@ import {
   deleteAdminOAuthProviderConfig,
   listAdminOAuthProviderConfigs,
   upsertAdminOAuthProviderConfig,
+  verifyAdminOAuthProviderConfig,
 } from "../services/app-oauth.js";
 import {
   listAllAdminSubscriptions,
@@ -184,6 +185,7 @@ export class AdminPlatformController {
       githubAppSlug?: string;
       githubAppId?: string;
       privateKeyPem?: string;
+      webhookSecret?: string;
       clientId?: string;
       clientSecret?: string;
       scopesOverride?: string;
@@ -210,6 +212,7 @@ export class AdminPlatformController {
         ...(typeof body?.githubAppSlug === "string" ? { githubAppSlug: body.githubAppSlug } : {}),
         ...(typeof body?.githubAppId === "string" ? { githubAppId: body.githubAppId } : {}),
         ...(typeof body?.privateKeyPem === "string" ? { privateKeyPem: body.privateKeyPem } : {}),
+        ...(typeof body?.webhookSecret === "string" ? { webhookSecret: body.webhookSecret } : {}),
         ...(typeof body?.clientId === "string" ? { clientId: body.clientId } : {}),
         ...(typeof body?.clientSecret === "string" ? { clientSecret: body.clientSecret } : {}),
         ...(typeof body?.scopesOverride === "string" ? { scopesOverride: body.scopesOverride } : {}),
@@ -224,9 +227,16 @@ export class AdminPlatformController {
     }
   }
 
+  @Post("oauth-providers/:appId/verify")
+  verifyOAuthProvider(@Param("appId") appId: string) {
+    const result = verifyAdminOAuthProviderConfig(appId);
+    if (!result) throw new NotFoundException({ error: "oauth-provider-not-supported" });
+    return { verification: result };
+  }
+
   @Delete("oauth-providers/:appId")
-  deleteOAuthProvider(@Param("appId") appId: string) {
-    const ok = deleteAdminOAuthProviderConfig(appId);
+  deleteOAuthProvider(@CurrentUid() actorUid: string, @Param("appId") appId: string) {
+    const ok = deleteAdminOAuthProviderConfig(appId, actorUid);
     if (!ok) throw new NotFoundException({ error: "oauth-config-not-found" });
     return { ok: true, deleted: true };
   }

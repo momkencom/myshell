@@ -61,6 +61,16 @@ function AdminStateProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // ignore storage errors
     }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== LOCALE_STORAGE_KEY) return;
+      if (event.newValue === "ar" || event.newValue === "en") {
+        setLocaleState(event.newValue);
+      } else if (event.newValue === null) {
+        setLocaleState("en");
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   useEffect(() => {

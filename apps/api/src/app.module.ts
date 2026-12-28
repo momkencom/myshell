@@ -4,6 +4,7 @@ import { LocalSessionGuard } from "./auth/local-session.guard.js";
 import { LocalAuthController } from "./auth/local-auth.controller.js";
 import { AdminUsersController } from "./admin/admin-users.controller.js";
 import { AdminPlatformController } from "./admin/admin-platform.controller.js";
+import { AdminMarketplaceController } from "./admin/admin-marketplace.controller.js";
 import { AdminSessionGuard } from "./auth/local-session.guard.js";
 import { MyShellStore } from "./store/myshell.store.js";
 import { DevicesController } from "./devices/devices.controller.js";
@@ -49,6 +50,7 @@ import { SkillsMarketplaceService } from "./marketplace/skills-marketplace.servi
     LocalAuthController,
     AdminUsersController,
     AdminPlatformController,
+    AdminMarketplaceController,
     VaultController,
     EnvController,
     SubscriptionsController,

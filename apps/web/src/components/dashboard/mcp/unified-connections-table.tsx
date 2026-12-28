@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useLocale } from "@/components/providers";
+import { STORAGE_KEYS, useLocalStorageState } from "@/lib/local-storage";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LatencySparkline } from "@/components/dashboard/latency-sparkline";
@@ -68,20 +69,23 @@ export function UnifiedConnectionsTable() {
   const [busyId, setBusyId] = React.useState<string | null>(null);
 
   const [search, setSearch] = React.useState("");
-  const [kindFilter, setKindFilter] = React.useState("all");
-  const [transportFilter, setTransportFilter] = React.useState("all");
-  const [statusFilter, setStatusFilter] = React.useState("all");
-  const [density, setDensity] = React.useState<RowDensity>("normal");
+  const [filters, setFilters] = useLocalStorageState<{
+    kind: string;
+    transport: string;
+    status: string;
+  }>(STORAGE_KEYS.mcpHubFilters, { kind: "all", transport: "all", status: "all" });
+  const kindFilter = filters.kind;
+  const transportFilter = filters.transport;
+  const statusFilter = filters.status;
+  const setKindFilter = (kind: string) => setFilters((prev) => ({ ...prev, kind }));
+  const setTransportFilter = (transport: string) => setFilters((prev) => ({ ...prev, transport }));
+  const setStatusFilter = (status: string) => setFilters((prev) => ({ ...prev, status }));
+  const [density] = useLocalStorageState<RowDensity>(DENSITY_STORAGE_KEY, "normal", {
+    serialize: (v) => v,
+    deserialize: (raw) =>
+      raw === "compact" || raw === "normal" || raw === "relaxed" ? raw : undefined,
+  });
   const [selectedMcpId, setSelectedMcpId] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(DENSITY_STORAGE_KEY);
-      if (saved === "compact" || saved === "normal" || saved === "relaxed") setDensity(saved);
-    } catch {
-      // Ignore storage access errors.
-    }
-  }, []);
 
   const loadAll = React.useCallback(async () => {
     try {

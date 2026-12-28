@@ -89,6 +89,7 @@ import { TelemetrySection } from "./telemetry-section";
 import { CommandPalette } from "./command-palette";
 import { AllowedRootsSection } from "./allowed-roots-section";
 import { GeneralConfigSection } from "./general-config-section";
+import { STORAGE_KEYS, useLocalStorageState } from "@/lib/local-storage";
 
 export type NavTab =
   | "overview"
@@ -208,7 +209,10 @@ export function MyShellDashboard() {
   const [overview, setOverview] = React.useState<PlatformOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [autoSync, setAutoSync] = React.useState(true);
+  const [autoSync, setAutoSync] = useLocalStorageState<boolean>(STORAGE_KEYS.autoSync, true, {
+    serialize: (val) => (val ? "true" : "false"),
+    deserialize: (raw) => (raw === "true" ? true : raw === "false" ? false : undefined),
+  });
   const [error, setError] = React.useState(false);
 
   const [selectedDeviceId, setSelectedDeviceId] = React.useState<string | null>(null);
@@ -743,10 +747,13 @@ export function MyShellDashboard() {
   }> = [
     { id: "overview", label: t.navMobile.overview, icon: LayoutDashboard },
     { id: "devices", label: t.navMobile.devices, icon: Laptop },
-    { id: "marketplace", label: locale === "ar" ? "السوق" : "Market", icon: Store },
-    { id: "mcpConnections", label: locale === "ar" ? "MCP" : "MCP", icon: Blocks },
+    { id: "mcpConnections", label: t.navMobile.mcp, icon: Blocks },
     { id: "vault", label: t.navMobile.vault, icon: Lock },
   ];
+  const isMobileBottomDirectTab =
+    activeTab === "deviceDetail" || mobileBottomNavItems.some((item) => item.id === activeTab);
+  const mobileDrawerPendingCount =
+    (overview?.pendingApprovals ?? 0) + (overview?.schedulesAwaitingConfirmation ?? 0);
 
   const isDark = mounted && resolvedTheme === "dark";
 
@@ -1610,62 +1617,7 @@ export function MyShellDashboard() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Mobile Top App Bar (< md) — clean spacing with >=40px targets and zero crowding */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b fluent-mica px-3 sm:px-4 md:hidden">
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label={t.navMobile.menu}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-md text-foreground hover:bg-accent shrink-0"
-            >
-              <Menu className="size-5" aria-hidden="true" />
-            </button>
-            <span className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground shrink-0">
-              <Shield className="size-3.5" aria-hidden="true" />
-            </span>
-            <span className="text-sm font-bold whitespace-nowrap shrink-0">{t.brand}</span>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setCommandOpen(true)}
-              aria-label={locale === "ar" ? "بحث سريع" : "Search commands"}
-              className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
-            >
-              <Search className="size-4" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              aria-label={t.actions.switchLanguage}
-              className="min-h-[44px] min-w-[40px] px-2 flex items-center justify-center rounded-md text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-foreground whitespace-nowrap shrink-0"
-            >
-              {locale === "ar" ? "EN" : "ع"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme(isDark ? "light" : "dark")}
-              aria-label={isDark ? t.actions.toggleThemeLight : t.actions.toggleThemeDark}
-              className="min-h-[44px] min-w-[40px] flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground shrink-0"
-            >
-              {isDark ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setPairingOpen(true)}
-              className="min-h-[40px] px-2.5 text-xs whitespace-nowrap shrink-0 fluent-shadow-sm"
-            >
-              <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[410px]:inline">{t.actions.pairDevice}</span>
-              <span className="min-[410px]:hidden">{locale === "ar" ? "إقران" : "Pair"}</span>
-            </Button>
-          </div>
-        </header>
-
-        {/* Tablet, Desktop & Large Screen Top Header (md+) */}
+        {/* Tablet, Desktop & Large Screen Top Header (md+, hidden on mobile-first viewports) */}
         <header className="hidden md:flex sticky top-0 z-30 h-14 items-center justify-between gap-4 lg:gap-8 border-b fluent-mica px-5 lg:px-8 2xl:px-10">
           <div className="flex items-center gap-2 text-sm text-muted-foreground min-w-0">
             <span className="font-medium text-foreground whitespace-nowrap">{t.brand}</span>
@@ -1752,15 +1704,57 @@ export function MyShellDashboard() {
         </header>
 
         {/* Main Viewport */}
-        <main id="main-content" tabIndex={-1} className="flex-1 px-3.5 pt-4 pb-24 sm:px-6 md:px-7 md:py-6 md:pb-8 lg:px-8 lg:py-7 2xl:px-10 2xl:py-8 max-w-[1440px] 2xl:max-w-[1520px] w-full mx-auto space-y-6 outline-none">
-          {activeTab !== "deviceDetail" && (
-            <div className="space-y-1">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
-                {activeSectionMeta.title}
-              </h1>
-              <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
-                {activeSectionMeta.desc}
-              </p>
+        <main id="main-content" tabIndex={-1} className="flex-1 px-3.5 pt-5 pb-24 sm:px-6 md:px-7 md:py-6 md:pb-8 lg:px-8 lg:py-7 2xl:px-10 2xl:py-8 max-w-[1440px] 2xl:max-w-[1520px] w-full mx-auto space-y-6 outline-none">
+          {activeTab !== "deviceDetail" ? (
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight [text-wrap:balance]">
+                  {activeSectionMeta.title}
+                </h1>
+                <p className="text-xs sm:text-sm text-muted-foreground max-w-3xl">
+                  {activeSectionMeta.desc}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 md:hidden">
+                <button
+                  type="button"
+                  onClick={() => setCommandOpen(true)}
+                  aria-label={locale === "ar" ? "بحث سريع" : "Search commands"}
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                >
+                  <Search className="size-4" aria-hidden="true" />
+                </button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setPairingOpen(true)}
+                  className="min-h-[44px] px-3 text-xs whitespace-nowrap shrink-0 fluent-shadow-sm"
+                >
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden min-[400px]:inline">{t.actions.pairDevice}</span>
+                  <span className="min-[400px]:hidden">{locale === "ar" ? "إقران" : "Pair"}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-end gap-1.5 md:hidden">
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                aria-label={locale === "ar" ? "بحث سريع" : "Search commands"}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+              >
+                <Search className="size-4" aria-hidden="true" />
+              </button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setPairingOpen(true)}
+                className="min-h-[44px] px-3 text-xs whitespace-nowrap shrink-0 fluent-shadow-sm"
+              >
+                <Plus className="size-4 shrink-0" aria-hidden="true" />
+                <span>{t.actions.pairDevice}</span>
+              </Button>
             </div>
           )}
 
@@ -1894,39 +1888,70 @@ export function MyShellDashboard() {
         </main>
       </div>
 
-      {/* Mobile Bottom Thumb-Zone Tab Bar (64px, < md only) — stays under 15% sticky budget */}
+      {/* Mobile Bottom Thumb-Zone Navigation Bar (64px + safe area, < md only) — header hidden on mobile */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-16 border-t fluent-mica md:hidden"
+        className="fixed bottom-0 inset-x-0 z-40 min-h-16 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t fluent-mica md:hidden"
       >
-        <div className="grid h-full grid-cols-5 items-center">
+        <div className="grid h-16 grid-cols-5 items-center">
           {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active =
-              activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail");
+              !mobileMenuOpen &&
+              (activeTab === item.id || (item.id === "devices" && activeTab === "deviceDetail"));
+            const badgeDot =
+              item.id === "vault" && (overview?.pendingSecretRequests ?? 0) > 0;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigateTab(item.id)}
                 aria-current={active ? "page" : undefined}
-                className={`relative flex h-full min-h-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
+                className={`relative flex h-full min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
                   active
                     ? "text-primary font-semibold before:absolute before:top-0 before:h-[2.5px] before:w-7 before:rounded-b-full before:bg-primary"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Icon className="size-5 shrink-0" aria-hidden="true" />
+                <span className="relative flex items-center justify-center">
+                  <Icon className="size-5 shrink-0" aria-hidden="true" />
+                  {badgeDot && (
+                    <span className="absolute -top-0.5 -end-1 size-2 rounded-full bg-amber-500" />
+                  )}
+                </span>
                 <span className="max-w-full truncate text-[11px] leading-tight whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-side-navigation"
+            aria-label={t.navMobile.menu}
+            className={`relative flex h-full min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors ${
+              mobileMenuOpen || !isMobileBottomDirectTab
+                ? "text-primary font-semibold before:absolute before:top-0 before:h-[2.5px] before:w-7 before:rounded-b-full before:bg-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <span className="relative flex items-center justify-center">
+              <Menu className="size-5 shrink-0" aria-hidden="true" />
+              {mobileDrawerPendingCount > 0 && (
+                <span className="absolute -top-0.5 -end-1 size-2 rounded-full bg-amber-500" />
+              )}
+            </span>
+            <span className="max-w-full truncate text-[11px] leading-tight whitespace-nowrap">
+              {t.navMobile.menu}
+            </span>
+          </button>
         </div>
       </nav>
 
       {/* Mobile & Tablet Full Platform Navigation Drawer */}
       <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <SheetContent
+          id="mobile-side-navigation"
           side={dir === "rtl" ? "right" : "left"}
           className="w-72 p-0 flex flex-col overflow-hidden bg-surface-mica"
         >
@@ -1939,14 +1964,57 @@ export function MyShellDashboard() {
             </SheetTitle>
           </SheetHeader>
           {renderSidebarNavContent(() => setMobileMenuOpen(false))}
-          <div className="px-3 pb-2 space-y-2">
+          <div className="px-3 pb-2 space-y-2 border-t border-border/80 pt-2.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setPairingOpen(true);
+                }}
+                className="min-h-[44px] justify-center gap-1 px-2 text-xs whitespace-nowrap"
+              >
+                <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{locale === "ar" ? "إقران" : "Pair"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setCommandOpen(true);
+                }}
+                className="min-h-[44px] justify-center gap-1 px-2 text-xs whitespace-nowrap"
+              >
+                <Search className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{locale === "ar" ? "بحث" : "Search"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={refreshing}
+                onClick={() => void fetchOverview()}
+                aria-label={t.actions.refresh}
+                className="min-h-[44px] justify-center gap-1 px-2 text-xs whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`size-3.5 shrink-0 ${refreshing ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{t.actions.refresh}</span>
+              </Button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={toggleLocale}
-                className="min-h-[40px] justify-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] justify-center gap-1.5 whitespace-nowrap"
               >
                 <Globe className="size-3.5" aria-hidden="true" />
                 <span>{t.actions.switchLanguage}</span>
@@ -1956,7 +2024,7 @@ export function MyShellDashboard() {
                 variant="outline"
                 size="sm"
                 onClick={() => setTheme(isDark ? "light" : "dark")}
-                className="min-h-[40px] justify-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] justify-center gap-1.5 whitespace-nowrap"
               >
                 {isDark ? <Sun className="size-3.5" aria-hidden="true" /> : <Moon className="size-3.5" aria-hidden="true" />}
                 <span>{isDark ? (locale === "ar" ? "فاتح" : "Light") : (locale === "ar" ? "داكن" : "Dark")}</span>

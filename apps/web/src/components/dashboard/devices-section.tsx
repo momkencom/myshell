@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/table";
 import { useRouter } from "next/navigation";
 import { authFetch, useLocale } from "@/components/providers";
+import { STORAGE_KEYS, useLocalStorageState } from "@/lib/local-storage";
 import { compareClientAgentVersions, type AgentReleaseSummary } from "@/lib/agent-version";
 import { SemanticStatus } from "./status-label";
 
@@ -59,19 +60,15 @@ export function DevicesSection({
   const [platformFilter, setPlatformFilter] = React.useState<"all" | Platform>("all");
   const [modeFilter, setModeFilter] = React.useState<"all" | DeviceMode>("all");
   const [latestReleaseVersion, setLatestReleaseVersion] = React.useState<string | null>(null);
-  const [density, setDensity] = React.useState<"compact" | "normal" | "relaxed">(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("myshell_devices_table_density");
-      if (saved === "compact" || saved === "normal" || saved === "relaxed") return saved;
-    }
-    return "normal";
-  });
-
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("myshell_devices_table_density", density);
-    }
-  }, [density]);
+  const [density, setDensity] = useLocalStorageState<"compact" | "normal" | "relaxed">(
+    STORAGE_KEYS.devicesDensity,
+    "normal",
+    {
+      serialize: (v) => v,
+      deserialize: (raw) =>
+        raw === "compact" || raw === "normal" || raw === "relaxed" ? raw : undefined,
+    },
+  );
 
   React.useEffect(() => {
     let cancelled = false;

@@ -12,6 +12,7 @@ import {
   PlugZap,
   Server,
   ShieldAlert,
+  Store,
   Users,
 } from "lucide-react";
 import { useAdmin, useAdminStream } from "@/components/admin-providers";
@@ -77,13 +78,22 @@ export default function AdminOverviewPage() {
             : "Live cross-tenant telemetry for users, sessions, device tunnels, connected apps, executions, and security controls."
         }
         actions={
-          <Link
-            href="/system"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent"
-          >
-            <Database className="h-3.5 w-3.5" />
-            <span>{ar ? "حالة النظام والقاعدة" : "System Health"}</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/marketplace"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              <Store className="h-3.5 w-3.5" />
+              <span>{ar ? "إدارة المتجر" : "Marketplace"}</span>
+            </Link>
+            <Link
+              href="/config"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span>{ar ? "حالة الإعدادات والنظام" : "System & Config"}</span>
+            </Link>
+          </div>
         }
       />
 
@@ -179,10 +189,10 @@ export default function AdminOverviewPage() {
               }
               actions={
                 <Link
-                  href="/integrations"
+                  href="/oauth"
                   className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                 >
-                  <span>{ar ? "التكاملات" : "View integrations"}</span>
+                  <span>{ar ? "تهيئة مزودي OAuth" : "Configure OAuth"}</span>
                   <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
                 </Link>
               }
@@ -272,6 +282,21 @@ export default function AdminOverviewPage() {
                     {stream.status?.runningJobs ?? overview.jobs.running} / {stream.status?.queuedJobs ?? overview.jobs.queued}
                   </dd>
                 </div>
+                {overview.system.marketplace ? (
+                  <div className="flex items-center justify-between px-4 py-2.5">
+                    <dt className="text-muted-foreground">
+                      <Link href="/marketplace" className="hover:text-primary hover:underline">
+                        {ar ? "كتالوج المتجر" : "Marketplace Catalog"}
+                      </Link>
+                    </dt>
+                    <dd className="tabular-nums text-foreground">
+                      {overview.system.marketplace.catalogPublished} / {overview.system.marketplace.catalogTotal}{" "}
+                      <span className="text-muted-foreground">
+                        ({overview.system.marketplace.installationsTotal} {ar ? "تثبيت" : "installs"})
+                      </span>
+                    </dd>
+                  </div>
+                ) : null}
 
               </dl>
             </SurfaceCard>

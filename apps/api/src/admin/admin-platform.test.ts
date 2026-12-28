@@ -80,6 +80,150 @@ describe("super admin platform controls", () => {
     delete process.env["GITHUB_CLIENT_SECRET"];
   });
 
+  it("supports Google social OAuth preset, custom OAuth providers, HTTPS URL enforcement, and verification", () => {
+    const initialList = appOAuth.listAdminOAuthProviderConfigs();
+    const google = initialList.find((p) => p.appId === "google");
+    expect(google).toBeDefined();
+    expect(google?.socialLoginSupported).toBe(true);
+    expect(google?.socialRedirectUri).toMatch(/\/auth\/social\/callback$/);
+
+    expect(() =>
+      appOAuth.upsertAdminOAuthProviderConfig({
+        actorUid: "admin-seed",
+        appId: "custom-crm",
+        providerName: "Custom CRM",
+        authorizeUrl: "http://insecure.example.com/oauth/authorize",
+        tokenUrl: "https://crm.example.com/oauth/token",
+        clientId: "crm-client-1234",
+        clientSecret: "crm-secret-5678",
+      }),
+    ).toThrow("oauth-url-must-be-https:authorize-url");
+
+    expect(() =>
+      appOAuth.upsertAdminOAuthProviderConfig({
+        actorUid: "admin-seed",
+        appId: "custom-crm",
+        providerName: "Custom CRM",
+        authorizeUrl: "https://127.0.0.1/oauth/authorize",
+        tokenUrl: "https://crm.example.com/oauth/token",
+        clientId: "crm-client-1234",
+        clientSecret: "crm-secret-5678",
+      }),
+    ).toThrow("oauth-url-blocked:authorize-url");
+
+    const customSaved = appOAuth.upsertAdminOAuthProviderConfig({
+      actorUid: "admin-seed",
+      appId: "custom-crm",
+      providerName: "Custom CRM",
+      authorizeUrl: "https://crm.example.com/oauth/authorize",
+      tokenUrl: "https://crm.example.com/oauth/token",
+      apiBaseUrl: "https://api.crm.example.com",
+      clientId: "crm-client-1234",
+      clientSecret: "crm-secret-5678",
+      tokenAuthStyle: "basic",
+      usePkce: true,
+      scopesOverride: "read write",
+      enabled: true,
+    });
+
+    expect(customSaved?.isDynamic).toBe(true);
+    expect(customSaved?.configured).toBe(true);
+    expect(customSaved?.usePkce).toBe(true);
+    expect(customSaved?.tokenAuthStyle).toBe("basic");
+
+    const verifyOk = appOAuth.verifyAdminOAuthProviderConfig("custom-crm");
+    expect(verifyOk).toMatchObject({
+      appId: "custom-crm",
+      valid: true,
+      configured: true,
+      enabled: true,
+      vaultDecryptOk: true,
+      endpointsValid: true,
+    });
+
+    expect(appOAuth.deleteAdminOAuthProviderConfig("custom-crm")).toBe(true);
+  });
+
+  it("encrypts GitHub App Client ID, Client Secret, Private Key, and Webhook Secret, verifies decryption, and redacts table inspection", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "pkcs1", format: "pem" },
+    });
+
+    expect(() =>
+      appOAuth.upsertAdminOAuthProviderConfig({
+        actorUid: "admin-seed",
+        appId: "github",
+        authStrategy: "github-app",
+        githubAppSlug: "myshell-bot",
+        githubAppId: "987654",
+        privateKeyPem: privateKey,
+        webhookSecret: "short",
+      }),
+    ).toThrow("invalid-github-webhook-secret");
+
+    const saved = appOAuth.upsertAdminOAuthProviderConfig({
+      actorUid: "admin-seed",
+      appId: "github",
+      authStrategy: "github-app",
+      githubAppSlug: "myshell-bot",
+      githubAppId: "987654",
+      clientId: "Iv1.testclient1234",
+      clientSecret: "gh-app-client-secret-7788",
+      webhookSecret: "whsec-super-strong-signing-secret-4321",
+      privateKeyPem: privateKey,
+      enabled: true,
+    });
+
+    expect(saved).toMatchObject({
+      appId: "github",
+      authStrategy: "github-app",
+      configured: true,
+      source: "database",
+      githubAppSlug: "myshell-bot",
+      githubAppId: "987654",
+      clientIdMasked: "••••••••1234",
+      clientSecretMasked: "••••••••7788",
+      webhookSecretMasked: "••••••••4321",
+    });
+
+    expect(appOAuth.getGitHubAppWebhookSecret()).toBe("whsec-super-strong-signing-secret-4321");
+
+    const verified = appOAuth.verifyAdminOAuthProviderConfig("github");
+    expect(verified).toMatchObject({
+      appId: "github",
+      valid: true,
+      vaultDecryptOk: true,
+      webhookSecretConfigured: true,
+      webhookSecretDecryptOk: true,
+    });
+
+    // Updating only enabled flag preserves existing encrypted secrets
+    const updated = appOAuth.upsertAdminOAuthProviderConfig({
+      actorUid: "admin-seed",
+      appId: "github",
+      authStrategy: "github-app",
+      githubAppSlug: "myshell-bot",
+      githubAppId: "987654",
+      enabled: true,
+    });
+    expect(updated?.webhookSecretMasked).toBe("••••••••4321");
+    expect(updated?.clientSecretMasked).toBe("••••••••7788");
+    expect(appOAuth.getGitHubAppWebhookSecret()).toBe("whsec-super-strong-signing-secret-4321");
+
+    // Table inspector must strip ciphertext/iv/authTag columns
+    const inspected = await adminPlatform.inspectAdminTableRecords({ table: "platform_oauth_configs" });
+    expect(inspected?.columns).not.toContain("clientSecretCiphertext");
+    expect(inspected?.columns).not.toContain("privateKeyCiphertext");
+    expect(inspected?.columns).not.toContain("webhookSecretCiphertext");
+    expect(JSON.stringify(inspected?.rows)).not.toContain("whsec-super-strong-signing-secret-4321");
+    expect(JSON.stringify(inspected?.rows)).not.toContain("gh-app-client-secret-7788");
+
+    expect(appOAuth.deleteAdminOAuthProviderConfig("github")).toBe(true);
+  });
+
   it("manages user creation, password resets with session invalidation, and safe account deletion", async () => {
     const primaryAdmin = await adminUsers.createManagedUser({
       actorUid: "bootstrap",

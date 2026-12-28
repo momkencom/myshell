@@ -4,10 +4,16 @@ import * as React from "react";
 import { ArrowRight, CheckCircle2, Circle, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { authFetch, useLocale } from "@/components/providers";
+import {
+  readStorageString,
+  STORAGE_CHANGE_EVENT,
+  STORAGE_KEYS,
+  writeStorageString,
+} from "@/lib/local-storage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-const DISMISS_STORAGE_KEY = "myshell_onboarding_dismissed";
+const DISMISS_STORAGE_KEY = STORAGE_KEYS.onboardingDismissed;
 
 interface OnboardingChecklistProps {
   totalDevices: number;
@@ -30,47 +36,57 @@ export function OnboardingChecklist({
   const [passkeysCount, setPasskeysCount] = React.useState(0);
 
   React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(DISMISS_STORAGE_KEY);
-      if (saved === "1") {
-        setDismissed(true);
-        setLoaded(true);
-        return;
-      }
-    } catch {
-      // ignore storage errors
+    const saved = readStorageString(DISMISS_STORAGE_KEY);
+    if (saved === "1") {
+      setDismissed(true);
+      setLoaded(true);
+    } else {
+      setDismissed(false);
     }
-    setDismissed(false);
 
     let active = true;
-    void Promise.all([
-      authFetch("/v1/tokens", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : { tokens: [] }))
-        .catch(() => ({ tokens: [] })),
-      authFetch("/v1/auth/passkeys", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : { passkeys: [] }))
-        .catch(() => ({ passkeys: [] })),
-    ]).then(([tokensData, passkeysData]) => {
-      if (!active) return;
-      const tokens = (tokensData as { tokens?: unknown[] }).tokens;
-      const passkeys = (passkeysData as { passkeys?: unknown[] }).passkeys;
-      setMcpTokensCount(Array.isArray(tokens) ? tokens.length : 0);
-      setPasskeysCount(Array.isArray(passkeys) ? passkeys.length : 0);
-      setLoaded(true);
-    });
+    const loadChecklistCounts = () => {
+      void Promise.all([
+        authFetch("/v1/tokens", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : { tokens: [] }))
+          .catch(() => ({ tokens: [] })),
+        authFetch("/v1/auth/passkeys", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : { passkeys: [] }))
+          .catch(() => ({ passkeys: [] })),
+      ]).then(([tokensData, passkeysData]) => {
+        if (!active) return;
+        const tokens = (tokensData as { tokens?: unknown[] }).tokens;
+        const passkeys = (passkeysData as { passkeys?: unknown[] }).passkeys;
+        setMcpTokensCount(Array.isArray(tokens) ? tokens.length : 0);
+        setPasskeysCount(Array.isArray(passkeys) ? passkeys.length : 0);
+        setLoaded(true);
+      });
+    };
+
+    if (saved !== "1") {
+      loadChecklistCounts();
+    }
+
+    const onCustomStorage = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; value?: string | null }>).detail;
+      if (detail?.key !== DISMISS_STORAGE_KEY) return;
+      const isDismissed = detail.value === "1";
+      setDismissed(isDismissed);
+      if (!isDismissed) {
+        loadChecklistCounts();
+      }
+    };
+    window.addEventListener(STORAGE_CHANGE_EVENT, onCustomStorage);
 
     return () => {
       active = false;
+      window.removeEventListener(STORAGE_CHANGE_EVENT, onCustomStorage);
     };
   }, []);
 
   const handleDismiss = () => {
     setDismissed(true);
-    try {
-      window.localStorage.setItem(DISMISS_STORAGE_KEY, "1");
-    } catch {
-      // ignore
-    }
+    writeStorageString(DISMISS_STORAGE_KEY, "1");
   };
 
   if (!loaded || dismissed) return null;

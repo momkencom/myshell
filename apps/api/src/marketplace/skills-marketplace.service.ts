@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, Inject, Logger } from "@nestjs/common";
+import { and, eq, isNull } from "drizzle-orm";
+import { db, marketplaceAppCatalog } from "@myshell/database";
 import type {
   SkillsCatalogItem,
   SkillsCatalogDetail,
@@ -75,14 +77,164 @@ export interface CuratedMcpServerPreview {
   status: "available-manual" | "roadmap-phase-2";
 }
 
+export const BUILTIN_OFFICIAL_MCP_SERVERS: CuratedMcpServerPreview[] = [
+  {
+    id: "mcp-github",
+    name: "GitHub Official MCP",
+    vendor: "GitHub / Model Context Protocol",
+    category: "developer",
+    description:
+      "Search repos, read files, inspect commits, manage PRs and issues across GitHub organizations directly through MCP.",
+    transport: "streamable-http",
+    icon: "github",
+    isOfficial: true,
+    packageOrImage: "ghcr.io/modelcontextprotocol/servers/github:latest",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
+    recommendedEnv: ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+    capabilities: [
+      "search_repositories",
+      "create_or_update_file",
+      "get_file_contents",
+      "create_pull_request",
+    ],
+    status: "available-manual",
+  },
+  {
+    id: "mcp-postgres",
+    name: "PostgreSQL Read-Only / Schema MCP",
+    vendor: "Model Context Protocol",
+    category: "database",
+    description:
+      "Connect securely to PostgreSQL databases with read-only inspection, parameterized SQL querying, and schema reflection.",
+    transport: "stdio",
+    icon: "database",
+    isOfficial: true,
+    packageOrImage: "@modelcontextprotocol/server-postgres",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
+    recommendedEnv: ["POSTGRESQL_CONNECTION_STRING"],
+    capabilities: ["query", "describe_table", "list_tables"],
+    status: "available-manual",
+  },
+  {
+    id: "mcp-brave-search",
+    name: "Brave Web Search MCP",
+    vendor: "Brave Software",
+    category: "search",
+    description:
+      "High-privacy real-time web search and local POI lookups without tracking or telemetry leaks.",
+    transport: "streamable-http",
+    icon: "globe",
+    isOfficial: true,
+    packageOrImage: "@modelcontextprotocol/server-brave-search",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
+    recommendedEnv: ["BRAVE_API_KEY"],
+    capabilities: ["brave_web_search", "brave_local_search"],
+    status: "available-manual",
+  },
+  {
+    id: "mcp-filesystem",
+    name: "Secure Sandboxed Filesystem MCP",
+    vendor: "Model Context Protocol",
+    category: "system",
+    description:
+      "Authoritative bounded filesystem access confined to explicitly allowlisted workspace directories.",
+    transport: "stdio",
+    icon: "folder",
+    isOfficial: true,
+    packageOrImage: "@modelcontextprotocol/server-filesystem",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+    recommendedEnv: ["ALLOWED_DIRECTORIES"],
+    capabilities: ["read_file", "write_file", "list_directory", "search_files"],
+    status: "available-manual",
+  },
+  {
+    id: "mcp-sqlite",
+    name: "SQLite Database Explorer MCP",
+    vendor: "Model Context Protocol",
+    category: "database",
+    description:
+      "Embedded SQLite query engine with read-only schema discovery, table analysis, and safe analytical queries.",
+    transport: "stdio",
+    icon: "database",
+    isOfficial: true,
+    packageOrImage: "@modelcontextprotocol/server-sqlite",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
+    recommendedEnv: ["SQLITE_DB_PATH"],
+    capabilities: ["read_query", "describe_table", "list_tables"],
+    status: "available-manual",
+  },
+  {
+    id: "mcp-slack",
+    name: "Slack Team Collaboration MCP",
+    vendor: "Slack Technologies",
+    category: "productivity",
+    description:
+      "Post notifications, read channel messages, and query team workspace threads with granular bot OAuth tokens.",
+    transport: "streamable-http",
+    icon: "message-square",
+    isOfficial: true,
+    packageOrImage: "@modelcontextprotocol/server-slack",
+    docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/slack",
+    recommendedEnv: ["SLACK_BOT_TOKEN", "SLACK_TEAM_ID"],
+    capabilities: ["post_message", "list_channels", "get_channel_history"],
+    status: "roadmap-phase-2",
+  },
+];
+
+function mapCategory(raw: string): CuratedMcpServerPreview["category"] {
+  if (
+    raw === "cloud" ||
+    raw === "database" ||
+    raw === "developer" ||
+    raw === "productivity" ||
+    raw === "search" ||
+    raw === "system"
+  ) {
+    return raw;
+  }
+  return "developer";
+}
+
+function mapTransport(raw: string): CuratedMcpServerPreview["transport"] {
+  if (raw === "stdio" || raw === "sse" || raw === "streamable-http") {
+    return raw;
+  }
+  return "streamable-http";
+}
+
 @Injectable()
 export class SkillsMarketplaceService {
   private readonly logger = new Logger(SkillsMarketplaceService.name);
   private readonly catalogCache = new Map<string, CacheEntry<{ items: SkillsCatalogItem[]; total: number }>>();
   private readonly inflightCatalog = new Map<string, Promise<{ items: SkillsCatalogItem[]; total: number; source: "live" | "cache" | "fallback" }>>();
   private readonly detailCache = new Map<string, CacheEntry<SkillsCatalogDetail>>();
+  private lastCacheClearedAt: string | null = null;
 
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
+  getCacheStatus() {
+    return {
+      catalogEntries: this.catalogCache.size,
+      detailEntries: this.detailCache.size,
+      lastClearedAt: this.lastCacheClearedAt,
+      skillsApiTokenConfigured: Boolean(process.env["SKILLS_SH_API_TOKEN"]?.trim()),
+      vercelOidcConfigured: Boolean(process.env["VERCEL_OIDC_TOKEN"]?.trim()),
+    };
+  }
+
+  clearCaches() {
+    const clearedCatalogEntries = this.catalogCache.size;
+    const clearedDetailEntries = this.detailCache.size;
+    this.catalogCache.clear();
+    this.detailCache.clear();
+    this.lastCacheClearedAt = new Date().toISOString();
+    return {
+      clearedCatalogEntries,
+      clearedDetailEntries,
+      clearedAt: this.lastCacheClearedAt,
+      status: this.getCacheStatus(),
+    };
+  }
 
   private getAuthHeaders(): Record<string, string> {
     const oidcToken = process.env["VERCEL_OIDC_TOKEN"]?.trim();
@@ -679,100 +831,80 @@ export class SkillsMarketplaceService {
   }
 
   /**
-   * Returns curated official MCP servers for Phase 2 preview.
+   * Returns curated official MCP servers, honoring published/unpublished DB catalog overrides.
    */
   getOfficialMcpServersPreview(): CuratedMcpServerPreview[] {
-    return [
-      {
-        id: "mcp-github",
-        name: "GitHub Official MCP",
-        vendor: "GitHub / Model Context Protocol",
-        category: "developer",
-        description: "Search repos, read files, inspect commits, manage PRs and issues across GitHub organizations directly through MCP.",
-        transport: "streamable-http",
-        icon: "github",
-        isOfficial: true,
-        packageOrImage: "ghcr.io/modelcontextprotocol/servers/github:latest",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
-        recommendedEnv: ["GITHUB_PERSONAL_ACCESS_TOKEN"],
-        capabilities: ["search_repositories", "create_or_update_file", "get_file_contents", "create_pull_request"],
+    let dbRows: Array<typeof marketplaceAppCatalog.$inferSelect> = [];
+    try {
+      dbRows = db
+        .select()
+        .from(marketplaceAppCatalog)
+        .where(and(eq(marketplaceAppCatalog.visibility, "global"), isNull(marketplaceAppCatalog.ownerUid)))
+        .all();
+    } catch {
+      return BUILTIN_OFFICIAL_MCP_SERVERS.map((entry) => ({ ...entry }));
+    }
+
+    const rowBySlug = new Map(dbRows.map((row) => [row.slug, row]));
+    const result: CuratedMcpServerPreview[] = [];
+    const seenSlugs = new Set<string>();
+
+    for (const preset of BUILTIN_OFFICIAL_MCP_SERVERS) {
+      const override = rowBySlug.get(preset.id);
+      if (override) {
+        seenSlugs.add(preset.id);
+        if (!override.isPublished) {
+          continue;
+        }
+        const localCfg = override.localConfigJson;
+        result.push({
+          id: override.slug,
+          name: override.name || preset.name,
+          vendor: override.publisher || preset.vendor,
+          category: mapCategory(override.category || preset.category),
+          description: override.description || preset.description,
+          transport: mapTransport(override.recommendedTransport || preset.transport),
+          icon: override.iconUrl || preset.icon,
+          isOfficial: true,
+          packageOrImage: localCfg?.packageSpec || override.sourceRepo || preset.packageOrImage,
+          docUrl: override.docsUrl || preset.docUrl,
+          recommendedEnv:
+            Array.isArray(localCfg?.suggestedEnvKeys) && localCfg.suggestedEnvKeys.length > 0
+              ? localCfg.suggestedEnvKeys
+              : preset.recommendedEnv,
+          capabilities:
+            Array.isArray(override.capabilitiesJson) && override.capabilitiesJson.length > 0
+              ? override.capabilitiesJson
+              : preset.capabilities,
+          status: "available-manual",
+        });
+      } else {
+        seenSlugs.add(preset.id);
+        result.push({ ...preset });
+      }
+    }
+
+    for (const row of dbRows) {
+      if (seenSlugs.has(row.slug)) continue;
+      if (!row.isPublished || row.itemType !== "mcp-server") continue;
+      const localCfg = row.localConfigJson;
+      result.push({
+        id: row.slug,
+        name: row.name,
+        vendor: row.publisher,
+        category: mapCategory(row.category),
+        description: row.description,
+        transport: mapTransport(row.recommendedTransport),
+        icon: row.iconUrl || "server",
+        isOfficial: Boolean(row.featured),
+        packageOrImage: localCfg?.packageSpec || row.sourceRepo || row.baseUrl || row.slug,
+        docUrl: row.docsUrl || row.sourceRepo || "https://modelcontextprotocol.io",
+        recommendedEnv: Array.isArray(localCfg?.suggestedEnvKeys) ? localCfg.suggestedEnvKeys : [],
+        capabilities: Array.isArray(row.capabilitiesJson) ? row.capabilitiesJson : [],
         status: "available-manual",
-      },
-      {
-        id: "mcp-postgres",
-        name: "PostgreSQL Read-Only / Schema MCP",
-        vendor: "Model Context Protocol",
-        category: "database",
-        description: "Connect securely to PostgreSQL databases with read-only inspection, parameterized SQL querying, and schema reflection.",
-        transport: "stdio",
-        icon: "database",
-        isOfficial: true,
-        packageOrImage: "@modelcontextprotocol/server-postgres",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
-        recommendedEnv: ["POSTGRESQL_CONNECTION_STRING"],
-        capabilities: ["query", "describe_table", "list_tables"],
-        status: "available-manual",
-      },
-      {
-        id: "mcp-brave-search",
-        name: "Brave Web Search MCP",
-        vendor: "Brave Software",
-        category: "search",
-        description: "High-privacy real-time web search and local POI lookups without tracking or telemetry leaks.",
-        transport: "streamable-http",
-        icon: "globe",
-        isOfficial: true,
-        packageOrImage: "@modelcontextprotocol/server-brave-search",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
-        recommendedEnv: ["BRAVE_API_KEY"],
-        capabilities: ["brave_web_search", "brave_local_search"],
-        status: "available-manual",
-      },
-      {
-        id: "mcp-filesystem",
-        name: "Secure Sandboxed Filesystem MCP",
-        vendor: "Model Context Protocol",
-        category: "system",
-        description: "Authoritative bounded filesystem access confined to explicitly allowlisted workspace directories.",
-        transport: "stdio",
-        icon: "folder",
-        isOfficial: true,
-        packageOrImage: "@modelcontextprotocol/server-filesystem",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
-        recommendedEnv: ["ALLOWED_DIRECTORIES"],
-        capabilities: ["read_file", "write_file", "list_directory", "search_files"],
-        status: "available-manual",
-      },
-      {
-        id: "mcp-sqlite",
-        name: "SQLite Database Explorer MCP",
-        vendor: "Model Context Protocol",
-        category: "database",
-        description: "Embedded SQLite query engine with read-only schema discovery, table analysis, and safe analytical queries.",
-        transport: "stdio",
-        icon: "database",
-        isOfficial: true,
-        packageOrImage: "@modelcontextprotocol/server-sqlite",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
-        recommendedEnv: ["SQLITE_DB_PATH"],
-        capabilities: ["read_query", "describe_table", "list_tables"],
-        status: "available-manual",
-      },
-      {
-        id: "mcp-slack",
-        name: "Slack Team Collaboration MCP",
-        vendor: "Slack Technologies",
-        category: "productivity",
-        description: "Post notifications, read channel messages, and query team workspace threads with granular bot OAuth tokens.",
-        transport: "streamable-http",
-        icon: "message-square",
-        isOfficial: true,
-        packageOrImage: "@modelcontextprotocol/server-slack",
-        docUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/slack",
-        recommendedEnv: ["SLACK_BOT_TOKEN", "SLACK_TEAM_ID"],
-        capabilities: ["post_message", "list_channels", "get_channel_history"],
-        status: "roadmap-phase-2",
-      },
-    ];
+      });
+    }
+
+    return result;
   }
 }

@@ -7,6 +7,7 @@ import type { DeviceMode, OperationRisk } from "@myshell/contracts";
 import {
   adminAuditEvents,
   appExecutionLogs,
+  appInstallations,
   approvalRequests,
   auditEvents,
   authSessions,
@@ -16,6 +17,8 @@ import {
   getSqliteFilePath,
   getVaultKeySource,
   jobs,
+  marketplaceAppCatalog,
+  marketplaceAppToolDefinitions,
   mcpTokens,
   pairingSessions,
   platformOAuthConfigs,
@@ -72,6 +75,9 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
     allJobs,
     allPairing,
     allOAuthConfigs,
+    allMarketplaceItems,
+    allMarketplaceTools,
+    allInstallations,
   ] = await Promise.all([
     db.select({ uid: users.uid, role: users.role }).from(users),
     db.select({ id: devices.id, status: devices.status }).from(devices),
@@ -87,6 +93,9 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
     db.select({ id: jobs.id, status: jobs.status }).from(jobs),
     db.select({ id: pairingSessions.id, status: pairingSessions.status }).from(pairingSessions),
     db.select({ appId: platformOAuthConfigs.appId }).from(platformOAuthConfigs),
+    db.select({ id: marketplaceAppCatalog.id, isPublished: marketplaceAppCatalog.isPublished, featured: marketplaceAppCatalog.featured }).from(marketplaceAppCatalog),
+    db.select({ id: marketplaceAppToolDefinitions.id }).from(marketplaceAppToolDefinitions),
+    db.select({ id: appInstallations.id, enabled: appInstallations.enabled }).from(appInstallations),
   ]);
 
   const activeSessions = allSessions.filter((s) => s.expiresAt > nowIso).length;
@@ -147,6 +156,13 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
       oauthConfiguredCount: oauthStatuses.filter((p) => p.configured).length,
       oauthTotalCount: oauthStatuses.length,
       oauthProviders: oauthStatuses,
+      marketplace: {
+        catalogTotal: allMarketplaceItems.length,
+        catalogPublished: allMarketplaceItems.filter((item) => item.isPublished).length,
+        catalogFeatured: allMarketplaceItems.filter((item) => item.featured).length,
+        installationsTotal: allInstallations.length,
+        installationsActive: allInstallations.filter((inst) => inst.enabled).length,
+      },
       tableCounts: {
         users: allUsers.length,
         auth_sessions: allSessions.length,
@@ -160,6 +176,9 @@ export async function getAdminPlatformOverview(liveDeviceIds: Set<string>) {
         env_variables: allEnvVars.length,
         jobs: allJobs.length,
         platform_oauth_configs: allOAuthConfigs.length,
+        marketplace_app_catalog: allMarketplaceItems.length,
+        marketplace_app_tool_definitions: allMarketplaceTools.length,
+        app_installations: allInstallations.length,
       },
     },
   };
@@ -756,6 +775,9 @@ const ALLOWED_INSPECT_TABLES = {
   env_variables: envVariables,
   jobs,
   platform_oauth_configs: platformOAuthConfigs,
+  marketplace_app_catalog: marketplaceAppCatalog,
+  marketplace_app_tool_definitions: marketplaceAppToolDefinitions,
+  app_installations: appInstallations,
   subscriptions,
 } as const;
 
@@ -782,6 +804,16 @@ const REDACTED_COLUMN_KEYS = new Set([
   "clientSecretCiphertext",
   "clientSecretIv",
   "clientSecretAuthTag",
+  "privateKeyCiphertext",
+  "privateKeyIv",
+  "privateKeyAuthTag",
+  "webhookSecretCiphertext",
+  "webhookSecretIv",
+  "webhookSecretAuthTag",
+  "authConfigJson",
+  "authSecretsJson",
+  "envConfigJson",
+  "envSecretsJson",
   "payloadJson",
 ]);
 
@@ -1050,6 +1082,7 @@ export function getAdminConfigStatus() {
     varEntry("GITHUB_APP_ID", "oauth", false),
     varEntry("GITHUB_APP_SLUG", "oauth", false),
     varEntry("GITHUB_APP_PRIVATE_KEY", "oauth", true),
+    varEntry("GITHUB_APP_WEBHOOK_SECRET", "oauth", true),
     varEntry("GITLAB_CLIENT_ID", "oauth", false),
     varEntry("GITLAB_CLIENT_SECRET", "oauth", true),
     varEntry("SLACK_CLIENT_ID", "oauth", false),

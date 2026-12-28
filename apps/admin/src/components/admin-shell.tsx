@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   CreditCard,
   Globe,
+  KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -19,8 +20,10 @@ import {
   RefreshCw,
   ScrollText,
   Server,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
+  Store,
   Sun,
   Users,
   X,
@@ -42,6 +45,16 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/subscriptions", labelEn: "Plans & Quotas", labelAr: "الاشتراكات والحدود", icon: CreditCard },
   { href: "/logs", labelEn: "Logs & Audit", labelAr: "السجلات والتدقيق", icon: ScrollText },
   { href: "/security", labelEn: "Security & Approvals", labelAr: "الأمان والموافقات", icon: ShieldCheck },
+  { href: "/marketplace", labelEn: "Marketplace", labelAr: "المتجر", icon: Store },
+  { href: "/oauth", labelEn: "OAuth Providers", labelAr: "مزودو OAuth", icon: KeyRound },
+  { href: "/config", labelEn: "Config Status", labelAr: "حالة الإعدادات", icon: Settings2 },
+];
+
+const MOBILE_BOTTOM_NAV: NavItem[] = [
+  { href: "/", labelEn: "Overview", labelAr: "الرئيسية", icon: LayoutDashboard },
+  { href: "/users", labelEn: "Users", labelAr: "المستخدمون", icon: Users },
+  { href: "/devices", labelEn: "Devices", labelAr: "الأجهزة", icon: Server },
+  { href: "/oauth", labelEn: "OAuth", labelAr: "OAuth", icon: KeyRound },
 ];
 
 function AdminLoginGate() {
@@ -456,11 +469,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               className="fixed inset-0 z-40 bg-black/50 lg:hidden"
             />
             <motion.aside
+              id="admin-mobile-drawer"
               initial={{ x: ar ? 260 : -260 }}
               animate={{ x: 0 }}
               exit={{ x: ar ? 260 : -260 }}
               transition={{ type: "spring", damping: 28, stiffness: 320 }}
-              className="fixed inset-y-0 start-0 z-50 flex w-64 flex-col border-e border-border bg-surface-mica lg:hidden"
+              className="fixed inset-y-0 start-0 z-50 flex w-72 flex-col border-e border-border bg-surface-mica lg:hidden"
             >
               <div className="flex h-14 items-center justify-between border-b border-border/80 px-4">
                 <div className="flex items-center gap-2">
@@ -470,17 +484,94 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setMobileOpen(false)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
-                  aria-label="Close menu"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+                  aria-label={ar ? "إغلاق القائمة" : "Close menu"}
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
               {renderNav(() => setMobileOpen(false))}
               <div className="border-t border-border/80 p-3 space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (stream.connectionState === "reconnecting") {
+                        stream.reconnectNow();
+                      } else {
+                        stream.setPaused(!stream.paused);
+                      }
+                    }}
+                    className={cn(
+                      "inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap",
+                      stream.connectionState === "connected"
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : stream.connectionState === "reconnecting" ||
+                            stream.connectionState === "connecting"
+                          ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          : "border-border bg-card text-muted-foreground",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full shrink-0",
+                        stream.connectionState === "connected"
+                          ? "bg-emerald-500"
+                          : stream.connectionState === "reconnecting" ||
+                              stream.connectionState === "connecting"
+                            ? "bg-amber-500 animate-pulse"
+                            : "bg-muted-foreground",
+                      )}
+                    />
+                    <span className="truncate">
+                      {stream.connectionState === "connected"
+                        ? ar
+                          ? "بث مباشر"
+                          : "Live SSE"
+                        : stream.connectionState === "reconnecting"
+                          ? ar
+                            ? "إعادة اتصال"
+                            : "Reconnecting"
+                          : stream.connectionState === "connecting"
+                            ? ar
+                              ? "يتصل..."
+                              : "Connecting"
+                            : ar
+                              ? "متوقف"
+                              : "Paused"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={triggerRefresh}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                    <span>{ar ? "تحديث" : "Refresh"}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleLocale}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
+                  >
+                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                    <span>{ar ? "English" : "العربية"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
+                  >
+                    <Sun className="h-3.5 w-3.5 dark:hidden shrink-0" />
+                    <Moon className="hidden h-3.5 w-3.5 dark:block shrink-0" />
+                    <span>{ar ? "المظهر" : "Theme"}</span>
+                  </button>
+                </div>
                 <a
                   href="/console"
-                  className="flex items-center justify-between rounded-md border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-muted-foreground"
+                  className="flex min-h-[44px] items-center justify-between rounded-md border border-border bg-card px-2.5 py-2 text-xs font-medium text-muted-foreground hover:text-foreground"
                 >
                   <span>{ar ? "واجهة المستخدم" : "Tenant Console"}</span>
                   <ArrowUpRight className="h-3.5 w-3.5 rtl:-scale-x-100" />
@@ -488,7 +579,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={() => void logout()}
-                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                  className="flex min-h-[44px] w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   <span>{ar ? "تسجيل الخروج" : "Sign out"}</span>
@@ -501,13 +592,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border/80 fluent-mica px-4 md:px-6 lg:px-8 2xl:px-10">
+        <header className="hidden md:flex sticky top-0 z-30 h-14 items-center justify-between gap-2 border-b border-border/80 fluent-mica px-4 md:px-6 lg:px-8 2xl:px-10">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card text-foreground md:hidden"
-              aria-label="Open menu"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-card text-foreground lg:hidden"
+              aria-label={ar ? "فتح القائمة" : "Open menu"}
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -649,8 +740,64 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] 2xl:max-w-[1520px] flex-1 px-4 py-6 md:px-6 lg:px-8 2xl:px-10">{children}</main>
+        <main className="mx-auto w-full max-w-[1440px] 2xl:max-w-[1520px] flex-1 px-4 pt-5 pb-24 md:px-6 md:py-6 lg:px-8 2xl:px-10">
+          {children}
+        </main>
       </div>
+
+      {/* Mobile Bottom Thumb-Zone Navigation Bar (< md only) — header hidden on mobile */}
+      <nav
+        aria-label={ar ? "تنقل الإدارة للجوال" : "Mobile admin navigation"}
+        className="fixed bottom-0 inset-x-0 z-40 min-h-16 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t fluent-mica md:hidden"
+      >
+        <div className="grid h-16 grid-cols-5 items-center">
+          {MOBILE_BOTTOM_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = !mobileOpen && isActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "relative flex h-full min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors",
+                  active
+                    ? "text-primary font-semibold before:absolute before:top-0 before:h-[2.5px] before:w-7 before:rounded-b-full before:bg-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span className="max-w-full truncate text-[11px] leading-tight whitespace-nowrap">
+                  {ar ? item.labelAr : item.labelEn}
+                </span>
+              </Link>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            aria-expanded={mobileOpen}
+            aria-controls="admin-mobile-drawer"
+            aria-label={ar ? "القائمة" : "Menu"}
+            className={cn(
+              "relative flex h-full min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 transition-colors",
+              mobileOpen || !MOBILE_BOTTOM_NAV.some((item) => isActive(item.href))
+                ? "text-primary font-semibold before:absolute before:top-0 before:h-[2.5px] before:w-7 before:rounded-b-full before:bg-primary"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <span className="relative flex items-center justify-center">
+              <Menu className="h-5 w-5 shrink-0" aria-hidden="true" />
+              {stream.unreadAuditCount > 0 ? (
+                <span className="absolute -top-0.5 -end-1 h-2 w-2 rounded-full bg-amber-500" />
+              ) : null}
+            </span>
+            <span className="max-w-full truncate text-[11px] leading-tight whitespace-nowrap">
+              {ar ? "القائمة" : "Menu"}
+            </span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

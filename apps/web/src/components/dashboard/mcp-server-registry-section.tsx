@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, useAuth, useLocale } from "@/components/providers";
+import { useLocalStorageState } from "@/lib/local-storage";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -59,7 +60,11 @@ export function McpServerRegistrySection() {
   const [search, setSearch] = React.useState("");
   const [transportFilter, setTransportFilter] = React.useState<string>("all");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
-  const [density, setDensity] = React.useState<RowDensity>("normal");
+  const [density, setDensity] = useLocalStorageState<RowDensity>(DENSITY_STORAGE_KEY, "normal", {
+    serialize: (val) => val,
+    deserialize: (raw) =>
+      raw === "compact" || raw === "normal" || raw === "relaxed" ? raw : undefined,
+  });
 
   // Dialogs & drawer
   const [selectedServerId, setSelectedServerId] = React.useState<string | null>(null);
@@ -82,24 +87,8 @@ export function McpServerRegistrySection() {
   const [pingIntervalMinutes, setPingIntervalMinutes] = React.useState(0);
   const [alertThresholdMs, setAlertThresholdMs] = React.useState(1000);
 
-  React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(DENSITY_STORAGE_KEY);
-      if (saved === "compact" || saved === "normal" || saved === "relaxed") {
-        setDensity(saved);
-      }
-    } catch {
-      // Ignore storage access errors.
-    }
-  }, []);
-
   const changeDensity = (next: RowDensity) => {
     setDensity(next);
-    try {
-      window.localStorage.setItem(DENSITY_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage access errors.
-    }
   };
 
   const loadServers = React.useCallback(async () => {

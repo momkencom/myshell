@@ -7,6 +7,12 @@ import { Direction } from "radix-ui";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { dictionaries, type Dictionary, type Locale } from "@/lib/i18n";
+import {
+  readStorageString,
+  STORAGE_CHANGE_EVENT,
+  STORAGE_KEYS,
+  writeStorageString,
+} from "@/lib/local-storage";
 
 interface LocaleContextValue {
   locale: Locale;
@@ -73,21 +79,36 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [oauthSession, setOauthSession] = React.useState<LocalMcpOAuthSession | null>(null);
 
   React.useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem("myshell-locale");
-      if (saved === "en" || saved === "ar") setLocaleState(saved);
-    } catch {
-    } finally {
-      setLocaleReady(true);
-    }
+    const saved = readStorageString(STORAGE_KEYS.locale);
+    if (saved === "en" || saved === "ar") setLocaleState(saved);
+    setLocaleReady(true);
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEYS.locale) return;
+      if (event.newValue === "en" || event.newValue === "ar") {
+        setLocaleState(event.newValue);
+      } else if (event.newValue === null) {
+        setLocaleState("ar");
+      }
+    };
+    const onCustomStorage = (event: Event) => {
+      const detail = (event as CustomEvent<{ key?: string; value?: string | null }>).detail;
+      if (detail?.key !== STORAGE_KEYS.locale) return;
+      if (detail.value === "en" || detail.value === "ar") setLocaleState(detail.value);
+      else if (detail.value === null) setLocaleState("ar");
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener(STORAGE_CHANGE_EVENT, onCustomStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(STORAGE_CHANGE_EVENT, onCustomStorage);
+    };
   }, []);
   React.useEffect(() => {
     if (!localeReady) return;
     document.documentElement.lang = locale;
     document.documentElement.dir = locale === "ar" ? "rtl" : "ltr";
-    try {
-      window.localStorage.setItem("myshell-locale", locale);
-    } catch {}
+    writeStorageString(STORAGE_KEYS.locale, locale);
   }, [locale, localeReady]);
 
   const refreshUser = React.useCallback(async () => {

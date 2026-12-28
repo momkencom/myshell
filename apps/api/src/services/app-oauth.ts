@@ -2,12 +2,14 @@ import crypto from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { AppOAuthProviderStatus, AppOAuthStrategy } from "@myshell/contracts";
 import {
+  auditEvents,
   db,
   decryptSecretValue,
   encryptSecretValue,
   marketplaceAppCatalog,
   maskSecretValue,
   platformOAuthConfigs,
+  users,
 } from "@myshell/database";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
 import {
@@ -131,6 +133,23 @@ export const APP_OAUTH_PROVIDERS: Record<string, AppOAuthProviderConfig> = {
     scopeSeparator: " ",
     tokenAuthStyle: "body",
     setupUrl: "https://discord.com/developers/applications",
+  },
+  google: {
+    appId: "google",
+    name: "Google",
+    authStrategy: "oauth2",
+    clientIdEnvVar: "GOOGLE_CLIENT_ID",
+    clientSecretEnvVar: "GOOGLE_CLIENT_SECRET",
+    authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    profileUrl: "https://openidconnect.googleapis.com/v1/userinfo",
+    apiBaseUrl: "https://www.googleapis.com",
+    scopes: ["openid", "email", "profile"],
+    scopeSeparator: " ",
+    tokenAuthStyle: "body",
+    usePkce: true,
+    extraAuthorizeParams: { access_type: "online", prompt: "select_account" },
+    setupUrl: "https://console.cloud.google.com/apis/credentials",
   },
 };
 
@@ -425,6 +444,30 @@ export function isAppOAuthReady(appId: string): boolean {
   return Boolean(getOAuthProviderCredentials(provider));
 }
 
+export function getGitHubAppWebhookSecret(): string | null {
+  const dbRow = readDbOAuthConfigRow("github");
+  if (dbRow) {
+    if (!dbRow.enabled) return null;
+    if (dbRow.webhookSecretCiphertext && dbRow.webhookSecretIv && dbRow.webhookSecretAuthTag) {
+      try {
+        const decrypted = decryptSecretValue({
+          ciphertext: dbRow.webhookSecretCiphertext,
+          iv: dbRow.webhookSecretIv,
+          authTag: dbRow.webhookSecretAuthTag,
+        }).trim();
+        if (decrypted) return decrypted;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return (
+    process.env["GITHUB_APP_WEBHOOK_SECRET"]?.trim() ||
+    process.env["GITHUB_WEBHOOK_SECRET"]?.trim() ||
+    null
+  );
+}
+
 function collectAllKnownOAuthAppIds(): string[] {
   const ids = new Set<string>(Object.keys(APP_OAUTH_PROVIDERS));
   try {
@@ -496,13 +539,49 @@ export interface AdminOAuthProviderView {
   githubAppSlug: string | null;
   githubAppId: string | null;
   privateKeyMasked: string | null;
+  webhookSecretMasked: string | null;
   defaultScopes: string[];
   scopesOverride: string | null;
   clientIdEnvVar: string;
   clientSecretEnvVar: string;
   redirectUri: string;
+  socialLoginSupported: boolean;
+  socialRedirectUri: string | null;
   setupUrl: string;
   updatedAt: string | null;
+}
+
+function recordOAuthAdminAudit(input: {
+  actorUid?: string;
+  appId: string;
+  action: "oauth_provider.upsert" | "oauth_provider.delete";
+  reason: string;
+  risk?: "privileged" | "destructive";
+}) {
+  const actorUid = input.actorUid?.trim();
+  if (!actorUid) return;
+  try {
+    const actor = db.select({ uid: users.uid }).from(users).where(eq(users.uid, actorUid)).limit(1).get();
+    if (!actor) return;
+    db.insert(auditEvents)
+      .values({
+        id: `aud-${crypto.randomUUID().slice(0, 12)}`,
+        userUid: actor.uid,
+        timestamp: new Date().toISOString(),
+        deviceId: "oauth-config",
+        deviceName: input.appId,
+        toolGroup: "admin",
+        action: input.action,
+        risk: input.risk ?? "privileged",
+        decision: "permitted",
+        reason: input.reason,
+        actor: `admin:${actor.uid}`,
+        lifecycleState: "completed",
+      })
+      .run();
+  } catch {
+    // Non-fatal if audit insert is skipped in isolated environments
+  }
 }
 
 export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
@@ -558,11 +637,17 @@ export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
           githubAppSlug: dbRow.githubAppSlug ?? null,
           githubAppId: dbRow.githubAppId ?? null,
           privateKeyMasked: dbRow.privateKeyMasked ?? null,
+          webhookSecretMasked: dbRow.webhookSecretMasked ?? null,
           defaultScopes: builtIn?.scopes ?? provider.scopes,
           scopesOverride: dbRow.scopesOverride ?? null,
           clientIdEnvVar: provider.clientIdEnvVar,
           clientSecretEnvVar: provider.clientSecretEnvVar,
           redirectUri,
+          socialLoginSupported: provider.appId === "github" || provider.appId === "google",
+          socialRedirectUri:
+            provider.appId === "github" || provider.appId === "google"
+              ? `${getAppUrl()}/auth/social/callback`
+              : null,
           setupUrl: provider.setupUrl,
           updatedAt: dbRow.updatedAt,
         };
@@ -571,6 +656,10 @@ export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
       const ghEnvAppId = appId === "github" ? process.env["GITHUB_APP_ID"]?.trim() : undefined;
       const ghEnvSlug = appId === "github" ? process.env["GITHUB_APP_SLUG"]?.trim() : undefined;
       const ghEnvKey = appId === "github" ? process.env["GITHUB_APP_PRIVATE_KEY"]?.trim() : undefined;
+      const ghEnvWebhookSecret =
+        appId === "github"
+          ? process.env["GITHUB_APP_WEBHOOK_SECRET"]?.trim() || process.env["GITHUB_WEBHOOK_SECRET"]?.trim()
+          : undefined;
       const hasGhAppEnv = Boolean(ghEnvAppId && ghEnvSlug && ghEnvKey);
 
       return {
@@ -593,11 +682,17 @@ export function listAdminOAuthProviderConfigs(): AdminOAuthProviderView[] {
         githubAppSlug: ghEnvSlug ?? provider.githubAppSlug ?? null,
         githubAppId: ghEnvAppId ?? null,
         privateKeyMasked: ghEnvKey ? "PEM ****configured****" : null,
+        webhookSecretMasked: ghEnvWebhookSecret ? maskSecretValue(ghEnvWebhookSecret) : null,
         defaultScopes: builtIn?.scopes ?? provider.scopes,
         scopesOverride: null,
         clientIdEnvVar: provider.clientIdEnvVar,
         clientSecretEnvVar: provider.clientSecretEnvVar,
         redirectUri,
+        socialLoginSupported: provider.appId === "github" || provider.appId === "google",
+        socialRedirectUri:
+          provider.appId === "github" || provider.appId === "google"
+            ? `${getAppUrl()}/auth/social/callback`
+            : null,
         setupUrl: provider.setupUrl,
         updatedAt: null,
       };
@@ -622,6 +717,7 @@ export function upsertAdminOAuthProviderConfig(input: {
   githubAppSlug?: string;
   githubAppId?: string;
   privateKeyPem?: string;
+  webhookSecret?: string;
   scopesOverride?: string;
   enabled?: boolean;
 }): AdminOAuthProviderView | null {
@@ -742,6 +838,29 @@ export function upsertAdminOAuthProviderConfig(input: {
         }
       : null;
 
+  let webhookSecretPayload:
+    | { ciphertext: string; iv: string; authTag: string; maskedHint: string }
+    | null =
+    existing?.webhookSecretCiphertext && existing.webhookSecretIv && existing.webhookSecretAuthTag
+      ? {
+          ciphertext: existing.webhookSecretCiphertext,
+          iv: existing.webhookSecretIv,
+          authTag: existing.webhookSecretAuthTag,
+          maskedHint: existing.webhookSecretMasked ?? "••••••••",
+        }
+      : null;
+
+  const rawWebhookSecret = input.webhookSecret?.trim();
+  if (rawWebhookSecret) {
+    if (cleanAppId !== "github") {
+      throw new Error("github-app-strategy-only-for-github");
+    }
+    if (rawWebhookSecret.length < 8 || rawWebhookSecret.length > 512) {
+      throw new Error("invalid-github-webhook-secret");
+    }
+    webhookSecretPayload = encryptSecretValue(rawWebhookSecret);
+  }
+
   if (authStrategy === "github-app") {
     if (!githubAppSlug || !isValidGitHubAppSlug(githubAppSlug)) {
       throw new Error("invalid-github-app-slug");
@@ -805,6 +924,10 @@ export function upsertAdminOAuthProviderConfig(input: {
       privateKeyIv: privateKeyPayload?.iv ?? null,
       privateKeyAuthTag: privateKeyPayload?.authTag ?? null,
       privateKeyMasked: privateKeyPayload?.maskedHint ?? null,
+      webhookSecretCiphertext: webhookSecretPayload?.ciphertext ?? null,
+      webhookSecretIv: webhookSecretPayload?.iv ?? null,
+      webhookSecretAuthTag: webhookSecretPayload?.authTag ?? null,
+      webhookSecretMasked: webhookSecretPayload?.maskedHint ?? null,
       scopesOverride,
       enabled,
       updatedByUid: input.actorUid,
@@ -833,6 +956,10 @@ export function upsertAdminOAuthProviderConfig(input: {
         privateKeyIv: privateKeyPayload?.iv ?? null,
         privateKeyAuthTag: privateKeyPayload?.authTag ?? null,
         privateKeyMasked: privateKeyPayload?.maskedHint ?? null,
+        webhookSecretCiphertext: webhookSecretPayload?.ciphertext ?? null,
+        webhookSecretIv: webhookSecretPayload?.iv ?? null,
+        webhookSecretAuthTag: webhookSecretPayload?.authTag ?? null,
+        webhookSecretMasked: webhookSecretPayload?.maskedHint ?? null,
         scopesOverride,
         enabled,
         updatedByUid: input.actorUid,
@@ -841,16 +968,137 @@ export function upsertAdminOAuthProviderConfig(input: {
     })
     .run();
 
+  recordOAuthAdminAudit({
+    actorUid: input.actorUid,
+    appId: cleanAppId,
+    action: "oauth_provider.upsert",
+    reason: `strategy=${authStrategy};enabled=${enabled};pkce=${usePkce};hasWebhookSecret=${Boolean(webhookSecretPayload)}`,
+    risk: "privileged",
+  });
+
   return listAdminOAuthProviderConfigs().find((item) => item.appId === cleanAppId) ?? null;
 }
 
-export function deleteAdminOAuthProviderConfig(appId: string): boolean {
+export function deleteAdminOAuthProviderConfig(appId: string, actorUid?: string): boolean {
+  const cleanId = normalizeSlug(appId);
   const deleted = db
     .delete(platformOAuthConfigs)
-    .where(eq(platformOAuthConfigs.appId, normalizeSlug(appId)))
+    .where(eq(platformOAuthConfigs.appId, cleanId))
     .returning({ appId: platformOAuthConfigs.appId })
     .all();
+  if (deleted.length > 0) {
+    recordOAuthAdminAudit({
+      ...(actorUid ? { actorUid } : {}),
+      appId: cleanId,
+      action: "oauth_provider.delete",
+      reason: "removed-db-oauth-override",
+      risk: "destructive",
+    });
+  }
   return deleted.length > 0;
+}
+
+export interface AdminOAuthVerificationResult {
+  appId: string;
+  name: string;
+  valid: boolean;
+  configured: boolean;
+  enabled: boolean;
+  source: "database" | "env" | "missing";
+  authStrategy: AppOAuthStrategy;
+  vaultDecryptOk: boolean;
+  webhookSecretConfigured: boolean;
+  webhookSecretDecryptOk: boolean;
+  endpointsValid: boolean;
+  endpointErrors: string[];
+  redirectUri: string;
+  socialRedirectUri: string | null;
+}
+
+export function verifyAdminOAuthProviderConfig(appId: string): AdminOAuthVerificationResult | null {
+  const cleanId = normalizeSlug(appId);
+  if (!cleanId) return null;
+  const view = listAdminOAuthProviderConfigs().find((item) => item.appId === cleanId);
+  const provider = getOAuthProviderConfig(cleanId);
+  if (!view || !provider) return null;
+
+  const creds = getOAuthProviderCredentials(provider);
+  const dbRow = readDbOAuthConfigRow(cleanId);
+  let vaultDecryptOk = true;
+  if (dbRow && dbRow.enabled) {
+    vaultDecryptOk = Boolean(creds && creds.source === "database");
+  }
+
+  let webhookSecretConfigured = false;
+  let webhookSecretDecryptOk = true;
+  if (dbRow?.webhookSecretCiphertext && dbRow.webhookSecretIv && dbRow.webhookSecretAuthTag) {
+    try {
+      const decrypted = decryptSecretValue({
+        ciphertext: dbRow.webhookSecretCiphertext,
+        iv: dbRow.webhookSecretIv,
+        authTag: dbRow.webhookSecretAuthTag,
+      }).trim();
+      webhookSecretConfigured = Boolean(decrypted);
+      webhookSecretDecryptOk = Boolean(decrypted);
+    } catch {
+      webhookSecretConfigured = false;
+      webhookSecretDecryptOk = false;
+    }
+  } else if (cleanId === "github") {
+    webhookSecretConfigured = Boolean(
+      process.env["GITHUB_APP_WEBHOOK_SECRET"]?.trim() ||
+        process.env["GITHUB_WEBHOOK_SECRET"]?.trim(),
+    );
+  }
+
+  const endpointErrors: string[] = [];
+  if (view.authStrategy === "oauth2") {
+    try {
+      validateOAuthHttpsUrl(provider.authorizeUrl, "authorize-url");
+    } catch (err) {
+      endpointErrors.push(err instanceof Error ? err.message : "invalid-authorize-url");
+    }
+    try {
+      validateOAuthHttpsUrl(provider.tokenUrl, "token-url");
+    } catch (err) {
+      endpointErrors.push(err instanceof Error ? err.message : "invalid-token-url");
+    }
+  }
+  if (provider.profileUrl) {
+    try {
+      validateOAuthHttpsUrl(provider.profileUrl, "profile-url");
+    } catch (err) {
+      endpointErrors.push(err instanceof Error ? err.message : "invalid-profile-url");
+    }
+  }
+  if (provider.apiBaseUrl) {
+    try {
+      validateOAuthHttpsUrl(provider.apiBaseUrl, "api-base-url");
+    } catch (err) {
+      endpointErrors.push(err instanceof Error ? err.message : "invalid-api-base-url");
+    }
+  }
+
+  const endpointsValid = endpointErrors.length === 0;
+  const valid =
+    Boolean(creds) && view.enabled && vaultDecryptOk && webhookSecretDecryptOk && endpointsValid;
+
+  return {
+    appId: view.appId,
+    name: view.name,
+    valid,
+    configured: Boolean(creds),
+    enabled: view.enabled,
+    source: view.source,
+    authStrategy: view.authStrategy,
+    vaultDecryptOk,
+    webhookSecretConfigured,
+    webhookSecretDecryptOk,
+    endpointsValid,
+    endpointErrors,
+    redirectUri: view.redirectUri,
+    socialRedirectUri: view.socialRedirectUri,
+  };
 }
 
 export function parseCookieHeader(header: string | undefined, name: string): string | undefined {
@@ -1282,6 +1530,25 @@ export async function fetchOAuthAccountProfile(
         externalAccountId: user.id || fallback.externalAccountId,
         accountLabel: user.global_name || (user.username ? `@${user.username}` : fallback.accountLabel),
         ...(avatarUrl ? { avatarUrl } : {}),
+      };
+    }
+
+    if (provider.appId === "google") {
+      const resp = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!resp.ok) return fallback;
+      const user = (await resp.json()) as {
+        sub?: string;
+        email?: string;
+        name?: string;
+        picture?: string;
+      };
+      return {
+        externalAccountId: user.sub || fallback.externalAccountId,
+        accountLabel: user.email || user.name || fallback.accountLabel,
+        ...(typeof user.picture === "string" ? { avatarUrl: user.picture } : {}),
       };
     }
 

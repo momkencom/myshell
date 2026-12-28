@@ -77,6 +77,13 @@ export interface AdminOverviewResponse {
     oauthConfiguredCount: number;
     oauthTotalCount: number;
     oauthProviders: OAuthProviderStatus[];
+    marketplace?: {
+      catalogTotal: number;
+      catalogPublished: number;
+      catalogFeatured: number;
+      installationsTotal: number;
+      installationsActive: number;
+    };
     tableCounts: Record<string, number>;
   };
 }
@@ -291,13 +298,33 @@ export interface AdminOAuthProviderConfigView {
   githubAppSlug?: string | null;
   githubAppId?: string | null;
   privateKeyMasked?: string | null;
+  webhookSecretMasked?: string | null;
   defaultScopes: string[];
   scopesOverride: string | null;
   clientIdEnvVar: string;
   clientSecretEnvVar: string;
   redirectUri: string;
+  socialLoginSupported?: boolean;
+  socialRedirectUri?: string | null;
   setupUrl: string;
   updatedAt: string | null;
+}
+
+export interface AdminOAuthVerificationResult {
+  appId: string;
+  name: string;
+  valid: boolean;
+  configured: boolean;
+  enabled: boolean;
+  source: "database" | "env" | "missing";
+  authStrategy: "oauth2" | "github-app";
+  vaultDecryptOk: boolean;
+  webhookSecretConfigured?: boolean;
+  webhookSecretDecryptOk?: boolean;
+  endpointsValid: boolean;
+  endpointErrors: string[];
+  redirectUri: string;
+  socialRedirectUri: string | null;
 }
 
 export interface AdminBackupInfo {
@@ -409,6 +436,153 @@ export interface AdminStreamSnapshot {
   status: AdminOperationalStatus;
   auditEvents: AdminStreamAuditEvent[];
   timestamp: string;
+}
+
+export type MarketplaceItemType = "mcp-server" | "skill" | "agent" | "extension";
+export type MarketplaceInstallMode = "remote-mcp" | "local-mcp" | "npx-skills" | "custom";
+export type MarketplaceTransport =
+  | "streamable-http"
+  | "stdio"
+  | "direct-http"
+  | "sse"
+  | "device-tunnel";
+export type MarketplaceAuthType =
+  | "none"
+  | "bearer_token"
+  | "api_key"
+  | "oauth2"
+  | "github_app"
+  | "basic";
+export type MarketplaceRiskLevel = "read" | "write" | "destructive" | "privileged";
+
+export interface AdminMarketplaceToolView {
+  id: string;
+  appId: string;
+  actionKey: string | null;
+  name: string;
+  labelAr: string | null;
+  description: string;
+  descriptionAr: string | null;
+  method: string;
+  path: string;
+  parametersSchemaJson: Record<string, unknown> | null;
+  riskLevel: MarketplaceRiskLevel;
+}
+
+export interface AdminMarketplaceLocalConfigView {
+  sourceType?: "catalog" | "github" | "package" | "local";
+  sourceUrl?: string;
+  sourceRef?: string;
+  packageSpec?: string;
+  localPath?: string;
+  transport: "stdio-mcp" | "http-mcp" | "local-http" | "dual-http-mcp";
+  command?: string;
+  args?: string[];
+  suggestedEnvKeys?: string[];
+  defaultRisk?: MarketplaceRiskLevel;
+  defaultAuthMode?: "none" | "bearer" | "api-key" | "basic" | "custom-headers" | "oauth2";
+}
+
+export interface AdminMarketplaceCatalogItemView {
+  id: string;
+  ownerUid: string | null;
+  ownerEmail: string | null;
+  visibility: "global" | "private";
+  slug: string;
+  name: string;
+  publisher: string;
+  category: string;
+  description: string;
+  docsUrl: string | null;
+  protocols: string[];
+  authMethods: string[];
+  capabilities: string[];
+  featured: boolean;
+  recommendedTransport: MarketplaceTransport;
+  authType: MarketplaceAuthType;
+  authHeaderName: string | null;
+  baseUrl: string;
+  isPublished: boolean;
+  iconUrl: string | null;
+  logoUrl: string | null;
+  sourceRepo: string | null;
+  plannedTriggers: string[];
+  itemType: MarketplaceItemType;
+  installMode: MarketplaceInstallMode;
+  localConfig: AdminMarketplaceLocalConfigView | null;
+  instructionsMarkdown: string | null;
+  isBuiltinPreset: boolean;
+  installationCount: number;
+  tools: AdminMarketplaceToolView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminOfficialMcpServerView {
+  id: string;
+  name: string;
+  vendor: string;
+  category: string;
+  description: string;
+  transport: string;
+  icon: string;
+  isOfficial: boolean;
+  packageOrImage: string;
+  docUrl: string;
+  recommendedEnv: string[];
+  capabilities: string[];
+  status: "available-manual" | "roadmap-phase-2";
+}
+
+export interface AdminMarketplaceInstallationView {
+  id: string;
+  userUid: string;
+  ownerEmail: string;
+  appId: string;
+  deviceId: string;
+  deviceName: string;
+  deviceStatus: string;
+  installMode: string;
+  enabled: boolean;
+  status: string;
+  exposeViaMcp: boolean;
+  defaultRisk: string;
+  endpointUrl: string | null;
+  authMode: string;
+  hasAuthSecrets: boolean;
+  hasEnvSecrets: boolean;
+  envKeysCount: number;
+  discoveredToolCount: number;
+  lastHealthAt: string | null;
+  lastHealthMessage: string | null;
+  lastError: string | null;
+  installedAt: string;
+  updatedAt: string;
+}
+
+export interface AdminSkillsFeedStatus {
+  catalogEntries: number;
+  detailEntries: number;
+  lastClearedAt: string | null;
+  skillsApiTokenConfigured: boolean;
+  vercelOidcConfigured: boolean;
+}
+
+export interface AdminMarketplaceOverviewResponse {
+  summary: {
+    catalogTotal: number;
+    publishedCount: number;
+    featuredCount: number;
+    globalCount: number;
+    privateCount: number;
+    officialMcpCount: number;
+    installationsTotal: number;
+    activeInstallationsCount: number;
+  };
+  catalog: AdminMarketplaceCatalogItemView[];
+  officialMcpServers: AdminOfficialMcpServerView[];
+  installations: AdminMarketplaceInstallationView[];
+  skillsFeed: AdminSkillsFeedStatus;
 }
 
 export async function adminFetch<T>(
