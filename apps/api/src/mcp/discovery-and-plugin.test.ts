@@ -287,6 +287,8 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     expect(readWidget.result?.contents?.[0]?.text).toContain("window.openai");
     expect(readWidget.result?.contents?.[0]?.text).toContain("ui/notifications/tool-result");
     expect(readWidget.result?.contents?.[0]?.text).toContain("ui/initialize");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("initializeResult.hostCapabilities.serverTools");
+    expect(readWidget.result?.contents?.[0]?.text).toContain('mcp-app-server-tools-unsupported');
     expect(readWidget.result?.contents?.[0]?.text).toContain('tools/call');
     expect(readWidget.result?.contents?.[0]?.text).toContain('id="refresh"');
     expect(readWidget.result?.contents?.[0]?.text).toContain("bindRefresh");
