@@ -147,7 +147,7 @@ export interface McpToolGroupRecord {
   requiresApproval: boolean;
 }
 
-export type ApprovalStatus = "pending" | "approved" | "rejected";
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "cancelled";
 export type ApprovalDuration = "once" | "for_1h" | "always";
 
 export interface ApprovalExecutionPayload {
