@@ -2212,7 +2212,7 @@ async function executeTool(
     if (!deviceId || !toolName) return textResult("deviceId and toolName are required.", true);
     const device = await store.getDevice(uid, deviceId);
     if (!device) return textResult("Device not found.", true);
-    if (device.policy.mode === "full") {
+    if (device.policy?.mode === "full") {
       return textResult({
         requiresApproval: false,
         status: "not_required",
