@@ -60,6 +60,8 @@ func main() {
 		err = cmdRun()
 	case "status":
 		err = cmdStatus()
+	case "policy":
+		err = cmdPolicy(args)
 	case "doctor":
 		err = cmdDoctor()
 	case "service":
@@ -98,6 +100,7 @@ Commands:
   key-verify      Run an Ed25519 public-key challenge verification against the server
   run             Connect outbound WSS relay, run local scheduler, and execute MCP tools
   status          Display stored device credentials, key fingerprint, and policy mode
+  policy          Inspect or locally accept cloud policy (show|accept-cloud|reset-read-only)
   doctor          Verify local config, identity key, metrics, and server connectivity
   service         Manage background service (install|start|stop|restart|status|uninstall)
   token           Update stored agent credential (set)
