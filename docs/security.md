@@ -7,7 +7,7 @@
 - Pairing codes are short-lived, one-time and rate-limited.
 - Per-device credentials are revocable and stored hashed or in OS secret storage.
 - TLS for all network paths; strict tenant isolation. The Agent client permits plaintext WebSocket only for localhost development endpoints.
-- Destructive, privileged and broad filesystem actions require explicit approval. The Agent transport does not trust a cloud-supplied `approvalGranted` boolean; approval-gated operations remain denied until a locally verifiable approval proof is implemented.
+- Restricted device policies enforce their configured approval requirements; Full device policy suppresses and cancels pending approval requests by explicit owner choice. Full mode does not bypass unknown-risk denial, shell-disabled checks, blocked commands, command/path allowlists, tenant binding, transport validation, or SSRF protections. The Agent transport does not trust a cloud-supplied `approvalGranted` boolean; approval-gated operations outside Full mode remain denied until a locally verifiable approval proof is implemented.
 - Bound command duration, output and resources; never interpolate untrusted shell strings.
 - Do not persist raw terminal output by default; redact secrets from logs.
 
