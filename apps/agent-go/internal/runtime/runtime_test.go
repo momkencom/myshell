@@ -416,6 +416,33 @@ func TestProxyRequestBlocksLocalAndMetadataByDefault(t *testing.T) {
 	}
 }
 
+func TestExecuteAllowsLoopbackProxyOnlyForInternalTunnelSource(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("loopback-ok"))
+	}))
+	defer server.Close()
+
+	input := ExecutionInput{
+		ToolName: "proxy.http_request",
+		ToolGroup: "proxy",
+		Risk: "read",
+		Policy: config.DevicePolicy{Mode: "full"},
+		URL: server.URL,
+		Content: `{"method":"GET"}`,
+		Source: "internal",
+	}
+	allowed := Execute(input)
+	if !allowed.Allowed || !strings.Contains(allowed.Output, "loopback-ok") {
+		t.Fatalf("internal device-tunnel proxy request should reach loopback: %+v", allowed)
+	}
+
+	input.Source = "mcp"
+	denied := Execute(input)
+	if denied.Allowed || denied.Reason != "ssrf-blocked-host" {
+		t.Fatalf("non-internal proxy request must remain blocked: %+v", denied)
+	}
+}
+
 func TestProxyRequestLoopbackModeRejectsNonLoopbackAndMetadata(t *testing.T) {
 	for _, target := range []string{
 		"http://example.com/mcp",
