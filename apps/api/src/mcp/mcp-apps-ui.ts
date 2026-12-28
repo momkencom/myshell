@@ -145,8 +145,23 @@ const SHARED_BRIDGE = `
       if (status) status.textContent = "";
       try {
         var response = await callMcpTool(toolName, args);
-        var data = response && response.structuredContent ? response.structuredContent : response;
-        if (data && data.result && data.result.structuredContent) data = data.result.structuredContent;
+        var data = response && response.result ? response.result : response;
+        if (data && data.isError) throw new Error("mcp-tool-call-failed");
+        if (data && data.structuredContent && typeof data.structuredContent === "object") {
+          data = data.structuredContent;
+        } else if (data && Array.isArray(data.content)) {
+          var textBlock = data.content.find(function(item) {
+            return item && item.type === "text" && typeof item.text === "string";
+          });
+          if (textBlock) {
+            try {
+              var parsed = JSON.parse(textBlock.text);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
+            } catch (_) {
+              // Keep the original result when the text block is not JSON.
+            }
+          }
+        }
         if (typeof activeRenderer === "function") activeRenderer(data || {});
         if (status) status.textContent = "Updated";
       } catch (_) {
