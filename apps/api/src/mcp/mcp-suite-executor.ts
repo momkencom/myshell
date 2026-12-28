@@ -268,6 +268,10 @@ async function checkTrustOrRequestApproval(params: {
   targetPath?: string;
   reason: string;
 }): Promise<McpToolResult | null> {
+  // Full device policy is the owner's explicit no-approval tier. The Agent still
+  // enforces blocked commands, path boundaries, shell state, and local ceilings.
+  if (params.device?.policy.mode === "full") return null;
+
   const trustLevel = await getEffectiveTrustLevel(params.store, params.uid, params.device);
   const granted = await hasActiveGrant(
     params.uid,
