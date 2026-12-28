@@ -418,6 +418,61 @@ describe("authenticated MyShell MCP Streamable HTTP endpoint", () => {
     expect(schJson.result?.content?.[0]?.text).toContain("/schedules?confirm=sch-789");
   });
 
+  it("does not create an approval request for a Full policy device", async () => {
+    const fullDevice = {
+      ...device,
+      policy: {
+        mode: "full",
+        shellEnabled: true,
+        allowedPaths: ["/srv/work"],
+        blockedCommands: ["rm -rf /"],
+        requireApprovalFor: ["write", "destructive", "privileged"],
+      },
+    } as TestDevice;
+    const createApproval = vi.fn();
+    const store = {
+      verifyMcpToken: async (token: string) => token === "valid-token"
+        ? { token: { name: "Full Policy Client", scopes: ["approvals:request"] }, userUid: "user-a" }
+        : undefined,
+      listDevices: async () => [fullDevice],
+      getDevice: async (_u: string, id: string) => id === fullDevice.id ? fullDevice : undefined,
+      createManualApprovalRequest: createApproval,
+    } as unknown as MyShellStore;
+
+    const app = express();
+    app.use("/mcp", createMcpHttpHandler(store));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    activeServer = server;
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const endpoint = `http://127.0.0.1:${address.port}/mcp`;
+
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers({ "MCP-Protocol-Version": "2025-11-25" }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 12,
+        method: "tools/call",
+        params: {
+          name: "myshell.request_approval",
+          arguments: { deviceId: fullDevice.id, toolName: "terminal.exec", risk: "privileged" },
+        },
+      }),
+    });
+    const body = await response.json() as {
+      result?: { structuredContent?: Record<string, unknown> };
+    };
+    expect(response.status).toBe(200);
+    expect(body.result?.structuredContent).toMatchObject({
+      requiresApproval: false,
+      status: "not_required",
+      reason: "full-policy",
+    });
+    expect(createApproval).not.toHaveBeenCalled();
+  });
+
   it("uses forwarded host and proto for clickable approval links in chat output", async () => {
     const store = {
       verifyMcpToken: async (token: string) => token === "valid-token"
