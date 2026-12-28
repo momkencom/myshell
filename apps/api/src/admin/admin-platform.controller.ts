@@ -36,6 +36,7 @@ import {
   deleteAdminService,
   deleteAdminSqliteBackup,
   getAdminBackupDownloadPath,
+  getAdminConfigStatus,
   getAdminPlatformOverview,
   inspectAdminTableRecords,
   listAdminSqliteBackups,
@@ -72,6 +73,11 @@ export class AdminPlatformController {
   @Get("overview")
   async overview() {
     return getAdminPlatformOverview(this.getLiveDeviceIds());
+  }
+
+  @Get("config-status")
+  configStatus() {
+    return getAdminConfigStatus();
   }
 
   @Get("devices")

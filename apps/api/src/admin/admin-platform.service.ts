@@ -911,3 +911,187 @@ export async function listAdminStreamSnapshot(
     timestamp: nowIso,
   };
 }
+
+export type ConfigVariableGroup =
+  | "core"
+  | "security"
+  | "browser"
+  | "agent"
+  | "mcp-toolkit"
+  | "oauth"
+  | "marketplace";
+
+export interface ConfigVariableStatus {
+  key: string;
+  group: ConfigVariableGroup;
+  configured: boolean;
+  sensitive: boolean;
+  displayValue?: string;
+}
+
+function inspectGoAgentBinary(): {
+  found: boolean;
+  executable: boolean;
+  source: "env" | "repo" | "system" | "missing";
+} {
+  const check = (candidate: string, source: "env" | "repo" | "system") => {
+    try {
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return null;
+      let executable = false;
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        executable = true;
+      } catch {
+        executable = false;
+      }
+      return { found: true, executable, source };
+    } catch {
+      return null;
+    }
+  };
+
+  const envBin = process.env["MYSHELL_AGENT_BINARY"]?.trim();
+  if (envBin) {
+    return check(envBin, "env") ?? { found: false, executable: false, source: "missing" };
+  }
+
+  const repoRoots = [
+    ...new Set([
+      process.cwd(),
+      path.resolve(process.cwd(), "../.."),
+      path.resolve(process.cwd(), "../../.."),
+    ]),
+  ];
+  for (const root of repoRoots) {
+    for (const rel of [
+      ["apps", "agent-go", "myshell-agent"],
+      ["apps", "agent-go", "bin", "myshell-agent"],
+    ]) {
+      const hit = check(path.join(root, ...rel), "repo");
+      if (hit) return hit;
+    }
+  }
+  const sysHit = check("/usr/local/bin/myshell-agent", "system");
+  if (sysHit) return sysHit;
+  return { found: false, executable: false, source: "missing" };
+}
+
+function varEntry(
+  key: string,
+  group: ConfigVariableGroup,
+  sensitive: boolean,
+  fallback?: string,
+): ConfigVariableStatus {
+  const raw = process.env[key]?.trim();
+  const configured = Boolean(raw);
+  if (sensitive) {
+    return { key, group, configured, sensitive: true };
+  }
+  const value = raw || fallback;
+  return {
+    key,
+    group,
+    configured,
+    sensitive: false,
+    ...(value ? { displayValue: value } : {}),
+  };
+}
+
+export function getAdminConfigStatus() {
+  const { dbPath, dbSizeBytes } = resolveSqliteFileSizeBytes();
+  const oauthProviders = listOAuthProviderStatuses();
+  const agentBinary = inspectGoAgentBinary();
+  const nodeEnv = process.env["NODE_ENV"]?.trim() || "development";
+  const port = process.env["PORT"]?.trim() || "3000";
+  const appUrl = process.env["APP_URL"]?.trim() || "http://localhost:3000";
+  const sessionCookieName = process.env["SESSION_COOKIE_NAME"]?.trim() || "myshell_session";
+  const readonlyMode = process.env["MYSHELL_READONLY"]?.trim().toLowerCase() === "true";
+
+  const variables: ConfigVariableStatus[] = [
+    varEntry("NODE_ENV", "core", false, nodeEnv),
+    varEntry("PORT", "core", false, port),
+    varEntry("APP_URL", "core", false, appUrl),
+    varEntry("SESSION_COOKIE_NAME", "core", false, sessionCookieName),
+    {
+      key: "SQLITE_PATH",
+      group: "core",
+      configured: Boolean(process.env["SQLITE_PATH"]?.trim()),
+      sensitive: false,
+      displayValue: dbPath,
+    },
+    varEntry("DATABASE_URL", "core", true),
+
+    varEntry("MYSHELL_VAULT_KEY", "security", true),
+    varEntry("MYSHELL_BACKUP_KEY", "security", true),
+    varEntry("MYSHELL_READONLY", "security", false, "false"),
+    varEntry("MYSHELL_AGENT_WS_POP_REQUIRED", "security", false, "false"),
+
+    varEntry("MYSHELL_ALLOW_LOCAL_BROWSER", "browser", false),
+    varEntry("PLAYWRIGHT_EXECUTABLE_PATH", "browser", false),
+
+    varEntry("MYSHELL_ALLOW_HOST_DEVICE", "agent", false, "false"),
+    varEntry("MYSHELL_DISABLE_HOST_AUTO_CONNECT", "agent", false, "false"),
+    varEntry("MYSHELL_AGENT_BINARY", "agent", false),
+    varEntry("MYSHELL_LATEST_AGENT_VERSION", "agent", false),
+    varEntry("MYSHELL_AGENT_NPM_PACKAGE", "agent", false),
+    varEntry("MYSHELL_AGENT_GITHUB_REPO", "agent", false),
+    varEntry("MYSHELL_AGENT_RELEASE_TAG", "agent", false),
+
+    varEntry("MCP_TOOLKIT_HOST", "mcp-toolkit", false, "127.0.0.1"),
+    varEntry("MCP_TOOLKIT_PORT", "mcp-toolkit", false, "3090"),
+    varEntry("MCP_TOOLKIT_TOKEN", "mcp-toolkit", true),
+    varEntry("MYSHELL_API_URL", "mcp-toolkit", false, "http://127.0.0.1:3000"),
+    varEntry("MYSHELL_API_TOKEN", "mcp-toolkit", true),
+    varEntry("MYSHELL_MCP_TOKEN", "mcp-toolkit", true),
+    varEntry("MYSHELL_SKILLS_DIR", "mcp-toolkit", false),
+
+    varEntry("GITHUB_CLIENT_ID", "oauth", false),
+    varEntry("GITHUB_CLIENT_SECRET", "oauth", true),
+    varEntry("GITHUB_APP_ID", "oauth", false),
+    varEntry("GITHUB_APP_SLUG", "oauth", false),
+    varEntry("GITHUB_APP_PRIVATE_KEY", "oauth", true),
+    varEntry("GITLAB_CLIENT_ID", "oauth", false),
+    varEntry("GITLAB_CLIENT_SECRET", "oauth", true),
+    varEntry("SLACK_CLIENT_ID", "oauth", false),
+    varEntry("SLACK_CLIENT_SECRET", "oauth", true),
+    varEntry("LINEAR_CLIENT_ID", "oauth", false),
+    varEntry("LINEAR_CLIENT_SECRET", "oauth", true),
+    varEntry("NOTION_CLIENT_ID", "oauth", false),
+    varEntry("NOTION_CLIENT_SECRET", "oauth", true),
+    varEntry("DISCORD_CLIENT_ID", "oauth", false),
+    varEntry("DISCORD_CLIENT_SECRET", "oauth", true),
+    varEntry("GOOGLE_CLIENT_ID", "oauth", false),
+    varEntry("GOOGLE_CLIENT_SECRET", "oauth", true),
+
+    varEntry("SKILLS_SH_API_TOKEN", "marketplace", true),
+    varEntry("VERCEL_OIDC_TOKEN", "marketplace", true),
+  ];
+
+  return {
+    checkedAt: new Date().toISOString(),
+    runtime: {
+      nodeVersion: process.version,
+      uptimeSeconds: Math.floor(process.uptime()),
+      nodeEnv,
+      port,
+      readonlyMode,
+      appUrl,
+      sessionCookieName,
+      databaseFilename: dbPath,
+      databaseSizeBytes: dbSizeBytes,
+      vaultKeySource: getVaultKeySource(),
+      vaultKeyConfigured: Boolean(process.env["MYSHELL_VAULT_KEY"]?.trim()),
+      agentBinaryFound: agentBinary.found,
+      agentBinaryExecutable: agentBinary.executable,
+      agentBinarySource: agentBinary.source,
+    },
+    oauthProviders: oauthProviders.map((p) => ({
+      appId: p.appId,
+      name: p.name ?? p.appId,
+      configured: p.configured,
+      source: p.source ?? "missing",
+    })),
+    variables,
+  };
+}
+

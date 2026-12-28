@@ -36,6 +36,7 @@ import {
   RotateCcw,
   Search,
   Server,
+  Settings2,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -87,6 +88,7 @@ import { DevicesOverviewSection } from "./devices-overview-section";
 import { TelemetrySection } from "./telemetry-section";
 import { CommandPalette } from "./command-palette";
 import { AllowedRootsSection } from "./allowed-roots-section";
+import { GeneralConfigSection } from "./general-config-section";
 
 export type NavTab =
   | "overview"
@@ -102,6 +104,7 @@ export type NavTab =
   | "env"
   | "audit"
   | "allowedRoots"
+  | "generalConfig"
   | "users";
 
 const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
@@ -117,6 +120,7 @@ const TAB_ROUTES: Record<Exclude<NavTab, "deviceDetail">, string> = {
   env: "/env",
   audit: "/audit",
   allowedRoots: "/settings/allowed-roots",
+  generalConfig: "/settings/general",
   users: "/accounts",
 };
 
@@ -152,6 +156,7 @@ function resolveTabFromPath(pathname: string): {
   if (pathname === "/env") return { tab: "env" };
   if (pathname === "/audit") return { tab: "audit" };
   if (pathname === "/settings/allowed-roots") return { tab: "allowedRoots" };
+  if (pathname === "/settings/general") return { tab: "generalConfig" };
   if (pathname === "/mcp-servers") return { tab: "mcpServers" };
   if (pathname === "/connections" || pathname === "/services") return { tab: "connections" };
   if (pathname === "/mcp" || pathname === "/mcp-connections") return { tab: "mcpConnections" };
@@ -715,6 +720,7 @@ export function MyShellDashboard() {
         { id: "schedules", label: locale === "ar" ? "الجداول" : "Schedules", icon: CalendarClock },
         { id: "env", label: t.nav.env, icon: SlidersHorizontal },
         { id: "allowedRoots", label: locale === "ar" ? "النطاقات المسموحة" : "Allowed Roots", icon: FolderGit2 },
+        { id: "generalConfig", label: locale === "ar" ? "الإعدادات العامة" : "General Config", icon: Settings2 },
         { id: "audit", label: t.nav.audit, icon: FileCheck2 },
       ],
     },
@@ -796,6 +802,13 @@ export function MyShellDashboard() {
         locale === "ar"
           ? "إدارة مسارات نظام الملفات المسموح بها وتطبيقها على جميع الأجهزة."
           : "Manage permitted filesystem roots and enforce them across connected devices.",
+    },
+    generalConfig: {
+      title: locale === "ar" ? "الإعدادات العامة ومتغيرات التشغيل" : "General Configuration",
+      desc:
+        locale === "ar"
+          ? "عرض حالة متغيرات البيئة ومفتاح الخزنة وثنائي الوكيل وموفري OAuth دون كشف القيم السرية."
+          : "Inspect runtime flags, vault key source, Go agent readiness, and OAuth provider status without exposing secret values.",
     },
     users: {
       title: locale === "ar" ? "الحساب والأمان" : "Account & Security",
@@ -1858,6 +1871,7 @@ export function MyShellDashboard() {
                 {activeTab === "allowedRoots" && (
                   <AllowedRootsSection devices={overview.devices} onUpdated={fetchOverview} />
                 )}
+                {activeTab === "generalConfig" && <GeneralConfigSection />}
                 {activeTab === "audit" && (
                   <React.Suspense fallback={null}>
                     <AuditSection
