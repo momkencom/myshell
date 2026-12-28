@@ -370,20 +370,25 @@ describe("MCP Apps browser bridge", () => {
 
   async function openWidget(uri: string) {
     const page = await browser.newPage();
-    await page.addInitScript(() => {
+    await page.setContent('<iframe id="widget" title="MCP widget"></iframe>');
+    await page.evaluate(() => {
       (window as Window & { __hostMessages?: unknown[] }).__hostMessages = [];
-      window.postMessage = ((message: unknown) => {
-        (window as Window & { __hostMessages?: unknown[] }).__hostMessages?.push(message);
-      }) as typeof window.postMessage;
+      window.addEventListener("message", (event) => {
+        const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+        if (event.source !== widget?.contentWindow) return;
+        (window as Window & { __hostMessages?: unknown[] }).__hostMessages?.push(event.data);
+      });
     });
     const resource = MYSHELL_UI_RESOURCES.find((item) => item.uri === uri);
     if (!resource) throw new Error(`missing MCP Apps resource: ${uri}`);
-    await page.setContent(resource.html);
+    const frame = page.frames().find((candidate) => candidate.parentFrame() === page.mainFrame());
+    if (!frame) throw new Error("MCP widget iframe was not created");
+    await frame.setContent(resource.html);
     await page.waitForFunction(() =>
       ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
         .some((message) => message.method === "ui/initialize" && typeof message.id === "number"),
     );
-    return { page };
+    return { page, frame };
   }
 
   async function respondToInitialize(
@@ -396,15 +401,16 @@ describe("MCP Apps browser bridge", () => {
     });
     if (typeof requestId !== "number") throw new Error("ui/initialize request was not sent");
     await page.evaluate(({ id, capabilities }) => {
-      window.dispatchEvent(new MessageEvent("message", {
-        source: window.parent,
-        data: { jsonrpc: "2.0", id, result: { hostCapabilities: capabilities } },
-      }));
+      const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+      if (!widget?.contentWindow) throw new Error("MCP widget iframe is unavailable");
+      widget.contentWindow.postMessage({
+        jsonrpc: "2.0", id, result: { hostCapabilities: capabilities },
+      }, "*");
     }, { id: requestId, capabilities: hostCapabilities });
   }
 
   it("initializes with the host, ignores non-host messages, and refreshes rendered data", async () => {
-    const { page } = await openWidget("ui://myshell/device-fleet.html");
+    const { page, frame } = await openWidget("ui://myshell/device-fleet.html");
     try {
       const initializeId = await page.evaluate(() => {
         const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
@@ -412,13 +418,13 @@ describe("MCP Apps browser bridge", () => {
       });
       if (typeof initializeId !== "number") throw new Error("ui/initialize request was not sent");
 
-      await page.evaluate((id) => {
+      await frame.evaluate((id) => {
         window.dispatchEvent(new MessageEvent("message", {
           source: null,
           data: { jsonrpc: "2.0", id, result: { hostCapabilities: { serverTools: {} } } },
         }));
       }, initializeId);
-      await page.waitForTimeout(30);
+      await frame.waitForTimeout(30);
       expect(await page.evaluate(() =>
         ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
           .some((message) => message.method === "ui/notifications/initialized"),
@@ -430,7 +436,7 @@ describe("MCP Apps browser bridge", () => {
           .some((message) => message.method === "ui/notifications/initialized"),
       );
 
-      await page.getByRole("button", { name: "Refresh" }).click();
+      await frame.getByRole("button", { name: "Refresh" }).click();
       await page.waitForFunction(() =>
         ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
           .some((message) => message.method === "tools/call" && typeof message.id === "number"),
@@ -441,29 +447,28 @@ describe("MCP Apps browser bridge", () => {
       });
       if (typeof callId !== "number") throw new Error("tools/call request was not sent");
       await page.evaluate((id) => {
-        window.dispatchEvent(new MessageEvent("message", {
-          source: window.parent,
-          data: {
-            jsonrpc: "2.0",
-            id,
-            result: { structuredContent: { devices: [{ id: "browser-test-device", name: "Browser Test Device", status: "online" }] } },
-          },
-        }));
+        const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+        if (!widget?.contentWindow) throw new Error("MCP widget iframe is unavailable");
+        widget.contentWindow.postMessage({
+          jsonrpc: "2.0",
+          id,
+          result: { structuredContent: { devices: [{ id: "browser-test-device", name: "Browser Test Device", status: "online" }] } },
+        }, "*");
       }, callId);
-      await page.getByText("Browser Test Device").waitFor({ state: "visible" });
-      expect(await page.getByRole("status").innerText()).toBe("Updated");
+      await frame.getByText("Browser Test Device").waitFor({ state: "visible" });
+      expect(await frame.getByRole("status").innerText()).toBe("Updated");
     } finally {
       await page.close();
     }
   }, 30_000);
 
   it("fails closed when the host does not advertise serverTools", async () => {
-    const { page } = await openWidget("ui://myshell/device-fleet.html");
+    const { page, frame } = await openWidget("ui://myshell/device-fleet.html");
     try {
       await respondToInitialize(page, {});
-      await page.getByRole("button", { name: "Refresh" }).click();
-      await page.waitForFunction(() => document.getElementById("refresh-status")?.textContent === "Refresh unavailable or failed");
-      expect(await page.getByRole("status").innerText()).toBe("Refresh unavailable or failed");
+      await frame.getByRole("button", { name: "Refresh" }).click();
+      await frame.waitForFunction(() => document.getElementById("refresh-status")?.textContent === "Refresh unavailable or failed");
+      expect(await frame.getByRole("status").innerText()).toBe("Refresh unavailable or failed");
       expect(await page.evaluate(() =>
         ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
           .some((message) => message.method === "tools/call"),
