@@ -446,8 +446,10 @@ func Execute(input ExecutionInput) ExecutionOutput {
 	case "files.delete":
 		return finalize(filesDelete(input.Policy, input.Path))
 
-	case "proxy.probe", "proxy.http_request":
-		return finalize(proxyRequest(input.URL, input.Content))
+	case "proxy.probe":
+		return finalize(proxyRequest(input.URL, input.Content, false))
+	case "proxy.http_request":
+		return finalize(proxyRequest(input.URL, input.Content, input.Source == "internal"))
 
 	case "tunnel.open":
 		if input.TunnelManager == nil {
@@ -780,11 +782,34 @@ func filesDelete(policy config.DevicePolicy, rawPath string) ExecutionOutput {
 	return ExecutionOutput{Allowed: true, Reason: "permitted", Output: string(out)}
 }
 
-func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
+// validateTunnelProxyURL permits only literal loopback IPs. It intentionally does not
+// allow RFC1918/LAN hosts, DNS names, metadata endpoints, or redirects off loopback.
+func validateTunnelProxyURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return errors.New("invalid-proxy-url")
+	}
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
+		return errors.New("unsupported-url-scheme")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil || !ip.IsLoopback() {
+		return errors.New("ssrf-blocked-host")
+	}
+	return nil
+}
+
+func proxyRequest(rawURL string, rawPayload string, allowLoopback bool) ExecutionOutput {
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		return ExecutionOutput{Allowed: false, Reason: "invalid-proxy-url"}
 	}
-	if err := validateOutboundURL(rawURL, "MYSHELL_ALLOW_LOCAL_PROXY"); err != nil {
+	validate := func(target string) error {
+		if allowLoopback {
+			return validateTunnelProxyURL(target)
+		}
+		return validateOutboundURL(target, "")
+	}
+	if err := validate(rawURL); err != nil {
 		return ExecutionOutput{Allowed: false, Reason: err.Error()}
 	}
 	var payload struct {
@@ -827,7 +852,7 @@ func proxyRequest(rawURL string, rawPayload string) ExecutionOutput {
 			if len(via) >= 5 {
 				return errors.New("too-many-redirects")
 			}
-			return validateOutboundURL(nextReq.URL.String(), "MYSHELL_ALLOW_LOCAL_PROXY")
+			return validate(nextReq.URL.String())
 		},
 	}
 	resp, err := client.Do(req)
