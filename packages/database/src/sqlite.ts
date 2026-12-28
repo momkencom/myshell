@@ -474,7 +474,7 @@ export class MyShellSqliteRepository {
         .set({
           status: "cancelled",
           resolvedAt: now,
-          reason: "cancelled-by-full-policy",
+          reason: "Device policy is Full; approval is no longer required.",
         })
         .where(and(
           eq(approvalRequests.userUid, userUid),
