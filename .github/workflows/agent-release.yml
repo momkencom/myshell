@@ -35,9 +35,10 @@ jobs:
           cache-dependency-path: apps/agent-go/go.sum
       - name: Validate release tag
         shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag || github.ref_name }}"
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-go$ ]] || { echo "Invalid agent release tag: $TAG"; exit 1; }
       - name: Test agent
         working-directory: apps/agent-go
@@ -123,10 +124,10 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
           mkdir -p dist
           tar -C apps/agent-go -czf dist/myshell-agent-go-src.tar.gz .
           (
