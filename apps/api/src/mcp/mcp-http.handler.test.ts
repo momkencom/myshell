@@ -21,6 +21,13 @@ const device: TestDevice = {
   lastHeartbeatAt: "2026-12-23T00:00:00.000Z",
   enrolledAt: "2026-12-01T00:00:00.000Z",
   liveTunnelConnected: true,
+  policy: {
+    mode: "restricted",
+    shellEnabled: true,
+    allowedPaths: ["/srv/work"],
+    blockedCommands: [],
+    requireApprovalFor: ["write", "destructive", "privileged"],
+  },
 } as unknown as TestDevice;
 
 async function createServer(scopes = ["devices:read"]) {
