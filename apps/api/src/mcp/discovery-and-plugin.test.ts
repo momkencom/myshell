@@ -286,6 +286,21 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     })) as { result?: { contents?: Array<{ mimeType: string; text: string; _meta?: Record<string, unknown> }> } };
     expect(readWidget.result?.contents?.[0]?.text).toContain("window.openai");
     expect(readWidget.result?.contents?.[0]?.text).toContain("ui/notifications/tool-result");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("ui/initialize");
+    expect(readWidget.result?.contents?.[0]?.text).toContain('tools/call');
+    expect(readWidget.result?.contents?.[0]?.text).toContain('id="refresh"');
+    expect(readWidget.result?.contents?.[0]?.text).toContain("bindRefresh");
+    for (const uri of ["ui://myshell/discovery-review.html", "ui://myshell/health-checks.html"]) {
+      const widget = (await post({
+        jsonrpc: "2.0",
+        id: uri.includes("discovery") ? 40 : 41,
+        method: "resources/read",
+        params: { uri },
+      })) as { result?: { contents?: Array<{ text: string }> } };
+      expect(widget.result?.contents?.[0]?.text).toContain("ui/initialize");
+      expect(widget.result?.contents?.[0]?.text).toContain('tools/call');
+      expect(widget.result?.contents?.[0]?.text).toContain('id="refresh"');
+    }
     expect(readWidget.result?.contents?.[0]?._meta?.["openai/widgetCSP"]).toBeTruthy();
 
     const promptsList = (await post({ jsonrpc: "2.0", id: 5, method: "prompts/list" })) as {
