@@ -1,5 +1,5 @@
-import { MyShellDashboard } from "@/components/dashboard/myshell-dashboard";
+import { redirect } from "next/navigation";
 
-export default function MarketplacePage() {
-  return <MyShellDashboard />;
+export default function MarketplacePage(): never {
+  redirect("/console");
 }

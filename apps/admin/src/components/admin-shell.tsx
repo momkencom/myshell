@@ -23,7 +23,6 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  Store,
   Sun,
   Users,
   X,
@@ -45,7 +44,6 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/subscriptions", labelEn: "Plans & Quotas", labelAr: "الاشتراكات والحدود", icon: CreditCard },
   { href: "/logs", labelEn: "Logs & Audit", labelAr: "السجلات والتدقيق", icon: ScrollText },
   { href: "/security", labelEn: "Security & Approvals", labelAr: "الأمان والموافقات", icon: ShieldCheck },
-  { href: "/marketplace", labelEn: "Marketplace", labelAr: "المتجر", icon: Store },
   { href: "/oauth", labelEn: "OAuth Providers", labelAr: "مزودو OAuth", icon: KeyRound },
   { href: "/config", labelEn: "Config Status", labelAr: "حالة الإعدادات", icon: Settings2 },
 ];
