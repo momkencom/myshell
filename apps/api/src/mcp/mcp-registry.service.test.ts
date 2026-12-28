@@ -8,6 +8,7 @@ import { executeRemoteMcpTool, executeApprovedRemoteMcpTool, executeRemoteReadOn
 
 const uid = "mcp-api-registry-user";
 beforeEach(() => {
+  process.env["MYSHELL_VAULT_KEY"] ??= "test-mcp-vault-key-for-encrypted-header-regressions";
   fetchDirectServiceMock.mockReset();
   db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
 });
@@ -189,6 +190,48 @@ describe("remote MCP discovery service", () => {
     const grantedExecution = await executeRemoteMcpTool(uid, server.id, tool.id, { value: "second safe update" });
     expect(grantedExecution.executionId).toBeTruthy();
     expect(fetchDirectServiceMock.mock.calls.filter((call) => JSON.parse((call[1] as { body: string }).body).method === "tools/call")).toHaveLength(2);
+  });
+
+  it("sends an encrypted API key custom header on every MCP request", async () => {
+    const apiKeys: string[] = [];
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; headers: Record<string, string> }) => {
+      apiKeys.push(Object.entries(input.headers).find(([name]) => name.toLowerCase() === "x-api-key")?.[1] ?? "");
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({
+      userUid: uid, name: "api-key-auth-test", transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp", headers: [{ name: "X-API-Key", value: "api-key-secret" }],
+    })!;
+    await refreshRemoteMcpServer(uid, server.id);
+    expect(apiKeys).toEqual(["api-key-secret", "api-key-secret", "api-key-secret"]);
+  });
+
+  it("sends Basic Authorization through encrypted custom headers without overriding it with Bearer", async () => {
+    const authorization: string[] = [];
+    fetchDirectServiceMock.mockImplementation(async (_url: string, input: { body: string; headers: Record<string, string> }) => {
+      authorization.push(Object.entries(input.headers).find(([name]) => name.toLowerCase() === "authorization")?.[1] ?? "");
+      const rpc = JSON.parse(input.body) as { method: string; id?: number };
+      if (rpc.method === "initialize") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-11-25" } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      if (rpc.method === "notifications/initialized") return { response: new Response(null, { status: 202 }), truncated: false };
+      if (rpc.method === "tools/list") return { response: new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { tools: [] } }), { status: 200, headers: { "content-type": "application/json" } }), truncated: false };
+      throw new Error("unexpected-method");
+    });
+    const server = registerMcpServer({
+      userUid: uid, name: "basic-auth-test", transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+      credentialRef: "vault:/mcp/fallback",
+      headers: [{ name: "Authorization", value: "Basic dXNlcjpwYXNzd29yZA==" }],
+    })!;
+    await refreshRemoteMcpServer(uid, server.id, async () => "fallback-bearer-token");
+    expect(authorization).toEqual([
+      "Basic dXNlcjpwYXNzd29yZA==",
+      "Basic dXNlcjpwYXNzd29yZA==",
+      "Basic dXNlcjpwYXNzd29yZA==",
+    ]);
   });
 
 });
