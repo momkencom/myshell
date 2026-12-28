@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import express from "express";
 import http from "node:http";
 import { db, users, devices, discoveredAssets, deviceTaskRuns } from "@myshell/database";
@@ -6,6 +6,8 @@ import { eq } from "drizzle-orm";
 import { DiscoveryController } from "./discovery.controller.js";
 import { buildClientSetupConfigs, buildPluginManifests, buildPluginZipBuffer } from "./openai-plugin-pack.js";
 import { createMcpHttpHandler } from "./mcp-http.handler.js";
+import { chromium } from "playwright";
+import { MYSHELL_UI_RESOURCES } from "./mcp-apps-ui.js";
 import type { MyShellStore } from "../store/myshell.store.js";
 
 const TEST_UID = "user-discovery-test";
@@ -286,6 +288,28 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     })) as { result?: { contents?: Array<{ mimeType: string; text: string; _meta?: Record<string, unknown> }> } };
     expect(readWidget.result?.contents?.[0]?.text).toContain("window.openai");
     expect(readWidget.result?.contents?.[0]?.text).toContain("ui/notifications/tool-result");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("ui/initialize");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("initializeResult.hostCapabilities.serverTools");
+    expect(readWidget.result?.contents?.[0]?.text).toContain('mcp-app-server-tools-unsupported');
+    expect(readWidget.result?.contents?.[0]?.text).toContain('tools/call');
+    expect(readWidget.result?.contents?.[0]?.text).toContain('id="refresh"');
+    expect(readWidget.result?.contents?.[0]?.text).toContain("bindRefresh");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("normalizeToolOutput(payload)");
+    expect(readWidget.result?.contents?.[0]?.text).toContain("deliver(d.params)");
+    expect(readWidget.result?.contents?.[0]?.text).toContain('data.isError');
+    expect(readWidget.result?.contents?.[0]?.text).toContain('Array.isArray(data.content)');
+    expect(readWidget.result?.contents?.[0]?.text).toContain('JSON.parse(textBlock.text)');
+    for (const uri of ["ui://myshell/discovery-review.html", "ui://myshell/health-checks.html"]) {
+      const widget = (await post({
+        jsonrpc: "2.0",
+        id: uri.includes("discovery") ? 40 : 41,
+        method: "resources/read",
+        params: { uri },
+      })) as { result?: { contents?: Array<{ text: string }> } };
+      expect(widget.result?.contents?.[0]?.text).toContain("ui/initialize");
+      expect(widget.result?.contents?.[0]?.text).toContain('tools/call');
+      expect(widget.result?.contents?.[0]?.text).toContain('id="refresh"');
+    }
     expect(readWidget.result?.contents?.[0]?._meta?.["openai/widgetCSP"]).toBeTruthy();
 
     const promptsList = (await post({ jsonrpc: "2.0", id: 5, method: "prompts/list" })) as {
@@ -326,4 +350,131 @@ describe("local discovery approval gate, task runs, plugin pack, and MCP Apps", 
     })) as { result?: { structuredContent?: { taskRuns?: unknown[] } } };
     expect(Array.isArray(callRuns.result?.structuredContent?.taskRuns)).toBe(true);
   });
+});
+
+
+describe("MCP Apps browser bridge", () => {
+  let browser: import("playwright").Browser;
+
+  beforeAll(async () => {
+    browser = await chromium.launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      timeout: 15_000,
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  async function openWidget(uri: string) {
+    const page = await browser.newPage();
+    await page.setContent('<iframe id="widget" title="MCP widget"></iframe>');
+    await page.evaluate(() => {
+      (window as Window & { __hostMessages?: unknown[] }).__hostMessages = [];
+      window.addEventListener("message", (event) => {
+        const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+        if (event.source !== widget?.contentWindow) return;
+        (window as Window & { __hostMessages?: unknown[] }).__hostMessages?.push(event.data);
+      });
+    });
+    const resource = MYSHELL_UI_RESOURCES.find((item) => item.uri === uri);
+    if (!resource) throw new Error(`missing MCP Apps resource: ${uri}`);
+    const frame = page.frames().find((candidate) => candidate.parentFrame() === page.mainFrame());
+    if (!frame) throw new Error("MCP widget iframe was not created");
+    await frame.setContent(resource.html);
+    await page.waitForFunction(() =>
+      ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
+        .some((message) => message.method === "ui/initialize" && typeof message.id === "number"),
+    );
+    return { page, frame };
+  }
+
+  async function respondToInitialize(
+    page: import("playwright").Page,
+    hostCapabilities: Record<string, unknown>,
+  ) {
+    const requestId = await page.evaluate(() => {
+      const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+      return messages.find((message) => message.method === "ui/initialize")?.id;
+    });
+    if (typeof requestId !== "number") throw new Error("ui/initialize request was not sent");
+    await page.evaluate(({ id, capabilities }) => {
+      const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+      if (!widget?.contentWindow) throw new Error("MCP widget iframe is unavailable");
+      widget.contentWindow.postMessage({
+        jsonrpc: "2.0", id, result: { hostCapabilities: capabilities },
+      }, "*");
+    }, { id: requestId, capabilities: hostCapabilities });
+  }
+
+  it("initializes with the host, ignores non-host messages, and refreshes rendered data", async () => {
+    const { page, frame } = await openWidget("ui://myshell/device-fleet.html");
+    try {
+      const initializeId = await page.evaluate(() => {
+        const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+        return messages.find((message) => message.method === "ui/initialize")?.id;
+      });
+      if (typeof initializeId !== "number") throw new Error("ui/initialize request was not sent");
+
+      await frame.evaluate((id) => {
+        window.dispatchEvent(new MessageEvent("message", {
+          source: null,
+          data: { jsonrpc: "2.0", id, result: { hostCapabilities: { serverTools: {} } } },
+        }));
+      }, initializeId);
+      await frame.waitForTimeout(30);
+      expect(await page.evaluate(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "ui/notifications/initialized"),
+      )).toBe(false);
+
+      await respondToInitialize(page, { serverTools: {} });
+      await page.waitForFunction(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "ui/notifications/initialized"),
+      );
+
+      await frame.getByRole("button", { name: "Refresh" }).click();
+      await page.waitForFunction(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [])
+          .some((message) => message.method === "tools/call" && typeof message.id === "number"),
+      );
+      const callId = await page.evaluate(() => {
+        const messages = (window as Window & { __hostMessages?: Array<{ method?: string; id?: number }> }).__hostMessages ?? [];
+        return messages.find((message) => message.method === "tools/call")?.id;
+      });
+      if (typeof callId !== "number") throw new Error("tools/call request was not sent");
+      await page.evaluate((id) => {
+        const widget = document.getElementById("widget") as HTMLIFrameElement | null;
+        if (!widget?.contentWindow) throw new Error("MCP widget iframe is unavailable");
+        widget.contentWindow.postMessage({
+          jsonrpc: "2.0",
+          id,
+          result: { structuredContent: { devices: [{ id: "browser-test-device", name: "Browser Test Device", status: "online" }] } },
+        }, "*");
+      }, callId);
+      await frame.getByText("Browser Test Device").waitFor({ state: "visible" });
+      expect(await frame.getByRole("status").innerText()).toBe("Updated");
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it("fails closed when the host does not advertise serverTools", async () => {
+    const { page, frame } = await openWidget("ui://myshell/device-fleet.html");
+    try {
+      await respondToInitialize(page, {});
+      await frame.getByRole("button", { name: "Refresh" }).click();
+      await frame.waitForFunction(() => document.getElementById("refresh-status")?.textContent === "Refresh unavailable or failed");
+      expect(await frame.getByRole("status").innerText()).toBe("Refresh unavailable or failed");
+      expect(await page.evaluate(() =>
+        ((window as Window & { __hostMessages?: Array<{ method?: string }> }).__hostMessages ?? [])
+          .some((message) => message.method === "tools/call"),
+      )).toBe(false);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 });

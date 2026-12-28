@@ -21,6 +21,22 @@ const PORT = Number(process.env["MCP_TOOLKIT_PORT"] ?? process.env["PORT"] ?? 30
 const REQUIRED_TOKEN = (process.env["MCP_TOOLKIT_TOKEN"] ?? "").trim();
 const HOST = process.env["MCP_TOOLKIT_HOST"] ?? (REQUIRED_TOKEN ? "0.0.0.0" : "127.0.0.1");
 
+/** Refuse an unauthenticated HTTP listener on any non-loopback interface. */
+export function assertSafeToolkitHttpBinding(host: string, token: string): void {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const octet = "(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
+  const isIpv4Loopback = new RegExp("^127\\." + octet + "\\." + octet + "\\." + octet + "$").test(normalized);
+  const isLoopback =
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1" ||
+    isIpv4Loopback;
+  if (!token.trim() && !isLoopback) {
+    throw new Error("mcp-toolkit-auth-required-for-non-loopback-bind");
+  }
+}
+
 export type ToolkitTransportMode = "http" | "stdio";
 
 export function parseToolkitTransportArg(
@@ -261,6 +277,7 @@ function getHeaderString(req: http.IncomingMessage, name: string): string | unde
 }
 
 export function createToolkitServer(): http.Server {
+  assertSafeToolkitHttpBinding(HOST, REQUIRED_TOKEN);
   const sessions = new Map<string, HttpSessionRecord>();
 
   const pruneSessions = () => {
