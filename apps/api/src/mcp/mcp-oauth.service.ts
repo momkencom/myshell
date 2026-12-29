@@ -61,7 +61,7 @@ function saveToken(serverId: string, userUid: string, token: string, refreshToke
   }).where(and(eq(mcpOAuthConfigs.userUid, userUid), eq(mcpOAuthConfigs.serverId, serverId))).run();
 }
 
-async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: string, clientSecret: string) {
+async function tokenRequest(endpoint: string, body: URLSearchParams) {
   const { response, truncated } = await fetchDirectService(endpoint, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
@@ -169,7 +169,9 @@ export function beginMcpOAuthAuthorization(userUid: string, serverId: string) {
   const url = new URL(config.authorizationEndpoint);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", config.clientId);
-  url.searchParams.set("redirect_uri", config.redirectUri);
+  const callbackUri = new URL(config.redirectUri);
+  callbackUri.searchParams.set("serverId", serverId);
+  url.searchParams.set("redirect_uri", callbackUri.toString());
   if (config.scopes) url.searchParams.set("scope", config.scopes);
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", challenge);
@@ -190,11 +192,11 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
   const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
     grant_type: "authorization_code",
     code,
-    redirect_uri: config.redirectUri ?? "",
+    redirect_uri: (() => { const callback = new URL(config.redirectUri ?? ""); callback.searchParams.set("serverId", serverId); return callback.toString(); })(),
     client_id: config.clientId,
     client_secret: clientSecret,
     code_verifier: verifier,
-  }), config.clientId, clientSecret);
+  }));
   saveToken(config.serverId, config.userUid, token.accessToken, token.refreshToken, token.expiresIn);
   db.update(mcpOAuthConfigs).set({ stateHash: null, codeVerifierCiphertext: null, codeVerifierIv: null, codeVerifierAuthTag: null })
     .where(eq(mcpOAuthConfigs.serverId, serverId)).run();
@@ -216,7 +218,7 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
       client_id: config.clientId,
       client_secret: clientSecret,
       ...(config.scopes ? { scope: config.scopes } : {}),
-    }), config.clientId, clientSecret);
+    }));
     saveToken(serverId, userUid, token.accessToken, token.refreshToken, token.expiresIn);
     return token.accessToken;
   }
