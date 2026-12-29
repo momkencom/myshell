@@ -5,6 +5,7 @@ vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectService
 import { db, mcpOAuthConfigs, registerMcpServer, users } from "@myshell/database";
 import {
   beginMcpOAuthAuthorization,
+  completeMcpOAuthAuthorization,
   configureMcpOAuth,
   getMcpOAuthAccessToken,
 } from "./mcp-oauth.service.js";
@@ -67,6 +68,37 @@ describe("per-server MCP OAuth configuration", () => {
     expect(url.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get("state")).toBeTruthy();
     expect(url.searchParams.get("redirect_uri")).toContain("serverId=" + server.id);
+  });
+
+  it("exchanges a PKCE code once and rejects state replay", async () => {
+    const server = registerMcpServer({
+      userUid: uid,
+      name: "oauth-pkce-callback",
+      transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+    })!;
+    configureMcpOAuth({
+      userUid: uid,
+      serverId: server.id,
+      grantType: "authorization_code",
+      tokenEndpoint: "https://identity.example.test/oauth/token",
+      authorizationEndpoint: "https://identity.example.test/oauth/authorize",
+      redirectUri: "https://shell.example.test/v1/mcp/oauth/callback",
+      clientId: "client-123",
+      clientSecret: "client-secret",
+    });
+    const authorization = await beginMcpOAuthAuthorization(uid, server.id);
+    const state = new URL(authorization.authorizationUrl).searchParams.get("state")!;
+    fetchDirectServiceMock.mockResolvedValue({
+      response: new Response(JSON.stringify({ access_token: "pkce-access-token", refresh_token: "pkce-refresh-token", expires_in: 1800 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+      truncated: false,
+    });
+    await expect(completeMcpOAuthAuthorization(server.id, "authorization-code", state)).resolves.toEqual({ connected: true });
+    await expect(completeMcpOAuthAuthorization(server.id, "authorization-code", state)).rejects.toThrow("mcp-oauth-state-invalid");
+    expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
   });
 
   it("uses client_secret_basic and reuses a cached client-credentials token", async () => {
