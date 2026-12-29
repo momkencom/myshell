@@ -1,14 +1,19 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { fetchDirectServiceMock } = vi.hoisted(() => ({ fetchDirectServiceMock: vi.fn() }));
+vi.mock("../proxy-transport.js", () => ({ fetchDirectService: fetchDirectServiceMock }));
 import { db, mcpOAuthConfigs, registerMcpServer, users } from "@myshell/database";
 import {
   beginMcpOAuthAuthorization,
   configureMcpOAuth,
+  getMcpOAuthAccessToken,
 } from "./mcp-oauth.service.js";
 
 const uid = "mcp-upstream-oauth-user";
 
 beforeEach(() => {
   process.env["MYSHELL_VAULT_KEY"] ??= "test-mcp-oauth-vault-key";
+  fetchDirectServiceMock.mockReset();
   db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
 });
 
@@ -62,6 +67,37 @@ describe("per-server MCP OAuth configuration", () => {
     expect(url.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get("state")).toBeTruthy();
     expect(url.searchParams.get("redirect_uri")).toContain("serverId=" + server.id);
+  });
+
+  it("uses client_secret_basic and reuses a cached client-credentials token", async () => {
+    const server = registerMcpServer({
+      userUid: uid,
+      name: "oauth-token-cache",
+      transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+    })!;
+    configureMcpOAuth({
+      userUid: uid,
+      serverId: server.id,
+      grantType: "client_credentials",
+      tokenEndpoint: "https://identity.example.test/oauth/token",
+      clientId: "client-123",
+      clientSecret: "client-secret",
+    });
+    fetchDirectServiceMock.mockResolvedValue({
+      response: new Response(JSON.stringify({ access_token: "access-token-value", token_type: "Bearer", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+      truncated: false,
+    });
+    await expect(getMcpOAuthAccessToken(uid, server.id)).resolves.toBe("access-token-value");
+    await expect(getMcpOAuthAccessToken(uid, server.id)).resolves.toBe("access-token-value");
+    expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
+    const request = fetchDirectServiceMock.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string };
+    expect(request.headers.authorization).toBe("Basic " + Buffer.from("client-123:client-secret").toString("base64"));
+    expect(request.body).toContain("grant_type=client_credentials");
+    expect(request.body).not.toContain("client-secret");
   });
 
   it("rejects OAuth configuration for another workspace's server", () => {
