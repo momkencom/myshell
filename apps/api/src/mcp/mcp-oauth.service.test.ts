@@ -29,7 +29,6 @@ describe("per-server MCP OAuth configuration", () => {
       clientSecret: "secret-value-not-stored-in-plain-text",
       scopes: "tools.read tools.write",
     });
-    const stored = db.select().from(mcpOAuthConfigs).where(mcpOAuthConfigs.serverId ? undefined as never : undefined as never).get();
     const config = db.select().from(mcpOAuthConfigs).all().find((row) => row.serverId === server.id);
     expect(config?.userUid).toBe(uid);
     expect(config?.clientSecretCiphertext).not.toBe("secret-value-not-stored-in-plain-text");
