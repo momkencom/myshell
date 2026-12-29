@@ -176,9 +176,7 @@ export function beginMcpOAuthAuthorization(userUid: string, serverId: string) {
   const url = new URL(config.authorizationEndpoint);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", config.clientId);
-  const callbackUri = new URL(config.redirectUri);
-  callbackUri.searchParams.set("serverId", serverId);
-  url.searchParams.set("redirect_uri", callbackUri.toString());
+  url.searchParams.set("redirect_uri", config.redirectUri);
   if (config.scopes) url.searchParams.set("scope", config.scopes);
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", challenge);
@@ -186,10 +184,11 @@ export function beginMcpOAuthAuthorization(userUid: string, serverId: string) {
   return { authorizationUrl: url.toString() };
 }
 
-export async function completeMcpOAuthAuthorization(serverId: string, code: string, state: string) {
+export async function completeMcpOAuthAuthorization(code: string, state: string) {
   if (!code || code.length > 4096 || !state || state.length > 256) throw new Error("invalid-mcp-oauth-callback");
-  const config = db.select().from(mcpOAuthConfigs).where(eq(mcpOAuthConfigs.serverId, serverId)).get();
   const stateHash = crypto.createHash("sha256").update(state).digest("hex");
+  const config = db.select().from(mcpOAuthConfigs).where(eq(mcpOAuthConfigs.stateHash, stateHash)).get();
+  const serverId = config?.serverId ?? "";
   if (!config || config.grantType !== "authorization_code" || !config.stateHash ||
       !crypto.timingSafeEqual(Buffer.from(stateHash), Buffer.from(config.stateHash)) ||
       !Number.isFinite(Date.parse(config.updatedAt)) || Date.now() - Date.parse(config.updatedAt) > 10 * 60_000) {
@@ -203,7 +202,7 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
   const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
     grant_type: "authorization_code",
     code,
-    redirect_uri: (() => { const callback = new URL(config.redirectUri ?? ""); callback.searchParams.set("serverId", serverId); return callback.toString(); })(),
+    redirect_uri: config.redirectUri ?? "",
     code_verifier: verifier,
     ...(!clientSecret ? { client_id: config.clientId } : {}),
   }), config.clientId, clientSecret);
