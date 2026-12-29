@@ -30,6 +30,7 @@ import {
 import { runStdioMcpSession } from "./mcp-stdio-client.js";
 import type { ApprovalRequestRecord, OperationRisk } from "@myshell/contracts";
 import { normalizeRemoteMcpToolDefinitions } from "./mcp-tool-discovery.js";
+import { getMcpOAuthAccessToken } from "./mcp-oauth.service.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 const MAX_TOOLS = 1000;
@@ -154,10 +155,16 @@ export type McpCredentialResolver = (userUid: string, credentialRef: string) => 
 
 async function resolveServerBearerToken(
   userUid: string,
+  serverId: string,
   credentialRef: string | null,
   oauthAccountId: string | null | undefined,
   resolver?: McpCredentialResolver,
 ): Promise<string | undefined> {
+  try {
+    return await getMcpOAuthAccessToken(userUid, serverId);
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "mcp-oauth-config-not-found") throw error;
+  }
   if (oauthAccountId) {
     const account = db
       .select({
@@ -304,7 +311,7 @@ export async function refreshRemoteMcpServer(userUid: string, serverId: string, 
     }
   }
 
-  const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, server.oauthAccountId, resolveCredential);
+  const bearerToken = await resolveServerBearerToken(userUid, server.id, server.credentialRef, server.oauthAccountId, resolveCredential);
   const customHeaders = resolveServerCustomHeaders(server.headersEncryptedJson);
 
   setMcpServerStatus(userUid, serverId, "connecting");
