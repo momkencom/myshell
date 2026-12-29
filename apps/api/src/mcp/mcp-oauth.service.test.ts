@@ -67,7 +67,7 @@ describe("per-server MCP OAuth configuration", () => {
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     expect(url.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get("state")).toBeTruthy();
-    expect(url.searchParams.get("redirect_uri")).toContain("serverId=" + server.id);
+    expect(url.searchParams.get("redirect_uri")).toBe("https://shell.example.test/v1/mcp/oauth/callback");
   });
 
   it("exchanges a PKCE code once and rejects state replay", async () => {
@@ -96,7 +96,7 @@ describe("per-server MCP OAuth configuration", () => {
       }),
       truncated: false,
     });
-    await expect(completeMcpOAuthAuthorization(server.id, "authorization-code", state)).resolves.toEqual({ connected: true });
+    await expect(completeMcpOAuthAuthorization("authorization-code", state)).resolves.toEqual({ connected: true });
     await expect(completeMcpOAuthAuthorization(server.id, "authorization-code", state)).rejects.toThrow("mcp-oauth-state-invalid");
     expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
   });
