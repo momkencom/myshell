@@ -97,7 +97,7 @@ describe("per-server MCP OAuth configuration", () => {
       truncated: false,
     });
     await expect(completeMcpOAuthAuthorization("authorization-code", state)).resolves.toEqual({ connected: true });
-    await expect(completeMcpOAuthAuthorization(server.id, "authorization-code", state)).rejects.toThrow("mcp-oauth-state-invalid");
+    await expect(completeMcpOAuthAuthorization("authorization-code", state)).rejects.toThrow("mcp-oauth-state-invalid");
     expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
   });
 
@@ -127,7 +127,7 @@ describe("per-server MCP OAuth configuration", () => {
     await expect(getMcpOAuthAccessToken(uid, server.id)).resolves.toBe("access-token-value");
     expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
     const request = fetchDirectServiceMock.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string };
-    expect(request.headers.authorization).toBe("Basic " + Buffer.from("client-123:client-secret").toString("base64"));
+    expect(request.headers.authorization).toBe("Basic " + Buffer.from(new URLSearchParams({ client_id: "client-123", client_secret: "client-secret" }).toString()).toString("base64"));
     expect(request.body).toContain("grant_type=client_credentials");
     expect(request.body).not.toContain("client-secret");
   });
