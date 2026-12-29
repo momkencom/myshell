@@ -41,6 +41,10 @@ function open(ciphertext: string | null, iv: string | null, authTag: string | nu
   return decryptSecretValue({ ciphertext, iv, authTag });
 }
 
+function formEncode(value: string): string {
+  return new URLSearchParams([["v", value]]).toString().slice(2);
+}
+
 function saveToken(serverId: string, userUid: string, token: string, refreshToken: string | undefined, expiresIn: number | undefined) {
   const access = seal(token);
   const refresh = refreshToken ? seal(refreshToken) : undefined;
@@ -67,7 +71,7 @@ async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: s
     headers: {
       accept: "application/json",
       "content-type": "application/x-www-form-urlencoded",
-      ...(clientSecret ? { authorization: "Basic " + Buffer.from(new URLSearchParams({ client_id: clientId, client_secret: clientSecret }).toString()).toString("base64") } : {}),
+      ...(clientSecret ? { authorization: "Basic " + Buffer.from(formEncode(clientId) + ":" + formEncode(clientSecret)).toString("base64") } : {}),
     },
     body: body.toString(),
     maxResponseBytes: 64 * 1024,
