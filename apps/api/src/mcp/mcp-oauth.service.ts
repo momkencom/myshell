@@ -224,7 +224,6 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     }
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "client_credentials",
-      client_id: config.clientId,
       ...(config.scopes ? { scope: config.scopes } : {}),
     }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken, token.expiresIn);
