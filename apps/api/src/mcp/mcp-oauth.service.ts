@@ -67,7 +67,7 @@ async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: s
     headers: {
       accept: "application/json",
       "content-type": "application/x-www-form-urlencoded",
-      ...(clientSecret ? { authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64") } : {}),
+      ...(clientSecret ? { authorization: "Basic " + Buffer.from(new URLSearchParams({ client_id: clientId, client_secret: clientSecret }).toString()).toString("base64") } : {}),
     },
     body: body.toString(),
     maxResponseBytes: 64 * 1024,
@@ -108,7 +108,7 @@ export function configureMcpOAuth(input: ConfigureMcpOAuthInput) {
   const tokenEndpoint = safeEndpoint(input.tokenEndpoint);
   const authorizationEndpoint = input.authorizationEndpoint ? safeEndpoint(input.authorizationEndpoint) : null;
   const redirectUri = input.redirectUri ? new URL(input.redirectUri).toString() : null;
-  if (redirectUri && ((new URL(redirectUri).protocol !== "https:" && new URL(redirectUri).hostname !== "localhost") || new URL(redirectUri).username || new URL(redirectUri).password || new URL(redirectUri).hash)) {
+  if (redirectUri && ((new URL(redirectUri).protocol !== "https:" && !(new URL(redirectUri).protocol === "http:" && new URL(redirectUri).hostname === "localhost")) || new URL(redirectUri).username || new URL(redirectUri).password || new URL(redirectUri).hash)) {
     throw new Error("invalid-mcp-oauth-redirect-uri");
   }
   const secret = input.clientSecret ? seal(input.clientSecret) : null;
