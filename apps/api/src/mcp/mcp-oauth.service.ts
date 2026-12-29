@@ -18,7 +18,7 @@ export interface ConfigureMcpOAuthInput {
   grantType: McpOAuthGrant;
   tokenEndpoint: string;
   clientId: string;
-  clientSecret: string;
+  clientSecret?: string;
   scopes?: string;
   authorizationEndpoint?: string;
   redirectUri?: string;
@@ -61,13 +61,13 @@ function saveToken(serverId: string, userUid: string, token: string, refreshToke
   }).where(and(eq(mcpOAuthConfigs.userUid, userUid), eq(mcpOAuthConfigs.serverId, serverId))).run();
 }
 
-async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: string, clientSecret: string) {
+async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: string, clientSecret?: string) {
   const { response, truncated } = await fetchDirectService(endpoint, {
     method: "POST",
     headers: {
       accept: "application/json",
       "content-type": "application/x-www-form-urlencoded",
-      authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
+      ...(clientSecret ? { authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64") } : {}),
     },
     body: body.toString(),
     maxResponseBytes: 64 * 1024,
@@ -102,13 +102,16 @@ export function configureMcpOAuth(input: ConfigureMcpOAuthInput) {
   if (input.grantType === "authorization_code" && (!input.authorizationEndpoint || !input.redirectUri)) {
     throw new Error("mcp-oauth-authorization-endpoint-and-redirect-required");
   }
+  if (!input.clientId.trim() || input.clientId.length > 512 || (input.clientSecret && input.clientSecret.length > 16_384) || (input.grantType === "client_credentials" && !input.clientSecret)) {
+    throw new Error("invalid-mcp-oauth-client-credentials");
+  }
   const tokenEndpoint = safeEndpoint(input.tokenEndpoint);
   const authorizationEndpoint = input.authorizationEndpoint ? safeEndpoint(input.authorizationEndpoint) : null;
   const redirectUri = input.redirectUri ? new URL(input.redirectUri).toString() : null;
-  if (redirectUri && new URL(redirectUri).protocol !== "https:" && new URL(redirectUri).hostname !== "localhost") {
+  if (redirectUri && ((new URL(redirectUri).protocol !== "https:" && new URL(redirectUri).hostname !== "localhost") || new URL(redirectUri).username || new URL(redirectUri).password || new URL(redirectUri).hash)) {
     throw new Error("invalid-mcp-oauth-redirect-uri");
   }
-  const secret = seal(input.clientSecret);
+  const secret = input.clientSecret ? seal(input.clientSecret) : null;
   const now = new Date().toISOString();
   db.insert(mcpOAuthConfigs).values({
     serverId: input.serverId,
@@ -117,9 +120,9 @@ export function configureMcpOAuth(input: ConfigureMcpOAuthInput) {
     tokenEndpoint,
     authorizationEndpoint,
     clientId: input.clientId.trim(),
-    clientSecretCiphertext: secret.ciphertext,
-    clientSecretIv: secret.iv,
-    clientSecretAuthTag: secret.authTag,
+    clientSecretCiphertext: secret?.ciphertext ?? null,
+    clientSecretIv: secret?.iv ?? null,
+    clientSecretAuthTag: secret?.authTag ?? null,
     scopes: (input.scopes ?? "").trim(),
     redirectUri,
     createdAt: now,
@@ -131,9 +134,9 @@ export function configureMcpOAuth(input: ConfigureMcpOAuthInput) {
       tokenEndpoint,
       authorizationEndpoint,
       clientId: input.clientId.trim(),
-      clientSecretCiphertext: secret.ciphertext,
-      clientSecretIv: secret.iv,
-      clientSecretAuthTag: secret.authTag,
+      clientSecretCiphertext: secret?.ciphertext ?? null,
+      clientSecretIv: secret?.iv ?? null,
+      clientSecretAuthTag: secret?.authTag ?? null,
       scopes: (input.scopes ?? "").trim(),
       redirectUri,
       accessTokenCiphertext: null,
@@ -192,12 +195,13 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
     throw new Error("mcp-oauth-state-invalid");
   }
   const verifier = open(config.codeVerifierCiphertext, config.codeVerifierIv, config.codeVerifierAuthTag);
-  const clientSecret = open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag);
+  const clientSecret = config.clientSecretCiphertext ? open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag) : undefined;
   const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
     grant_type: "authorization_code",
     code,
     redirect_uri: (() => { const callback = new URL(config.redirectUri ?? ""); callback.searchParams.set("serverId", serverId); return callback.toString(); })(),
     code_verifier: verifier,
+    ...(!clientSecret ? { client_id: config.clientId } : {}),
   }), config.clientId, clientSecret);
   saveToken(config.serverId, config.userUid, token.accessToken, token.refreshToken, token.expiresIn);
   db.update(mcpOAuthConfigs).set({ stateHash: null, codeVerifierCiphertext: null, codeVerifierIv: null, codeVerifierAuthTag: null })
@@ -209,14 +213,16 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
   const config = db.select().from(mcpOAuthConfigs)
     .where(and(eq(mcpOAuthConfigs.userUid, userUid), eq(mcpOAuthConfigs.serverId, serverId))).get();
   if (!config) throw new Error("mcp-oauth-config-not-found");
-  const clientSecret = open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag);
+  const clientSecret = config.clientSecretCiphertext ? open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag) : undefined;
   if (config.grantType === "client_credentials") {
     if (config.expiresAt && Date.parse(config.expiresAt) > Date.now() + 60_000 &&
         config.accessTokenCiphertext && config.accessTokenIv && config.accessTokenAuthTag) {
-      return open(config.accessTokenCiphertext, config.accessTokenIv, config.accessTokenAuthTag);
+      if (config.expiresAt && Date.parse(config.expiresAt) <= Date.now()) throw new Error("mcp-oauth-token-expired");
+  return open(config.accessTokenCiphertext, config.accessTokenIv, config.accessTokenAuthTag);
     }
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "client_credentials",
+      client_id: config.clientId,
       ...(config.scopes ? { scope: config.scopes } : {}),
     }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken, token.expiresIn);
@@ -228,6 +234,7 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: refreshToken,
+      ...(!clientSecret ? { client_id: config.clientId } : {}),
     }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken ?? refreshToken, token.expiresIn);
     return token.accessToken;
