@@ -191,9 +191,13 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
   const config = db.select().from(mcpOAuthConfigs).where(eq(mcpOAuthConfigs.serverId, serverId)).get();
   const stateHash = crypto.createHash("sha256").update(state).digest("hex");
   if (!config || config.grantType !== "authorization_code" || !config.stateHash ||
-      !crypto.timingSafeEqual(Buffer.from(stateHash), Buffer.from(config.stateHash))) {
+      !crypto.timingSafeEqual(Buffer.from(stateHash), Buffer.from(config.stateHash)) ||
+      !Number.isFinite(Date.parse(config.updatedAt)) || Date.now() - Date.parse(config.updatedAt) > 10 * 60_000) {
     throw new Error("mcp-oauth-state-invalid");
   }
+  const consumed = db.update(mcpOAuthConfigs).set({ stateHash: null, updatedAt: new Date().toISOString() })
+    .where(and(eq(mcpOAuthConfigs.serverId, serverId), eq(mcpOAuthConfigs.stateHash, stateHash))).run();
+  if (consumed.changes !== 1) throw new Error("mcp-oauth-state-invalid");
   const verifier = open(config.codeVerifierCiphertext, config.codeVerifierIv, config.codeVerifierAuthTag);
   const clientSecret = config.clientSecretCiphertext ? open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag) : undefined;
   const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
@@ -204,7 +208,7 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
     ...(!clientSecret ? { client_id: config.clientId } : {}),
   }), config.clientId, clientSecret);
   saveToken(config.serverId, config.userUid, token.accessToken, token.refreshToken, token.expiresIn);
-  db.update(mcpOAuthConfigs).set({ stateHash: null, codeVerifierCiphertext: null, codeVerifierIv: null, codeVerifierAuthTag: null })
+  db.update(mcpOAuthConfigs).set({ codeVerifierCiphertext: null, codeVerifierIv: null, codeVerifierAuthTag: null })
     .where(eq(mcpOAuthConfigs.serverId, serverId)).run();
   return { connected: true };
 }
