@@ -29,6 +29,7 @@ import { ServicesController } from "./services/services.controller.js";
 import { SchedulesController } from "./schedules/schedules.controller.js";
 import { McpSuiteController } from "./mcp/mcp-suite.controller.js";
 import { McpRegistryController } from "./mcp/mcp-registry.controller.js";
+import { McpOAuthCallbackController } from "./mcp/mcp-oauth.controller.js";
 import { DiscoveryController } from "./mcp/discovery.controller.js";
 import { PluginPackController } from "./mcp/plugin-pack.controller.js";
 import { MarketplaceController } from "./marketplace/marketplace.controller.js";
@@ -62,6 +63,7 @@ import { WorkspaceRbacController } from "./workspace/workspace-rbac.controller.j
     SchedulesController,
     McpSuiteController,
     McpRegistryController,
+    McpOAuthCallbackController,
     DiscoveryController,
     PluginPackController,
     MarketplaceController,
