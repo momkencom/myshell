@@ -61,10 +61,14 @@ function saveToken(serverId: string, userUid: string, token: string, refreshToke
   }).where(and(eq(mcpOAuthConfigs.userUid, userUid), eq(mcpOAuthConfigs.serverId, serverId))).run();
 }
 
-async function tokenRequest(endpoint: string, body: URLSearchParams) {
+async function tokenRequest(endpoint: string, body: URLSearchParams, clientId: string, clientSecret: string) {
   const { response, truncated } = await fetchDirectService(endpoint, {
     method: "POST",
-    headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
+    headers: {
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+      authorization: "Basic " + Buffer.from(clientId + ":" + clientSecret).toString("base64"),
+    },
     body: body.toString(),
     maxResponseBytes: 64 * 1024,
     signal: AbortSignal.timeout(15_000),
@@ -193,8 +197,6 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
     grant_type: "authorization_code",
     code,
     redirect_uri: (() => { const callback = new URL(config.redirectUri ?? ""); callback.searchParams.set("serverId", serverId); return callback.toString(); })(),
-    client_id: config.clientId,
-    client_secret: clientSecret,
     code_verifier: verifier,
   }));
   saveToken(config.serverId, config.userUid, token.accessToken, token.refreshToken, token.expiresIn);
@@ -215,10 +217,8 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     }
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "client_credentials",
-      client_id: config.clientId,
-      client_secret: clientSecret,
       ...(config.scopes ? { scope: config.scopes } : {}),
-    }));
+    }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken, token.expiresIn);
     return token.accessToken;
   }
@@ -228,8 +228,6 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: refreshToken,
-      client_id: config.clientId,
-      client_secret: clientSecret,
     }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken ?? refreshToken, token.expiresIn);
     return token.accessToken;
