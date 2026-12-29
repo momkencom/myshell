@@ -541,7 +541,7 @@ export async function executeRemoteMcpTool(
     }
   }
 
-  const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, server.oauthAccountId, resolveCredential);
+  const bearerToken = await resolveServerBearerToken(userUid, server.id, server.credentialRef, server.oauthAccountId, resolveCredential);
   const customHeaders = resolveServerCustomHeaders(server.headersEncryptedJson);
   const startedAt = new Date().toISOString();
   const started = Date.now();
@@ -644,7 +644,7 @@ export async function pingRemoteMcpServer(
       );
       protocolVersion = stdioRes.protocolVersion;
     } else {
-      const bearerToken = await resolveServerBearerToken(userUid, server.credentialRef, server.oauthAccountId, resolveCredential);
+      const bearerToken = await resolveServerBearerToken(userUid, server.id, server.credentialRef, server.oauthAccountId, resolveCredential);
       const customHeaders = resolveServerCustomHeaders(server.headersEncryptedJson);
       const init = await requestMcp(server.endpoint, 1, "initialize", {
         protocolVersion: "2025-11-25",
