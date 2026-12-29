@@ -68,7 +68,7 @@ export class McpRegistryController {
       scopes?: string;
     },
   ) {
-    if (!body?.grantType || !body.tokenEndpoint || !body.clientId?.trim() || !body.clientSecret) {
+    if (!body?.grantType || !body.tokenEndpoint || !body.clientId?.trim() || (body.grantType === "client_credentials" && !body.clientSecret)) {
       throw new BadRequestException({ error: "mcp-oauth-configuration-required" });
     }
     try {
