@@ -198,7 +198,7 @@ export async function completeMcpOAuthAuthorization(serverId: string, code: stri
     code,
     redirect_uri: (() => { const callback = new URL(config.redirectUri ?? ""); callback.searchParams.set("serverId", serverId); return callback.toString(); })(),
     code_verifier: verifier,
-  }));
+  }), config.clientId, clientSecret);
   saveToken(config.serverId, config.userUid, token.accessToken, token.refreshToken, token.expiresIn);
   db.update(mcpOAuthConfigs).set({ stateHash: null, codeVerifierCiphertext: null, codeVerifierIv: null, codeVerifierAuthTag: null })
     .where(eq(mcpOAuthConfigs.serverId, serverId)).run();
