@@ -33,6 +33,7 @@ import {
   type McpHeaderInput,
 } from "@myshell/database";
 import { validateStdioServerConfig } from "@myshell/security";
+import { beginMcpOAuthAuthorization, configureMcpOAuth } from "./mcp-oauth.service.js";
 import { AdminSessionGuard, CurrentUid, CurrentUser, LocalSessionGuard } from "../auth/local-session.guard.js";
 import { MyShellStore } from "../store/myshell.store.js";
 import { validateServiceEndpointUrl } from "../proxy-security.js";
@@ -52,6 +53,49 @@ const VALID_AUTH_MODES = new Set<McpAuthMode>(["none", "vault-bearer", "oauth-ac
 @Controller("v1/mcp/servers")
 export class McpRegistryController {
   constructor(@Inject(MyShellStore) private readonly store: MyShellStore) {}
+
+  @Post(":serverId/oauth")
+  configureOAuth(
+    @CurrentUid() uid: string,
+    @Param("serverId") serverId: string,
+    @Body() body: {
+      grantType?: "client_credentials" | "authorization_code";
+      tokenEndpoint?: string;
+      authorizationEndpoint?: string;
+      redirectUri?: string;
+      clientId?: string;
+      clientSecret?: string;
+      scopes?: string;
+    },
+  ) {
+    if (!body?.grantType || !body.tokenEndpoint || !body.clientId?.trim() || (body.grantType === "client_credentials" && !body.clientSecret)) {
+      throw new BadRequestException({ error: "mcp-oauth-configuration-required" });
+    }
+    try {
+      return configureMcpOAuth({
+        userUid: uid,
+        serverId,
+        grantType: body.grantType,
+        tokenEndpoint: body.tokenEndpoint,
+        clientId: body.clientId,
+        ...(body.clientSecret ? { clientSecret: body.clientSecret } : {}),
+        ...(body.authorizationEndpoint ? { authorizationEndpoint: body.authorizationEndpoint } : {}),
+        ...(body.redirectUri ? { redirectUri: body.redirectUri } : {}),
+        ...(body.scopes ? { scopes: body.scopes } : {}),
+      });
+    } catch (error) {
+      throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-oauth-configure-failed" });
+    }
+  }
+
+  @Post(":serverId/oauth/authorize")
+  authorizeOAuth(@CurrentUid() uid: string, @Param("serverId") serverId: string) {
+    try {
+      return beginMcpOAuthAuthorization(uid, serverId);
+    } catch (error) {
+      throw new BadRequestException({ error: error instanceof Error ? error.message : "mcp-oauth-authorize-failed" });
+    }
+  }
 
   private resolveCredential = async (uid: string, ref: string) =>
     ref.startsWith("vault:/")

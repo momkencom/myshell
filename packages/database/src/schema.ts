@@ -1063,6 +1063,35 @@ export const mcpServers = sqliteTable("mcp_servers", {
   uniqueIndex("uq_mcp_servers_user_name").on(table.userUid, table.name),
 ]);
 
+export const mcpOAuthConfigs = sqliteTable("mcp_oauth_configs", {
+  serverId: text("server_id").primaryKey().references(() => mcpServers.id, { onDelete: "cascade" }),
+  userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
+  grantType: text("grant_type").notNull(),
+  authorizationEndpoint: text("authorization_endpoint"),
+  tokenEndpoint: text("token_endpoint").notNull(),
+  clientId: text("client_id").notNull(),
+  clientSecretCiphertext: text("client_secret_ciphertext"),
+  clientSecretIv: text("client_secret_iv"),
+  clientSecretAuthTag: text("client_secret_auth_tag"),
+  scopes: text("scopes").notNull().default(""),
+  redirectUri: text("redirect_uri"),
+  accessTokenCiphertext: text("access_token_ciphertext"),
+  accessTokenIv: text("access_token_iv"),
+  accessTokenAuthTag: text("access_token_auth_tag"),
+  refreshTokenCiphertext: text("refresh_token_ciphertext"),
+  refreshTokenIv: text("refresh_token_iv"),
+  refreshTokenAuthTag: text("refresh_token_auth_tag"),
+  expiresAt: text("expires_at"),
+  stateHash: text("state_hash"),
+  codeVerifierCiphertext: text("code_verifier_ciphertext"),
+  codeVerifierIv: text("code_verifier_iv"),
+  codeVerifierAuthTag: text("code_verifier_auth_tag"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, (table) => [
+  index("idx_mcp_oauth_configs_user").on(table.userUid, table.serverId),
+]);
+
 export const mcpHealthChecks = sqliteTable("mcp_health_checks", {
   id: text("id").primaryKey(),
   userUid: text("user_uid").notNull().references(() => users.uid, { onDelete: "cascade" }),
