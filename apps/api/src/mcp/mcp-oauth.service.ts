@@ -213,12 +213,14 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
   const config = db.select().from(mcpOAuthConfigs)
     .where(and(eq(mcpOAuthConfigs.userUid, userUid), eq(mcpOAuthConfigs.serverId, serverId))).get();
   if (!config) throw new Error("mcp-oauth-config-not-found");
-  const clientSecret = config.clientSecretCiphertext ? open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag) : undefined;
+  const clientSecret = config.clientSecretCiphertext
+    ? open(config.clientSecretCiphertext, config.clientSecretIv, config.clientSecretAuthTag)
+    : undefined;
+
   if (config.grantType === "client_credentials") {
     if (config.expiresAt && Date.parse(config.expiresAt) > Date.now() + 60_000 &&
         config.accessTokenCiphertext && config.accessTokenIv && config.accessTokenAuthTag) {
-      if (config.expiresAt && Date.parse(config.expiresAt) <= Date.now()) throw new Error("mcp-oauth-token-expired");
-  return open(config.accessTokenCiphertext, config.accessTokenIv, config.accessTokenAuthTag);
+      return open(config.accessTokenCiphertext, config.accessTokenIv, config.accessTokenAuthTag);
     }
     const token = await tokenRequest(config.tokenEndpoint, new URLSearchParams({
       grant_type: "client_credentials",
@@ -228,6 +230,7 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     saveToken(serverId, userUid, token.accessToken, token.refreshToken, token.expiresIn);
     return token.accessToken;
   }
+
   if (config.expiresAt && Date.parse(config.expiresAt) <= Date.now() + 60_000 &&
       config.refreshTokenCiphertext && config.refreshTokenIv && config.refreshTokenAuthTag) {
     const refreshToken = open(config.refreshTokenCiphertext, config.refreshTokenIv, config.refreshTokenAuthTag);
@@ -238,6 +241,9 @@ export async function getMcpOAuthAccessToken(userUid: string, serverId: string):
     }), config.clientId, clientSecret);
     saveToken(serverId, userUid, token.accessToken, token.refreshToken ?? refreshToken, token.expiresIn);
     return token.accessToken;
+  }
+  if (config.expiresAt && Date.parse(config.expiresAt) <= Date.now()) {
+    throw new Error("mcp-oauth-token-expired");
   }
   return open(config.accessTokenCiphertext, config.accessTokenIv, config.accessTokenAuthTag);
 }
