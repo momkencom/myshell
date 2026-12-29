@@ -1,0 +1,84 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { db, mcpOAuthConfigs, registerMcpServer, users } from "@myshell/database";
+import {
+  beginMcpOAuthAuthorization,
+  configureMcpOAuth,
+} from "./mcp-oauth.service.js";
+
+const uid = "mcp-upstream-oauth-user";
+
+beforeEach(() => {
+  process.env["MYSHELL_VAULT_KEY"] ??= "test-mcp-oauth-vault-key";
+  db.insert(users).values({ uid, email: uid + "@example.test" }).onConflictDoNothing().run();
+});
+
+describe("per-server MCP OAuth configuration", () => {
+  it("stores the client secret encrypted and binds the config to its owner and server", () => {
+    const server = registerMcpServer({
+      userUid: uid,
+      name: "oauth-client-credentials",
+      transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+    })!;
+    configureMcpOAuth({
+      userUid: uid,
+      serverId: server.id,
+      grantType: "client_credentials",
+      tokenEndpoint: "https://identity.example.test/oauth/token",
+      clientId: "client-123",
+      clientSecret: "secret-value-not-stored-in-plain-text",
+      scopes: "tools.read tools.write",
+    });
+    const stored = db.select().from(mcpOAuthConfigs).where(mcpOAuthConfigs.serverId ? undefined as never : undefined as never).get();
+    const config = db.select().from(mcpOAuthConfigs).all().find((row) => row.serverId === server.id);
+    expect(config?.userUid).toBe(uid);
+    expect(config?.clientSecretCiphertext).not.toBe("secret-value-not-stored-in-plain-text");
+    expect(config?.clientSecretCiphertext).toBeTruthy();
+    expect(config?.clientSecretIv).toBeTruthy();
+    expect(config?.clientSecretAuthTag).toBeTruthy();
+  });
+
+  it("creates an S256 PKCE authorization request with a one-time state", () => {
+    const server = registerMcpServer({
+      userUid: uid,
+      name: "oauth-authorization-code",
+      transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+    })!;
+    configureMcpOAuth({
+      userUid: uid,
+      serverId: server.id,
+      grantType: "authorization_code",
+      tokenEndpoint: "https://identity.example.test/oauth/token",
+      authorizationEndpoint: "https://identity.example.test/oauth/authorize",
+      redirectUri: "https://shell.example.test/v1/mcp/oauth/callback",
+      clientId: "client-123",
+      clientSecret: "secret-value",
+      scopes: "tools.read",
+    });
+    const result = beginMcpOAuthAuthorization(uid, server.id);
+    const url = new URL(result.authorizationUrl);
+    expect(url.searchParams.get("response_type")).toBe("code");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(url.searchParams.get("state")).toBeTruthy();
+    expect(url.searchParams.get("redirect_uri")).toContain("serverId=" + server.id);
+  });
+
+  it("rejects OAuth configuration for another workspace's server", () => {
+    const server = registerMcpServer({
+      userUid: uid,
+      name: "oauth-tenant-boundary",
+      transport: "streamable-http",
+      endpoint: "https://mcp.example.test/mcp",
+    })!;
+    expect(() => configureMcpOAuth({
+      userUid: "different-workspace",
+      serverId: server.id,
+      grantType: "client_credentials",
+      tokenEndpoint: "https://identity.example.test/oauth/token",
+      clientId: "client-123",
+      clientSecret: "secret-value",
+    })).toThrow("mcp-server-not-found");
+  });
+});
