@@ -84,8 +84,8 @@ describe("per-server MCP OAuth configuration", () => {
       tokenEndpoint: "https://identity.example.test/oauth/token",
       authorizationEndpoint: "https://identity.example.test/oauth/authorize",
       redirectUri: "https://shell.example.test/v1/mcp/oauth/callback",
-      clientId: "client:123",
-      clientSecret: "secret+value",
+      clientId: "client-123",
+      clientSecret: "secret-value",
     });
     const authorization = await beginMcpOAuthAuthorization(uid, server.id);
     const state = new URL(authorization.authorizationUrl).searchParams.get("state")!;
@@ -113,8 +113,8 @@ describe("per-server MCP OAuth configuration", () => {
       serverId: server.id,
       grantType: "client_credentials",
       tokenEndpoint: "https://identity.example.test/oauth/token",
-      clientId: "client-123",
-      clientSecret: "client-secret",
+      clientId: "client:123",
+      clientSecret: "secret+value",
     });
     fetchDirectServiceMock.mockResolvedValue({
       response: new Response(JSON.stringify({ access_token: "access-token-value", token_type: "Bearer", expires_in: 3600 }), {
@@ -127,7 +127,9 @@ describe("per-server MCP OAuth configuration", () => {
     await expect(getMcpOAuthAccessToken(uid, server.id)).resolves.toBe("access-token-value");
     expect(fetchDirectServiceMock).toHaveBeenCalledOnce();
     const request = fetchDirectServiceMock.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string };
-    expect(request.headers.authorization).toBe("Basic " + Buffer.from(new URLSearchParams({ client_id: "client-123", client_secret: "client-secret" }).toString()).toString("base64"));
+    const encodedClientId = new URLSearchParams([["v", "client:123"]]).toString().slice(2);
+    const encodedClientSecret = new URLSearchParams([["v", "secret+value"]]).toString().slice(2);
+    expect(request.headers.authorization).toBe("Basic " + Buffer.from(encodedClientId + ":" + encodedClientSecret).toString("base64"));
     expect(request.body).toContain("grant_type=client_credentials");
     expect(request.body).not.toContain("secret+value");
   });
