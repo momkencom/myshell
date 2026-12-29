@@ -84,8 +84,8 @@ describe("per-server MCP OAuth configuration", () => {
       tokenEndpoint: "https://identity.example.test/oauth/token",
       authorizationEndpoint: "https://identity.example.test/oauth/authorize",
       redirectUri: "https://shell.example.test/v1/mcp/oauth/callback",
-      clientId: "client-123",
-      clientSecret: "client-secret",
+      clientId: "client:123",
+      clientSecret: "secret+value",
     });
     const authorization = await beginMcpOAuthAuthorization(uid, server.id);
     const state = new URL(authorization.authorizationUrl).searchParams.get("state")!;
@@ -129,7 +129,7 @@ describe("per-server MCP OAuth configuration", () => {
     const request = fetchDirectServiceMock.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string };
     expect(request.headers.authorization).toBe("Basic " + Buffer.from(new URLSearchParams({ client_id: "client-123", client_secret: "client-secret" }).toString()).toString("base64"));
     expect(request.body).toContain("grant_type=client_credentials");
-    expect(request.body).not.toContain("client-secret");
+    expect(request.body).not.toContain("secret+value");
   });
 
   it("rejects OAuth configuration for another workspace's server", () => {
