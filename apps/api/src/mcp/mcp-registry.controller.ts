@@ -78,7 +78,7 @@ export class McpRegistryController {
         grantType: body.grantType,
         tokenEndpoint: body.tokenEndpoint,
         clientId: body.clientId,
-        clientSecret: body.clientSecret,
+        ...(body.clientSecret ? { clientSecret: body.clientSecret } : {}),
         ...(body.authorizationEndpoint ? { authorizationEndpoint: body.authorizationEndpoint } : {}),
         ...(body.redirectUri ? { redirectUri: body.redirectUri } : {}),
         ...(body.scopes ? { scopes: body.scopes } : {}),
