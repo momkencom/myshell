@@ -169,7 +169,7 @@ export const TRUST_LEVEL_PRESETS: Record<GatewayTrustLevel, TrustLevelPreset> = 
 
 export function resolveEffectiveTrustLevel(
   deviceOverride: GatewayTrustLevel | null | undefined,
-  workspaceDefault: GatewayTrustLevel = 3,
+  workspaceDefault: GatewayTrustLevel = 5,
 ): GatewayTrustLevel {
   return isValidTrustLevel(deviceOverride) ? deviceOverride : workspaceDefault;
 }

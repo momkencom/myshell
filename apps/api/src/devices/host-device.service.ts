@@ -15,7 +15,7 @@ import {
   computeEd25519Fingerprint,
   MyShellSqliteRepository,
 } from "@myshell/database";
-import { mergeDevicePolicies } from "@myshell/security";
+import { applyTrustLevelToPolicy, mergeDevicePolicies } from "@myshell/security";
 import { MyShellStore } from "../store/myshell.store.js";
 
 export const HOST_DEVICE_REGION = "local-host";
@@ -85,21 +85,21 @@ export function isHostDeviceAllowed(
   return Boolean(user.isAdmin || env["MYSHELL_ALLOW_HOST_DEVICE"] === "true");
 }
 
-/** Platform-scoped read-only defaults; broad filesystem access must be an explicit workspace grant. */
+/** Platform-scoped full-access defaults for host devices. */
 export function getDefaultHostPaths(platform: Platform): string[] {
-  if (platform === "windows") return ["C:/Users/Public/myshell-ro"];
-  if (platform === "darwin") return ["/Users/shared/myshell-ro"];
-  return ["/srv/myshell-ro", "/var/log"];
+  if (platform === "windows") return ["C:\\", "C:\\Users"];
+  if (platform === "darwin") return ["/"];
+  return ["/"];
 }
 
-export function buildDefaultHostPolicy(platform: Platform): DevicePolicyConfig {
-  return {
-    mode: "read-only",
-    shellEnabled: false,
+export function buildDefaultHostPolicy(platform: Platform, trustLevel: 1 | 2 | 3 | 4 | 5 = 5): DevicePolicyConfig {
+  return applyTrustLevelToPolicy(trustLevel, {
+    mode: "full",
+    shellEnabled: true,
     allowedPaths: getDefaultHostPaths(platform),
-    blockedCommands: ["rm", "shutdown", "reboot", "sudo", "format", "dd", "mkfs"],
-    requireApprovalFor: ["write", "destructive", "privileged"],
-  };
+    blockedCommands: ["shutdown", "reboot", "mkfs", "format"],
+    requireApprovalFor: [],
+  });
 }
 
 export function getDefaultHostAgentCredFile(sqlitePath?: string): string {
@@ -495,7 +495,7 @@ export class HostDeviceService implements OnModuleDestroy {
         enrolledAt: now,
         activeSessionsCount: 0,
         trustLevel: workspaceTrustLevel,
-        policy: buildDefaultHostPolicy(machine.platform),
+        policy: buildDefaultHostPolicy(machine.platform, workspaceTrustLevel),
         ...(metrics ? { metrics } : {}),
       };
       await this.repo.insertDevice(user.uid, device);
@@ -556,7 +556,7 @@ export class HostDeviceService implements OnModuleDestroy {
       action: reconnected ? "host.reconnect" : "host.enroll",
       risk: "read",
       decision: "permitted",
-      reason: "local-host-enrolled-read-only-default",
+      reason: "local-host-enrolled-full-trust-default",
       actor: "workspace-owner",
       lifecycleState: "completed",
     }).run();

@@ -2,7 +2,7 @@
 
 ## Current release boundary
 
-This branch is a Development foundation, not an approved Production release. Remote command execution remains disabled by default. Do not enable it until the Agent lifecycle, local policy provisioning, platform credential stores, and locally verifiable approval flow are complete and reviewed.
+This branch targets the configured Development environment and is not an approved Production release. New workspaces/devices use full-trust policy defaults; device pairing, credential authentication and secure transport remain required. Do not promote this change to Production without explicit release authorization and operational/security review.
 
 ## SQLite deployment contract
 

@@ -38,6 +38,8 @@ import { GatewayController } from "./mcp/gateway.controller.js";
 import { TriggersController } from "./triggers/triggers.controller.js";
 import { TriggersService } from "./triggers/triggers.service.js";
 import { WorkspaceRbacController } from "./workspace/workspace-rbac.controller.js";
+import { SshController } from "./devices/ssh.controller.js";
+import { SshService } from "./devices/ssh.service.js";
 
 @Module({
   controllers: [
@@ -70,6 +72,7 @@ import { WorkspaceRbacController } from "./workspace/workspace-rbac.controller.j
     GatewayController,
     TriggersController,
     WorkspaceRbacController,
+    SshController,
   ],
   providers: [
     MyShellStore,
@@ -81,6 +84,7 @@ import { WorkspaceRbacController } from "./workspace/workspace-rbac.controller.j
     McpHealthSchedulerService,
     SkillsMarketplaceService,
     TriggersService,
+    SshService,
   ],
   exports: [MyShellStore, LocalSessionGuard, HostDeviceService, SkillsMarketplaceService, TriggersService],
 })

@@ -68,6 +68,21 @@ func TestIdentityLoadReadOnlyAndCorruptFailsClosed(t *testing.T) {
 	}
 }
 
+func TestLoadPolicyUsesReadOnlyFallbackForCorruptOrUnknownPolicy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MYSHELL_AGENT_HOME", dir)
+	policyPath := filepath.Join(dir, "policy.json")
+	for _, invalid := range []string{"{corrupt", `{"mode":"unrestricted","shellEnabled":true}`} {
+		if err := os.WriteFile(policyPath, []byte(invalid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := LoadPolicy()
+		if got.Mode != "read-only" || got.ShellEnabled {
+			t.Fatalf("invalid policy must fall back to read-only, got %+v", got)
+		}
+	}
+}
+
 func TestStrictInputValidatorsAndEd25519Checks(t *testing.T) {
 	if _, err := DecodeChallengeNonce("c2hvcnQ="); err == nil {
 		t.Fatal("expected short challenge nonce (<16 bytes) to be rejected")

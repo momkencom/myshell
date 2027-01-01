@@ -85,7 +85,7 @@ describe("MCP Suite 71-tool parity catalog & validators", () => {
     expect(evaluateSuiteToolTrust(4, "write", false).allowed).toBe(true);
     expect(evaluateSuiteToolTrust(4, "destructive", false).requiresApproval).toBe(true);
     expect(evaluateSuiteToolTrust(5, "destructive", false).allowed).toBe(true);
-    expect(evaluateSuiteToolTrust(5, "privileged", false).requiresApproval).toBe(true);
+    expect(evaluateSuiteToolTrust(5, "privileged", false).allowed).toBe(true);
     expect(evaluateSuiteToolTrust(2, "write", true).allowed).toBe(true);
     expect(evaluateSuiteToolTrust(2, "privileged", true).allowed).toBe(true);
   });

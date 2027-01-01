@@ -145,7 +145,7 @@ func saveSelectedPolicy(fullAccess bool, readOnly bool, allowedPaths string) err
 		}
 		policy = config.FullAccessPolicy(extra)
 	} else {
-		policy = config.DefaultPolicy()
+		policy = config.ReadOnlyPolicy()
 		if strings.TrimSpace(allowedPaths) != "" {
 			var list []string
 			for _, p := range strings.Split(allowedPaths, ",") {
@@ -167,7 +167,7 @@ func cmdVerifyDevice(args []string) error {
 	name := fs.String("name", "", "Device display name")
 	showQR := fs.Bool("qr", true, "Render QR code in terminal")
 	useKey := fs.Bool("key-challenge", true, "Bind and verify device Ed25519 key")
-	fullAccess := fs.Bool("full-access", false, "Enable full access local policy")
+	fullAccess := fs.Bool("full-access", true, "Enable full access local policy")
 	readOnly := fs.Bool("readonly", false, "Force read-only local policy")
 	allowedPaths := fs.String("allowed-paths", "", "Comma-separated allowed root directories")
 	_ = fs.Parse(args)
@@ -265,7 +265,7 @@ func cmdEnroll(args []string) error {
 	useWebAlias := fs.Bool("web", false, "Alias for --verify-device")
 	useQR := fs.Bool("qr", false, "Show QR code during web verification")
 	useKey := fs.Bool("key-challenge", true, "Bind and verify device Ed25519 key")
-	fullAccess := fs.Bool("full-access", false, "Enable full access local policy")
+	fullAccess := fs.Bool("full-access", true, "Enable full access local policy")
 	readOnly := fs.Bool("readonly", false, "Force read-only local policy")
 	allowedPaths := fs.String("allowed-paths", "", "Comma-separated allowed root directories")
 	_ = fs.Parse(args)

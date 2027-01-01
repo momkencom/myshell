@@ -225,7 +225,7 @@ export function OverviewSection({
         <CardContent className="px-5">
           <TrustSlider
             compact
-            value={overview.workspaceTrustLevel ?? 2}
+            value={overview.workspaceTrustLevel ?? 5}
             saving={savingTrust}
             title={ar ? "مستوى الثقة الافتراضي لمساحة العمل" : "Workspace Default AI Trust Level"}
             description={

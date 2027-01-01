@@ -68,7 +68,7 @@ func cmdPolicy(args []string) error {
 		if !*confirm {
 			return fmt.Errorf("explicit confirmation required; rerun with --confirm")
 		}
-		if err := config.SavePolicy(config.DefaultPolicy()); err != nil {
+		if err := config.SavePolicy(config.ReadOnlyPolicy()); err != nil {
 			return err
 		}
 		fmt.Println("Local policy reset to read-only. Cloud policy can no longer elevate it.")

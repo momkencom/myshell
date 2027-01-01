@@ -78,6 +78,7 @@ import { OverviewSection } from "./overview-section";
 import { McpConnectionsPage } from "./mcp/mcp-connections-page";
 import { McpServerRegistrySection } from "./mcp-server-registry-section";
 import { ServiceConnectionsSection } from "./service-connections-section";
+import { SshConnectionsSection } from "./ssh-connections-section";
 import { PairingDialog } from "./pairing-dialog";
 import { PasswordChangeDialog } from "./password-change-dialog";
 import { VaultSection } from "./vault-section";
@@ -1774,7 +1775,10 @@ export function MyShellDashboard() {
                 )}
                 {activeTab === "mcpServers" && <McpServerRegistrySection />}
                 {activeTab === "connections" && (
-                  <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                  <div className="space-y-4">
+                    <SshConnectionsSection onUpdated={fetchOverview} />
+                    <ServiceConnectionsSection devices={overview.devices} onUpdated={fetchOverview} />
+                  </div>
                 )}
                 {activeTab === "mcpConnections" && (
                   <McpConnectionsPage devices={overview.devices} onUpdated={fetchOverview} />
@@ -1791,7 +1795,7 @@ export function MyShellDashboard() {
                     device={detailDevice}
                     devices={overview.devices}
                     subPage={deviceSubPage}
-                    workspaceTrustLevel={overview.workspaceTrustLevel ?? 2}
+                    workspaceTrustLevel={overview.workspaceTrustLevel ?? 5}
                     loadingDevice={detailDeviceLoading}
                     onUpdated={refreshDetailAndOverview}
                     onOpenPairing={() => setPairingOpen(true)}

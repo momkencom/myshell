@@ -96,7 +96,7 @@ interface TrustSliderProps {
 
 export function TrustSlider({
   value,
-  inheritedLevel = 3,
+  inheritedLevel = 5,
   allowInherit = false,
   disabled = false,
   saving = false,

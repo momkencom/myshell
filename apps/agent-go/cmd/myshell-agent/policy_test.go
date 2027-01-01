@@ -11,6 +11,9 @@ func TestPolicyAcceptCloudRequiresExplicitLocalConsent(t *testing.T) {
 	if err := config.SaveCredentials(config.Credentials{DeviceID: "device-1", ServerURL: "https://shell.momken.com", AgentToken: "test-agent-token"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := config.SavePolicy(config.ReadOnlyPolicy()); err != nil {
+		t.Fatal(err)
+	}
 	cloud := config.DevicePolicy{
 		Mode: "full", ShellEnabled: true,
 		AllowedPaths: []string{"/srv/myshell-ro", "/var/log"},

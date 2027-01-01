@@ -1007,7 +1007,7 @@ export function LocalOAuthMcpClient({ devices }: { devices: DeviceRecord[] }) {
                 </span>
                 {selectedDevice && (
                   <span className="font-mono text-[10px]">
-                    {selectedDevice.policy?.mode ?? "restricted"} · trust {selectedDevice.trustLevel ?? 3} ·{" "}
+                    {selectedDevice.policy?.mode ?? "restricted"} ·                     trust {selectedDevice.trustLevel ?? 5} ·{" "}
                     {selectedDevice.liveTunnelConnected ? "live tunnel" : selectedDevice.status}
                   </span>
                 )}

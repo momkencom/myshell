@@ -2094,7 +2094,7 @@ async function executeTool(
       pendingSecretRequests: ov.pendingSecretRequests ?? 0,
       activeApprovalGrants: ov.activeApprovalGrants ?? 0,
       schedulesAwaitingConfirmation: ov.schedulesAwaitingConfirmation ?? 0,
-      workspaceTrustLevel: ov.workspaceTrustLevel ?? 3,
+      workspaceTrustLevel: ov.workspaceTrustLevel ?? 5,
       totalVaultSecrets: ov.totalVaultSecrets ?? 0,
     });
   }

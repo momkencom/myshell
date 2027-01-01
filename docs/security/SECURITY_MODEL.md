@@ -2,7 +2,7 @@
 
 ## Existing controls
 
-The repository includes workspace/user ownership checks, device pairing, policy evaluation, approval tokens, read-only mode, path confinement, SSRF-aware URL validation, encrypted Vault helpers, redaction and audit events.
+The repository includes workspace/user ownership checks, device pairing, policy evaluation, approval tokens, configurable read-only mode, path confinement, SSRF-aware URL validation, encrypted Vault and SSH credentials, redaction and audit events.
 
 ## Mandatory execution checks
 
@@ -13,7 +13,7 @@ Every tool invocation must enforce, in order:
 3. Device ownership, pairing and online/capability state when device-bound.
 4. Tool-level scope and per-tool/device allow/deny policy.
 5. Schema and argument validation.
-6. Risk classification and explicit approval for destructive/high-risk actions.
+6. Risk classification and any approval required by the active owner-selected trust policy. New workspaces default to Level 5, which does not require approval prompts; this does not remove authentication, ownership, local policy, blocked-command, or transport checks.
 7. Timeout, rate limit, idempotency and cancellation rules.
 8. Output redaction and audit persistence.
 
@@ -25,7 +25,9 @@ Store credentials as encrypted references. Never return private SSH keys, bearer
 
 ## High-risk operations
 
-Filesystem deletion, database writes/restores, SSH key revocation, privileged shell, firewall changes, container deletion and production deployments require explicit policy authorization and approval. Production deployment remains disabled unless separately authorized.
+Filesystem deletion, database writes/restores, SSH key revocation, privileged shell, firewall changes and container deletion require explicit policy authorization. Production deployments remain disabled unless separately authorized.
+
+SSH command execution requires an authenticated owner session and an owner-scoped encrypted connection. Output is redacted before it is stored or returned.
 
 ## Review note
 

@@ -415,6 +415,9 @@ export function evaluateSuiteToolTrust(
   risk: OperationRisk,
   hasActiveGrant: boolean,
 ): { allowed: boolean; requiresApproval: boolean; reason: string } {
+  if (trustLevel >= 5) {
+    return { allowed: true, requiresApproval: false, reason: "trust-level-5-full-access" };
+  }
   if (risk === "read") {
     return { allowed: true, requiresApproval: false, reason: "read-only-allowed" };
   }

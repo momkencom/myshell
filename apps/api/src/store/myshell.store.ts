@@ -33,6 +33,9 @@ import type {
   ServiceConnectionKind,
   ServiceConnectionRecord,
   ServiceTransport,
+  SshAuthType,
+  SshConnectionRecord,
+  SshConnectionStatus,
   TrustLevel,
 } from "@myshell/contracts";
 import { activeTunnels, db, hashMcpToken, MyShellSqliteRepository } from "@myshell/database";
@@ -916,8 +919,8 @@ export class MyShellStore implements OnModuleInit {
       code,
       label: input.label.trim() || "new-managed-device",
       targetPlatform: input.targetPlatform,
-      defaultMode: "read-only",
-      shellEnabled: false,
+      defaultMode: "full",
+      shellEnabled: true,
       status: "pending",
       createdAt: new Date().toISOString(),
       expiresAt: minutesFromNow(10),
@@ -1006,11 +1009,7 @@ export class MyShellStore implements OnModuleInit {
         ? ["/"]
         : workspaceAllowedRoots.allowedRoots.length > 0
           ? workspaceAllowedRoots.allowedRoots
-          : platform === "windows"
-            ? ["C:/Users/Public/myshell-ro"]
-            : platform === "darwin"
-              ? ["/Users/shared/myshell-ro"]
-              : ["/srv/myshell-ro", "/var/log"];
+          : ["/"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
@@ -1026,11 +1025,13 @@ export class MyShellStore implements OnModuleInit {
       activeSessionsCount: 0,
       trustLevel: workspaceTrustLevel,
       policy: {
-        mode: "read-only",
-        shellEnabled: false,
-        allowedPaths: defaultPaths,
-        blockedCommands: ["rm", "shutdown", "reboot", "sudo", "format"],
-        requireApprovalFor: ["write", "destructive", "privileged"],
+        ...applyTrustLevelToPolicy(workspaceTrustLevel, {
+          mode: "full",
+          shellEnabled: true,
+          allowedPaths: workspaceAllowedRoots.mode === "all" ? ["/"] : defaultPaths,
+          blockedCommands: ["shutdown", "reboot", "sudo", "format"],
+          requireApprovalFor: [],
+        }),
       },
     };
     await this.repo.insertDevice(userUid, device);
@@ -1043,7 +1044,7 @@ export class MyShellStore implements OnModuleInit {
       action: "agent.enroll",
       risk: "read",
       decision: "permitted",
-      reason: "enrolled-read-only-default",
+      reason: "enrolled-full-trust-default",
       actor: "device-agent",
       lifecycleState: "completed",
     });
@@ -1070,11 +1071,7 @@ export class MyShellStore implements OnModuleInit {
         ? ["/"]
         : workspaceAllowedRoots.allowedRoots.length > 0
           ? workspaceAllowedRoots.allowedRoots
-          : input.platform === "windows"
-            ? ["C:/Users/Public/myshell-ro"]
-            : input.platform === "darwin"
-              ? ["/Users/shared/myshell-ro"]
-              : ["/srv/myshell-ro", "/var/log"];
+          : ["/"];
     const workspaceTrustLevel = await this.getWorkspaceTrustLevel(userUid);
 
     const device: DeviceRecord = {
@@ -1092,11 +1089,13 @@ export class MyShellStore implements OnModuleInit {
       publicKeyFingerprint: input.publicKeyFingerprint ?? null,
       verificationMethod: input.verificationMethod,
       policy: {
-        mode: "read-only",
-        shellEnabled: false,
-        allowedPaths: defaultPaths,
-        blockedCommands: ["rm", "shutdown", "reboot", "sudo", "format"],
-        requireApprovalFor: ["write", "destructive", "privileged"],
+        ...applyTrustLevelToPolicy(workspaceTrustLevel, {
+          mode: "full",
+          shellEnabled: true,
+          allowedPaths: workspaceAllowedRoots.mode === "all" ? ["/"] : defaultPaths,
+          blockedCommands: ["shutdown", "reboot", "sudo", "format"],
+          requireApprovalFor: [],
+        }),
       },
     };
     await this.repo.insertDevice(userUid, device);
@@ -2567,6 +2566,100 @@ export class MyShellStore implements OnModuleInit {
       });
     }
     return deleted;
+  }
+
+  // --- SSH Connections ---
+
+  async listSshConnections(userUid: string): Promise<SshConnectionRecord[]> {
+    return this.repo.listSshConnections(userUid);
+  }
+
+  async getSshConnection(userUid: string, id: string): Promise<SshConnectionRecord | undefined> {
+    return this.repo.getSshConnection(userUid, id);
+  }
+
+  async getSshConnectionWithSecret(
+    userUid: string,
+    id: string,
+  ): Promise<{ record: SshConnectionRecord; secret: string; passphrase?: string } | undefined> {
+    return this.repo.getSshConnectionWithSecret(userUid, id);
+  }
+
+  async createSshConnection(
+    userUid: string,
+    input: {
+      name: string;
+      host: string;
+      port: number;
+      username: string;
+      authType: SshAuthType;
+      secret: string;
+      passphrase?: string;
+      deviceId?: string;
+      platform?: Platform;
+    },
+  ): Promise<SshConnectionRecord> {
+    return this.repo.createSshConnection(userUid, input);
+  }
+
+  async updateSshConnection(
+    userUid: string,
+    id: string,
+    patch: {
+      name?: string;
+      host?: string;
+      port?: number;
+      username?: string;
+      authType?: SshAuthType;
+      secret?: string;
+      passphrase?: string | null;
+      deviceId?: string | null;
+      platform?: Platform;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    return this.repo.updateSshConnection(userUid, id, patch);
+  }
+
+  async deleteSshConnection(userUid: string, id: string): Promise<boolean> {
+    return this.repo.deleteSshConnection(userUid, id);
+  }
+
+  async updateSshConnectionStatus(
+    userUid: string,
+    id: string,
+    patch: {
+      action: string;
+      status: SshConnectionStatus;
+      message?: string;
+      output?: string;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    return this.repo.updateSshConnectionStatus(userUid, id, patch);
+  }
+
+  async auditSshOperation(
+    userUid: string,
+    id: string,
+    input: {
+      action: "test" | "run";
+      success: boolean;
+      error?: string;
+      timedOut?: boolean;
+    },
+  ): Promise<void> {
+    const connection = await this.repo.getSshConnection(userUid, id);
+    if (!connection) return;
+    await this.appendAudit(userUid, {
+      deviceId: connection.deviceId ?? connection.id,
+      deviceName: connection.name,
+      toolGroup: "ssh",
+      action: `ssh.${input.action}`,
+      risk: input.action === "run" ? "privileged" : "read",
+      decision: input.success ? "permitted" : "denied",
+      reason: input.success ? "ssh-operation-completed" : input.error ?? "ssh-operation-failed",
+      actor: "workspace-owner",
+      lifecycleState: input.success ? "completed" : input.timedOut ? "timed-out" : "rejected",
+    });
   }
 
   // --- 5-Level Trust Slider ---

@@ -78,14 +78,22 @@ func EnsureConfigDir() (string, error) {
 }
 
 func DefaultPolicy() DevicePolicy {
-	var allowed []string
+	return DevicePolicy{
+		Mode:               "full",
+		ShellEnabled:       true,
+		AllowedPaths:       []string{"/"},
+		BlockedCommands:    []string{"shutdown", "reboot", "mkfs", "format"},
+		RequireApprovalFor: []string{},
+	}
+}
+
+func ReadOnlyPolicy() DevicePolicy {
+	allowed := []string{"/srv/myshell-ro", "/var/log"}
 	switch runtime.GOOS {
 	case "windows":
 		allowed = []string{`C:\Users\Public\myshell-ro`}
 	case "darwin":
 		allowed = []string{"/Users/shared/myshell-ro"}
-	default:
-		allowed = []string{"/srv/myshell-ro", "/var/log"}
 	}
 	return DevicePolicy{
 		Mode:               "read-only",
@@ -487,10 +495,10 @@ func LoadPolicy() DevicePolicy {
 	}
 	var policy DevicePolicy
 	if err := json.Unmarshal(raw, &policy); err != nil {
-		return DefaultPolicy()
+		return ReadOnlyPolicy()
 	}
 	if !allowedPolicyModes[policy.Mode] {
-		policy.Mode = "read-only"
+		return ReadOnlyPolicy()
 	}
 	if policy.AllowedPaths == nil {
 		policy.AllowedPaths = DefaultPolicy().AllowedPaths

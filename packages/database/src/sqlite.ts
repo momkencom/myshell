@@ -123,8 +123,8 @@ function mapPairingRow(row: typeof pairingSessions.$inferSelect): PairingSession
     code: row.code,
     label: row.label,
     targetPlatform: row.targetPlatform as Platform,
-    defaultMode: "read-only",
-    shellEnabled: false,
+    defaultMode: "full",
+    shellEnabled: true,
     status: row.status as PairingStatus,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
@@ -3194,7 +3194,9 @@ export class MyShellSqliteRepository {
       updatedAt: row.updatedAt,
     };
     if (row.deviceId) rec.deviceId = row.deviceId;
+    if (row.lastAction) rec.lastAction = row.lastAction;
     if (row.lastMessage) rec.lastMessage = row.lastMessage;
+    if (row.lastOutput) rec.lastOutput = row.lastOutput;
     if (row.lastRunAt) rec.lastRunAt = row.lastRunAt;
     return rec;
   }
@@ -3395,6 +3397,37 @@ export class MyShellSqliteRepository {
     }
   }
 
+  async updateSshConnectionStatus(
+    userUid: string,
+    id: string,
+    patch: {
+      action: string;
+      status: "unknown" | "success" | "connected" | "error";
+      message?: string;
+      output?: string;
+    },
+  ): Promise<SshConnectionRecord | undefined> {
+    try {
+      const now = new Date().toISOString();
+      const updates: Record<string, unknown> = {
+        lastAction: patch.action,
+        lastStatus: patch.status,
+        lastMessage: patch.message ?? null,
+        lastOutput: patch.output ?? null,
+        lastRunAt: now,
+        updatedAt: now,
+      };
+      const res = await db
+        .update(sshConnections)
+        .set(updates)
+        .where(and(eq(sshConnections.userUid, userUid), eq(sshConnections.id, id)))
+        .returning();
+      return res[0] ? this.mapSshConnectionRow(res[0]) : undefined;
+    } catch (error) {
+      throwDbError("updateSshConnectionStatus failed", error);
+    }
+  }
+
   // --- Workspace & Device 5-Level Trust Settings ---
 
   async getWorkspaceTrustLevel(userUid: string): Promise<TrustLevel> {
@@ -3406,7 +3439,7 @@ export class MyShellSqliteRepository {
         .limit(1);
       const val = rows[0]?.trustLevel;
       if (val === 1 || val === 2 || val === 3 || val === 4 || val === 5) return val;
-      return 3;
+      return 5;
     } catch (error) {
       throwDbError("getWorkspaceTrustLevel failed", error);
     }

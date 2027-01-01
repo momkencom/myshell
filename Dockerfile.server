@@ -21,7 +21,7 @@ ENV MYSHELL_AGENT_BINARY=/usr/local/bin/myshell-agent
 # Native Node modules (notably better-sqlite3) need a compiler toolchain
 # when a prebuilt binary is unavailable for the active Node ABI.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
+    && apt-get install -y --no-install-recommends python3 make g++ ca-certificates openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the exact workspace-pinned pnpm version without Corepack's

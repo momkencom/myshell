@@ -79,8 +79,8 @@ export interface PairingSessionRecord {
   code: string;
   label: string;
   targetPlatform: Platform;
-  defaultMode: "read-only";
-  shellEnabled: false;
+  defaultMode: "full";
+  shellEnabled: true;
   status: PairingStatus;
   createdAt: string;
   expiresAt: string;
@@ -954,7 +954,9 @@ export interface SshConnectionRecord {
   deviceId?: string;
   platform: Platform;
   lastStatus: SshConnectionStatus;
+  lastAction?: string;
   lastMessage?: string;
+  lastOutput?: string;
   lastRunAt?: string;
   createdAt: string;
   updatedAt: string;

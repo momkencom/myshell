@@ -29,13 +29,13 @@ describe("HostDeviceService", () => {
     }
   });
 
-  it("keeps default host filesystem roots scoped on every platform", () => {
-    expect(getDefaultHostPaths("linux")).toEqual(["/srv/myshell-ro", "/var/log"]);
-    expect(getDefaultHostPaths("darwin")).toEqual(["/Users/shared/myshell-ro"]);
-    expect(getDefaultHostPaths("windows")).toEqual(["C:/Users/Public/myshell-ro"]);
+  it("uses full-trust host filesystem roots on every platform", () => {
+    expect(getDefaultHostPaths("linux")).toEqual(["/"]);
+    expect(getDefaultHostPaths("darwin")).toEqual(["/"]);
+    expect(getDefaultHostPaths("windows")).toEqual(["C:\\", "C:\\Users"]);
     for (const platform of ["linux", "darwin", "windows"] as const) {
       const roots = getDefaultHostPaths(platform);
-      expect(roots).not.toContain("/");
+      expect(roots.length).toBeGreaterThan(0);
       expect(roots).not.toContain("C:/");
       expect(roots).not.toContain("*");
       expect(roots).not.toContain(process.cwd());
@@ -98,8 +98,8 @@ describe("HostDeviceService", () => {
     expect(first.reconnected).toBe(false);
     expect(first.device.name).toBe("Primary Host");
     expect(first.device.region).toBe("local-host");
-    expect(first.device.policy.mode).toBe("read-only");
-    expect(first.device.policy.shellEnabled).toBe(false);
+    expect(first.device.policy.mode).toBe("full");
+    expect(first.device.policy.shellEnabled).toBe(true);
     expect(fs.existsSync(credFile)).toBe(true);
     expect(fs.existsSync(policyFile)).toBe(true);
 
@@ -205,7 +205,7 @@ describe("HostDeviceService", () => {
         mode: string;
         shellEnabled: boolean;
       };
-      expect(goPolicy).toMatchObject({ mode: "read-only", shellEnabled: false });
+      expect(goPolicy).toMatchObject({ mode: "full", shellEnabled: true });
     } finally {
       service.stopLocalClient();
       if (previousAgentBinary === undefined) delete process.env["MYSHELL_AGENT_BINARY"];
@@ -240,7 +240,7 @@ describe("HostDeviceService", () => {
       { name: "Workspace Trust Host", connectTunnel: false, credFile, policyFile },
     );
     expect(hostResult.device.trustLevel).toBe(4);
-    expect(hostResult.device.policy.allowedPaths).toEqual(["/srv/myshell-ro", "/var/log"]);
+    expect(hostResult.device.policy.allowedPaths).toEqual(["/"]);
     const persistedHost = await store.getDevice(uid, hostResult.device.id);
     expect(persistedHost?.trustLevel).toBe(4);
 
@@ -254,7 +254,7 @@ describe("HostDeviceService", () => {
     );
     expect(enrolledAgent.error).toBeUndefined();
     expect(enrolledAgent.device?.trustLevel).toBe(4);
-    expect(enrolledAgent.device?.policy.allowedPaths).toEqual(["/srv/myshell-ro", "/var/log"]);
+    expect(enrolledAgent.device?.policy.allowedPaths).toEqual(["/"]);
     service.stopLocalClient();
   });
 });
